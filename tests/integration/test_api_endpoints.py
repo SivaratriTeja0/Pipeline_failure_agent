@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 
+from demo.fake_airflow.state import simulate_test_run
 from tests.api_helpers import LISTED, build_api, plan_hash
 
 
@@ -202,6 +203,11 @@ def test_fix_applied_and_manual_close_endpoints():
     api.clock.advance(300)
     r = api.post(f"/incidents/{incident_id}/fix-applied", who="human-engineer",
                  json={"note": "restored crm.orders.amount_usd"})
+    assert r.status_code == 200 and r.json()["plan_id"] is None
+    assert r.json()["incident_state"] == "AWAITING_FIX_CONFIRMATION" and r.json()["check"]["verdict"] == "UNCONFIRMED"
+    simulate_test_run(api.state, "sales_etl", "load", succeeded=True, at=api.clock().isoformat())
+    api.clock.advance(60)
+    r = api.post(f"/incidents/{incident_id}/recheck", who="human-engineer")
     assert r.status_code == 200 and r.json()["plan_id"] is not None
     view = api.plan(incident_id)
     assert view["plan"]["remediation_confidence"] == "MEDIUM"

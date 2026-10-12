@@ -8,10 +8,12 @@ set -euo pipefail
 : "${TRIAGE_WRITER_PASSWORD:?set TRIAGE_WRITER_PASSWORD}"
 
 airflow roles create TriageClear || true
-# Clearing task instances via POST /dags/{dag_id}/clearTaskInstances needs edit on the DAG and its task
-# instances, plus reads to resolve them. Verify against your Airflow version's access-control docs.
+# POST /dags/{dag_id}/clearTaskInstances is guarded by requires_access_dag("PUT", TASK_INSTANCE), which the
+# Airflow 2.10 FAB auth manager maps to can_edit on DAGs, DAG Runs AND Task Instances (verified against
+# apache/airflow:2.10.5). Airflow has no narrower clear-only permission; the agent's action client itself
+# refuses every request except POST .../clearTaskInstances.
 airflow roles add-perms TriageClear -a can_read -r "DAGs" "DAG Runs" "Task Instances" "Task Logs"
-airflow roles add-perms TriageClear -a can_edit -r "DAGs" "Task Instances"
+airflow roles add-perms TriageClear -a can_edit -r "DAGs" "DAG Runs" "Task Instances"
 
 airflow users create --role Viewer --username triage_reader --password "$TRIAGE_READER_PASSWORD" \
   --firstname triage --lastname reader --email triage-reader@example.invalid || true

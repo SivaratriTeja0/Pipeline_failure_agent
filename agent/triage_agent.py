@@ -19,7 +19,7 @@ from agent.remediation import write_rationale
 from agent.schemas import LLMHypothesis
 from core.canonical import canonical_hash
 from core.config import Settings
-from core.evidence.conventions import CAUSE_CLEARED_CANDIDATE, FIX_ATTESTATION
+from core.evidence.conventions import CAUSE_CLEARED_CANDIDATE
 from core.evidence.freshness import FreshnessContext
 from core.evidence.normalizer import NormalizedSignal
 from core.models.base import utcnow
@@ -43,7 +43,7 @@ from core.models.events import PipelineFailureEvent
 from core.models.evidence import EvidenceItem
 from core.models.pipeline import PipelineRegistration
 from core.models.reads import ReadRequest, ReadStatus
-from core.models.reasoning import Claim, Hypothesis, RuleEvaluation
+from core.models.reasoning import BasisCondition, Claim, Hypothesis, RuleEvaluation
 from core.models.remediation import RemediationPlan
 from core.models.report import InvestigationCycleRecord, SuggestedFix, UniversalTriageReport
 from core.reasoning.confidence import ConfidenceResult, compute_diagnostic_confidence
@@ -423,7 +423,8 @@ class TriageAgent:
         # ---------------------------------------------------------- cause cleared + selection + L4
         candidates = [e for e in evidence if e.metadata.get(CAUSE_CLEARED_CANDIDATE)]
         cleared = check_cause_cleared(category, candidates, event.failure_time)
-        fix_attested = any(by_id[i].metadata.get(FIX_ATTESTATION) is True for i in cleared.accepted_ids)
+        # An attestation lets a manual-category failure be considered for a rerun; it is never itself proof.
+        fix_attested = bool(cleared.attestation_ids)
         # A failed action may be re-proposed only if cause-cleared evidence post-dates that failure.
         new_current = ctx.new_current_evidence or (ctx.evidence_after is not None and any(
             (by_id[i].timestamp or by_id[i].provenance.collected_at) > ctx.evidence_after
@@ -441,8 +442,14 @@ class TriageAgent:
             cause_cleared_items=[by_id[i] for i in cleared.accepted_ids],
             same_action_previously_failed=same_failed and not new_current,
             cause_cleared_test_capability_unavailable=cause_untestable)
+        if fix_attested and rem_conf.level is ConfidenceLevel.HIGH:
+            # After a human fix the rerun plan is at most MEDIUM: the fix itself happened outside the system.
+            rem_conf = rem_conf.model_copy(update={"level": ConfidenceLevel.MEDIUM, "basis": [*rem_conf.basis, BasisCondition(
+                name="manual_fix_cap", passed=False,
+                detail="a rerun after a human fix is capped at MEDIUM remediation confidence")]})
         self._record(incident_id, AuditEventType.REMEDIATION_CONFIDENCE_COMPUTED,
-                     {"level": rem_conf.level.value, "cause_cleared_evidence_ids": cleared.accepted_ids})
+                     {"level": rem_conf.level.value, "cause_cleared_evidence_ids": cleared.accepted_ids,
+                      "fix_attestation_ids": cleared.attestation_ids})
 
         # ---------------------------------------------------------- classification (L1) + lowering adjustments
         classification = classify_remediation(ClassificationInput(

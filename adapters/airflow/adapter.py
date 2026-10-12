@@ -23,8 +23,16 @@ from adapters.airflow.schemas import AirflowTask, AirflowTaskInstance
 from adapters.base.evidence import DEMO_LABEL, build_evidence
 from adapters.base.interfaces import AdapterError, PipelineAdapter
 from core.canonical import canonical_hash
-from core.evidence.conventions import CAUSE_CLEARED_CANDIDATE, CAUSE_CLEARED_FOR, CONCURRENCY, OBSERVED_TASK_STATES
+from core.evidence.conventions import (
+    CAUSE_CLEARED_CANDIDATE,
+    CAUSE_CLEARED_FOR,
+    CONCURRENCY,
+    LATER_TASK_RUNS,
+    MANUAL_FIX_CATEGORIES,
+    OBSERVED_TASK_STATES,
+)
 from core.evidence.log_extraction import extract_log_excerpt
+from core.evidence.normalizer import normalize
 from core.models.base import PIPELINE_ID_RE, RUN_ID_RE, TASK_ID_RE, utcnow
 from core.models.enums import EvidenceCategory, ReadCapability, Reliability
 from core.models.events import PipelineFailureEvent
@@ -37,6 +45,7 @@ AIRFLOW_READ_CAPABILITIES = frozenset(
     {RC.RUN_LOGS, RC.RUN_HISTORY, RC.CONFIGURATION, RC.UPSTREAM_STATUS, RC.DOWNSTREAM_STATUS}
 )
 _MAX_LOGS_PER_READ = 3
+_MAX_LATER_FAILURE_LOGS = 2
 _FAILED = ("failed",)
 
 
@@ -63,6 +72,13 @@ def _ti_summary(ti: AirflowTaskInstance) -> dict[str, Any]:
     }
 
 
+def failures_after(failures: list[AirflowTaskInstance], successes: list[AirflowTaskInstance]) -> bool:
+    """True when the newest later instance failed (the most recent evidence says it is still broken)."""
+    newest_fail = max((ti.end_date for ti in failures if ti.end_date), default=None)
+    newest_ok = max((ti.end_date for ti in successes if ti.end_date), default=None)
+    return newest_fail is not None and (newest_ok is None or newest_fail > newest_ok)
+
+
 class AirflowAdapter(PipelineAdapter):
     platform = "airflow"
 
@@ -84,6 +100,11 @@ class AirflowAdapter(PipelineAdapter):
     @property
     def is_demo(self) -> bool:
         return self.demo or self._client.fake_airflow_detected
+
+    @property
+    def read_client(self) -> AirflowReadClient:
+        """The GET-only client (used for connection tests: health and version)."""
+        return self._client
 
     @property
     def _demo_label(self) -> str | None:
@@ -191,6 +212,68 @@ class AirflowAdapter(PipelineAdapter):
                     "source": "poller"})
         return payloads
 
+    def failure_payload(self, pipeline_id: str, execution_id: str, task_id: str) -> dict[str, Any]:
+        """The Diagnose button: a failure payload built from Airflow's own records (GET only)."""
+        run = self._client.get_dag_run(pipeline_id, execution_id)
+        tis = [ti for ti in self._client.list_task_instances(pipeline_id, execution_id) if ti.task_id == task_id]
+        failed = [ti for ti in tis if ti.state == "failed"]
+        if not failed:
+            states = sorted({str(ti.state) for ti in tis}) or ["not found"]
+            raise AdapterError(f"task {task_id} in run {execution_id} is not failed (state {', '.join(states)})")
+        ti = failed[0]
+        return {"dag_id": pipeline_id, "dag_run_id": execution_id, "task_id": task_id,
+                "try_number": ti.try_number, "map_index": ti.map_index, "state": "failed",
+                "start_date": ti.start_date.isoformat() if ti.start_date else None,
+                "end_date": ti.end_date.isoformat() if ti.end_date else None,
+                "logical_date": run.logical_date.isoformat() if run.logical_date else None,
+                "source": "diagnose"}
+
+    def list_pipelines(self, limit: int = 100) -> list[dict[str, Any]]:
+        """DAGs visible to the read credentials, each with its task ids (GET only). Raises AdapterError."""
+        out: list[dict[str, Any]] = []
+        for dag in self._client.list_dags(limit=limit).dags:
+            if not PIPELINE_ID_RE.match(dag.dag_id):
+                continue
+            tasks = [t.task_id for t in self._client.get_tasks(dag.dag_id) if TASK_ID_RE.match(t.task_id)]
+            out.append({"pipeline_id": dag.dag_id, "is_paused": dag.is_paused, "owners": dag.owners,
+                        "has_import_errors": dag.has_import_errors, "task_ids": tasks})
+        return out
+
+    def _later_runs_of_task(self, req: ReadRequest, failed_ti: AirflowTaskInstance) -> EvidenceItem | None:
+        """Instances of the same task in other runs that started after the failure (e.g. a test run the
+        engineer triggered after fixing the cause, or the next scheduled run). A later success is fresh
+        evidence that a manual fix worked; a later failure with the same error says it did not."""
+        if failed_ti.end_date is None or req.task_id is None:
+            return None
+        later = [ti for ti in self._client.list_task_runs_since(req.pipeline_id, req.task_id, failed_ti.end_date)
+                 if ti.dag_run_id != req.execution_id]
+        if not later:
+            return None
+        successes = [ti for ti in later if ti.state == "success" and ti.end_date and ti.end_date > failed_ti.end_date]
+        failures = sorted((ti for ti in later if ti.state == "failed"), key=lambda ti: ti.end_date or failed_ti.end_date,
+                          reverse=True)
+        failure_signals = []
+        for ti in failures[:_MAX_LATER_FAILURE_LOGS]:
+            try:
+                log = self._client.get_task_log(req.pipeline_id, ti.dag_run_id, ti.task_id, ti.try_number, ti.map_index)
+                signals = sorted({m.normalized_signal.value for m in normalize(log.text)})
+            except AdapterError:
+                signals = []
+            failure_signals.append({"dag_run_id": ti.dag_run_id, "try_number": ti.try_number,
+                                    "end_date": ti.end_date.isoformat() if ti.end_date else None, "signals": signals})
+        newest = max((ti.end_date for ti in later if ti.end_date), default=None)
+        return self._ev(
+            req, capability=RC.RUN_HISTORY, tool="get_run_history", key=f"later_runs:{req.task_id}",
+            source=f"airflow:task_runs_since:{req.pipeline_id}:{req.task_id}", category=EvidenceCategory.RUN_HISTORY,
+            description=(f"{len(successes)} later run(s) of task {req.task_id} succeeded and {len(failures)} failed "
+                         f"after the failure at {failed_ti.end_date.isoformat()}"),
+            value={"later_successes": [_ti_summary(ti) for ti in successes], "later_failures": failure_signals},
+            reliability=Reliability.HIGH, timestamp=newest,
+            metadata={CAUSE_CLEARED_CANDIDATE: bool(successes) and not failures_after(failures, successes),
+                      # a later success of the same task speaks to causes a person fixes outside the system
+                      CAUSE_CLEARED_FOR: sorted(MANUAL_FIX_CATEGORIES),
+                      LATER_TASK_RUNS: {"successes": len(successes), "failures": failure_signals}})
+
     # ------------------------------------------------------------------ reads
 
     def _instances_for_task(self, req: ReadRequest) -> list[AirflowTaskInstance]:
@@ -285,6 +368,9 @@ class AirflowAdapter(PipelineAdapter):
                     reliability=Reliability.HIGH,
                     timestamp=max((r.end_date for r in finished if r.end_date), default=None) if all_done else None,
                     metadata={CAUSE_CLEARED_CANDIDATE: all_done, CAUSE_CLEARED_FOR: ["CONCURRENCY"]}))
+            later_runs = self._later_runs_of_task(req, failed_ti)
+            if later_runs is not None:
+                out.append(later_runs)
             if failed_ti.pool and failed_ti.end_date:
                 later = self._client.list_pool_task_instances(
                     failed_ti.pool, state=["success"], start_date_gte=failed_ti.end_date, limit=req.limit)

@@ -17,6 +17,7 @@ from pydantic import BaseModel, ValidationError
 
 from adapters.airflow.schemas import (
     AirflowDag,
+    AirflowDagCollection,
     AirflowDagDetail,
     AirflowDagRun,
     AirflowDagRunCollection,
@@ -158,6 +159,11 @@ class AirflowReadClient:
     def get_dag(self, dag_id: str) -> AirflowDag:
         return self._get_model(AirflowDag, f"/dags/{_seg(dag_id, PIPELINE_ID_RE, 'dag_id')}")
 
+    def list_dags(self, limit: int = 100, offset: int = 0) -> AirflowDagCollection:
+        """Active DAGs visible to the read credentials (one page)."""
+        params = {"limit": min(max(int(limit), 1), _PAGE_SIZE), "offset": max(int(offset), 0), "only_active": "true"}
+        return self._get_model(AirflowDagCollection, "/dags", params)
+
     def get_dag_details(self, dag_id: str) -> AirflowDagDetail:
         return self._get_model(AirflowDagDetail, f"/dags/{_seg(dag_id, PIPELINE_ID_RE, 'dag_id')}/details")
 
@@ -211,6 +217,16 @@ class AirflowReadClient:
         params = {"pool": [pool], "state": state, "start_date_gte": _iso(start_date_gte),
                   "limit": limit, "offset": 0}
         return self._get_model(AirflowTaskInstanceCollection, "/dags/~/dagRuns/~/taskInstances", params).task_instances
+
+    def list_task_runs_since(self, dag_id: str, task_id: str, start_date_gte: datetime,
+                             limit: int = 25) -> list[AirflowTaskInstance]:
+        """Instances of one task across every run of the DAG that started at or after a time (the documented
+        ``~`` run wildcard). The list endpoint has no task filter, so it is applied here."""
+        if not TASK_ID_RE.match(task_id):
+            raise ValueError(f"invalid task_id: {task_id!r}")
+        path = f"/dags/{_seg(dag_id, PIPELINE_ID_RE, 'dag_id')}/dagRuns/~/taskInstances"
+        found = self._paginate(path, {"start_date_gte": _iso(start_date_gte)})
+        return [ti for ti in found if ti.task_id == task_id][:limit]
 
     def get_task_log(self, dag_id: str, dag_run_id: str, task_id: str, try_number: int,
                      map_index: int | None = None) -> LogText:

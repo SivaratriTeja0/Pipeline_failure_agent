@@ -3,8 +3,13 @@
 - ``AnthropicProvider``: Claude via the official ``anthropic`` SDK. Model from ANTHROPIC_MODEL
   (default ``claude-opus-5-5``). Server-side refusal fallbacks are enabled by default
   (``fallbacks="default"``); set ANTHROPIC_FALLBACKS=off to disable them.
+- ``OpenAIProvider``: OpenAI models via the official ``openai`` SDK (Chat Completions). Model from
+  OPENAI_MODEL (required; there is no default model name).
 - ``MockLLMProvider``: scripted, deterministic, clearly labeled MOCK output. Used whenever no
   API key is configured. Mock scores validate plumbing only, not diagnostic accuracy.
+
+Whichever provider is used, it receives only sanitized, masked, delimited evidence and returns text
+that is parsed into strict schemas; it never selects or performs an action (spec Rules 2 and 8).
 """
 
 import os
@@ -22,7 +27,7 @@ _log = get_logger(__name__)
 DEFAULT_MODEL = "claude-opus-5-5"
 MOCK_LABEL = "MOCK LLM (scripted output, not a real model)"
 
-Role = Literal["investigator", "planner"]
+Role = Literal["investigator", "planner", "solution"]
 
 
 class LLMRequest(BaseModel):
@@ -111,6 +116,58 @@ class AnthropicProvider(LLMProvider):
                            stop_reason=response.stop_reason)
 
 
+class OpenAIProvider(LLMProvider):
+    mode = LLMMode.LIVE
+
+    def __init__(
+        self,
+        *,
+        model: str | None = None,
+        client: Any | None = None,
+        max_tokens: int = 16000,
+        timeout_seconds: float = 120.0,
+    ) -> None:
+        self.model = model or os.environ.get("OPENAI_MODEL") or ""
+        if not self.model:
+            raise ValueError("OPENAI_MODEL is required for the OpenAI provider")
+        self._max_tokens = max_tokens
+        if client is None:
+            import openai
+
+            client = openai.OpenAI(timeout=timeout_seconds, max_retries=2)  # reads OPENAI_API_KEY
+        self._client = client
+
+    def generate(self, request: LLMRequest) -> LLMResponse:
+        import openai
+
+        messages = [{"role": "system", "content": request.system}, *request.messages]
+        try:
+            response = self._client.chat.completions.create(
+                model=self.model, messages=messages, max_completion_tokens=self._max_tokens)
+        except openai.AuthenticationError as exc:
+            raise LLMUnavailableError("OpenAI authentication failed") from exc
+        except openai.RateLimitError as exc:
+            raise LLMUnavailableError("OpenAI rate limit or quota exceeded") from exc
+        except openai.BadRequestError as exc:
+            raise LLMUnavailableError(f"OpenAI rejected the request: {exc.message}") from exc
+        except openai.APIStatusError as exc:
+            raise LLMUnavailableError(f"OpenAI API error {exc.status_code}") from exc
+        except openai.APIConnectionError as exc:  # includes APITimeoutError
+            raise LLMUnavailableError("OpenAI unreachable") from exc
+
+        if not response.choices:
+            raise LLMUnavailableError("OpenAI returned no choices")
+        choice = response.choices[0]
+        if getattr(choice.message, "refusal", None):
+            raise LLMUnavailableError("model declined the request (refusal)")
+        if choice.finish_reason == "length":
+            raise LLMUnavailableError("model output truncated (max_completion_tokens)")
+        if choice.finish_reason == "content_filter":
+            raise LLMUnavailableError("model output withheld by the content filter")
+        return LLMResponse(text=choice.message.content or "", model=str(getattr(response, "model", self.model)),
+                           stop_reason=choice.finish_reason)
+
+
 Script = Callable[[LLMRequest], str] | Sequence[str]
 
 
@@ -137,9 +194,12 @@ class MockLLMProvider(LLMProvider):
         return LLMResponse(text=text, model="mock", stop_reason="end_turn")
 
 
-def build_provider(api_key_present: bool, mock_script: Script) -> LLMProvider:
-    """No API key -> MOCK (clearly labeled). Never hard-codes keys."""
-    if api_key_present:
+def build_provider(backend: str | None, mock_script: Script) -> LLMProvider:
+    """``backend`` is "anthropic", "openai" or None (no API key -> MOCK, clearly labeled).
+    Keys are read by the SDKs from the environment; never hard-coded."""
+    if backend == "anthropic":
         return AnthropicProvider()
+    if backend == "openai":
+        return OpenAIProvider()
     _log.warning("llm_mode_mock", extra={"label": MOCK_LABEL})
     return MockLLMProvider(mock_script)

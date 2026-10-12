@@ -4,7 +4,7 @@
 
 Evidence-driven · human-controlled · security-conscious · auditable · deterministic where safety matters · LLM-assisted, not LLM-controlled.
 
-**Status (honest):** V1 MVP. Everything below runs in **DEMO MODE** against an in-process **FAKE AIRFLOW (DEMO)** with a scripted **MOCK LLM**. The Airflow read and action clients follow the Airflow 2.10.5 OpenAPI spec, but **they have not been run against a real Airflow**. The optional [live-test kit](#first-live-test-procedure) is the next step for that. `AnthropicProvider` has been tested only against a stub client.
+**Status (honest):** V1 MVP. Everything below runs in **DEMO MODE** against an in-process **FAKE AIRFLOW (DEMO)** with a scripted **MOCK LLM**. The Airflow read and action clients follow the Airflow 2.10.5 OpenAPI spec, but **they have not been run against a real Airflow**. The optional [live-test kit](#first-live-test-procedure) is the next step for that. `AnthropicProvider` and `OpenAIProvider` have been tested only against stub clients.
 
 ---
 
@@ -13,7 +13,7 @@ Evidence-driven · human-controlled · security-conscious · auditable · determ
 - **How investigation works:** [Why adapters](#why-adapters) · [Capability discovery](#capability-discovery) · [Evidence model and provenance](#evidence-model-and-provenance) · [Failure taxonomy](#failure-taxonomy) · [Hypothesis loop](#hypothesis-loop) · [State abstraction](#state-abstraction) · [Rerun safety](#rerun-safety)
 - **How healing works:** [Remediation classes](#remediation-classes-and-eligibility) · [Action selection](#deterministic-action-selection) · [Recovery scope](#recovery-scope) · [Remediation confidence](#remediation-confidence) · [Approval](#approval-workflow-and-auth-providers) · [Policy and live re-validation](#policy-and-live-re-validation) · [Executor](#executor-write-ahead-and-idempotency) · [Verification](#verification-and-its-limits-state-only) · [Re-investigation](#re-investigation-and-cycle-limit) · [Kill switches](#kill-switches-and-modes)
 - **Security and Airflow setup:** [Security model](#security-model) · [Airflow least-privilege roles](#airflow-least-privilege-roles) · [First live test](#first-live-test-procedure) · [Generic onboarding](#generic-platform-onboarding)
-- **Using it:** [API](#api) · [UI](#ui) · [Demos (hero step by step)](#demos) · [Evaluation](#evaluation)
+- **Using it:** [Guided fix for Ravi](#guided-fix-for-ravi) · [API](#api) · [UI](#ui) · [Demos (hero step by step)](#demos) · [Evaluation](#evaluation)
 - **Setup:** [Installation](#installation) · [Environment variables](#environment-variables) · [Running locally](#running-locally) · [Running tests](#running-tests)
 - **Extending and status:** [Adding a new platform](#adding-a-new-platform) · [Limitations](#limitations) · [Roadmap](#roadmap)
 
@@ -123,7 +123,7 @@ The transition table in `core/remediation/state_machine.py` is the single author
 | `agent/` | Triage agent, investigation loop, planner (rationale only), prompts, LLM providers. |
 | `actions/` | The approval-gated healing boundary: registry, approval, policy, revalidation, executor, verification, `airflow_actions.py`. |
 | `api/` | FastAPI routes, webhooks, orchestrator, container, poller, CLI. |
-| `database/` | SQLAlchemy models and repository (SQLite). |
+| `database/` | SQLAlchemy models and repository (SQLite or PostgreSQL), plus `transfer.py` to copy one database into another. |
 | `notifications/` | Console, Slack and email notifiers. |
 | `frontend/` | Streamlit UI (HTTP client only). |
 | `evaluation/` | Part R scenario catalog, harness, evaluator. |
@@ -327,7 +327,8 @@ sequenceDiagram
 
 **Auth providers.** Both implement `AuthProvider.authenticate(request) -> Principal | None` and `lookup(principal_id)`:
 - **DemoAuthProvider:** fixed demo principals selected with the `X-Demo-Principal` header. It is refused at startup when `HEALING_EXECUTION_MODE=LIVE` or `DEMO_MODE=false`.
-- **TokenAuthProvider:** bearer tokens stored only as SHA-256 hashes in the database. Manage them with the CLI: `python -m api.cli create-principal | list-principals | set-roles | disable-principal`. An OIDC provider can be added later without touching approval code.
+- **TokenAuthProvider:** bearer tokens stored only as SHA-256 hashes in the database. Manage them with the CLI: `python -m api.cli create-principal | list-principals | set-roles | disable-principal | set-password`. An OIDC provider can be added later without touching approval code.
+- **UI sign-in (password sessions):** with token auth, the UI shows a sign-in page. A HUMAN principal with a password (`python -m api.cli set-password --id alice`) signs in through `POST /auth/login` and receives a short-lived session token (`SESSION_TTL_MINUTES`, default 480). Passwords are stored only as salted scrypt hashes and session tokens only as SHA-256 hashes. Five wrong passwords lock the account for 15 minutes. Changing a password or disabling the principal ends its sessions, and `POST /auth/logout` revokes the current one. SERVICE principals cannot have passwords; they use API tokens. Sign-ins, failures and sign-outs are audited under `auth:<principal>`. A session principal goes through exactly the same role, approver-membership and plan-hash checks as any other; the login body is credentials, not an identity claim that any other endpoint would accept.
 
 **Roles:**
 - **VIEWER:** reads.
@@ -415,7 +416,7 @@ Real execution requires all three switches to be changed deliberately. Startup f
 | **PII** | Emails, phones, customer ids, names and addresses are masked with stable placeholders (`<EMAIL_1>`). |
 | **Prompt injection** | (1) Every evidence item, *and the reported failure message itself*, is wrapped in `<evidence id="…" untrusted="true">` with delimiter text escaped. (2) The system prompt says block contents are never instructions. (3) A detector flags instruction-like phrasing (ignore previous, approve, execute, retry, delete, `system:`) and adds `injection_suspected`. (4) The tool allowlist comes from capabilities only. (5) All LLM output is parsed into strict Pydantic models. (6) Nothing in evidence can change approval state, plan contents, policy or the selector's output. |
 | **SQL** | `security/sql_policy.py` allows only a single `SELECT` or `WITH … SELECT`, using a tokenizer, and rejects DML/DDL, multiple statements and comment-based bypasses. No V1 tool runs SQL. |
-| **Auth** | Bearer tokens stored only as hashes; the demo provider is impossible under LIVE; role and approver-membership matrix tests cover 4 roles × HUMAN/SERVICE. |
+| **Auth** | Bearer tokens, UI passwords (scrypt) and sign-in sessions stored only as hashes; lockout after repeated failures; the demo provider is impossible under LIVE; role and approver-membership matrix tests cover 4 roles × HUMAN/SERVICE. |
 | **HMAC** | `POST /webhooks/failure` requires `X-Triage-Signature: sha256=HMAC(WEBHOOK_SECRET, body)`. A missing or invalid signature gets 401. Unsigned requests are accepted only when `DEMO_MODE=true`, and the response says so. A webhook can report a failure but can never approve anything. |
 | **Parameter safety** | Identifiers used in Airflow URLs match strict patterns and come from the incident, never from LLM text. |
 | **Read/write separation** | `AirflowReadClient` is GET-only, enforced three ways: one `_get` method, a request hook, and an AST test. `AirflowActionClient` can send only `POST …/clearTaskInstances`, enforced by a request hook and an AST test. They use separate credentials. |
@@ -425,7 +426,7 @@ Real execution requires all three switches to be changed deliberately. Startup f
 | Client | Env vars | Airflow role |
 |---|---|---|
 | `AirflowReadClient` | `AIRFLOW_READ_*` | **Viewer**, which is read-only |
-| `AirflowActionClient` | `AIRFLOW_WRITE_*` | A dedicated role (e.g. `TriageClear`) whose only extra permission is clearing task instances: `can_edit` on DAGs and Task Instances, plus `can_read` on DAGs, DAG Runs, Task Instances and Task Logs. Scope it to the DAGs you onboard where possible. **Never Admin.** |
+| `AirflowActionClient` | `AIRFLOW_WRITE_*` | A dedicated role (e.g. `TriageClear`) for clearing task instances: `can_edit` on DAGs, DAG Runs and Task Instances, plus `can_read` on DAGs, DAG Runs, Task Instances and Task Logs. Airflow 2.10 maps the clear endpoint to edit on both DAG Runs and Task Instances (verified on 2.10.5), and it has no narrower clear-only permission. That role could also change run or task state through other endpoints, so the action client refuses every request except `POST .../clearTaskInstances`. Scope it to the DAGs you onboard where possible. **Never Admin.** |
 
 The REST API must allow the auth backend you use (for example, `AIRFLOW__API__AUTH_BACKENDS=airflow.api.auth.backend.basic_auth`). The exact permission names vary between Airflow versions; check them against your version's access-control documentation. The live-test kit creates both users this way (`demo/live_test/setup_users.sh`).
 
@@ -443,7 +444,7 @@ Use the live test kit (`demo/live_test/`) before ever pointing the agent at a sh
    docker compose -f demo/live_test/docker-compose.yml exec \
      -e TRIAGE_READER_PASSWORD=... -e TRIAGE_WRITER_PASSWORD=... airflow bash /opt/live_test/setup_users.sh
    ```
-4. Trigger the throwaway DAG `triage_live_test` yourself, from the Airflow UI or `airflow dags trigger triage_live_test` inside the container. Its `load` task fails once with a connection reset and logs the `[triage]` marker line. `publish` becomes `upstream_failed`.
+4. Trigger the throwaway DAG `triage_live_test` yourself, from the Airflow UI or `airflow dags trigger triage_live_test` inside the container. Its `load` task fails once with a connection reset and logs the `[triage]` marker line. `publish` becomes `upstream_failed`. **After `load` has failed**, trigger `triage_live_probe`: its one task succeeds in `default_pool`, the same pool as `load`. That later success is the cause-cleared evidence a network failure needs. Without it the agent correctly reports MANUAL_FIX_REQUIRED and proposes no plan.
 5. Run the hero in LIVE mode against that local Airflow. The runner refuses non-local URLs, identical read and write users, and incomplete LIVE settings:
    ```bash
    AIRFLOW_API_BASE_URL=http://localhost:8080 \
@@ -455,7 +456,14 @@ Use the live test kit (`demo/live_test/`) before ever pointing the agent at a sh
    It prints the diagnosis and the exact plan. You approve by typing `APPROVE <hash prefix>`; anything else rejects. After approval it clears only the enumerated instances, verifies, and reports `RESOLVED`.
 6. Record real responses with the read client and replace the authored contract fixtures in `tests/contract/fixtures/airflow_v1/`. They were written from the OpenAPI spec, not recorded from a live server.
 
-> Not yet done in this repository: Docker was installed on the build machine but its daemon was not running, so steps 2–6 have not been executed. The kit's guards and DAG logic are unit-tested (`tests/eval/test_live_kit.py`).
+> **Run on 2026-10-09 against `apache/airflow:2.10.5` (local, throwaway).** The hero ran in LIVE mode with the MOCK LLM: diagnosis NETWORK_CONNECTIVITY, rerun safety SAFE (R12), class AUTOMATABLE, plan RETRY_FAILED_TASK for `load` and `publish`. The operator approved the plan. Airflow's own audit log shows exactly one dry-run and then one real `post_clear_task_instances` by `triage_writer`, with `task_ids=[load, publish]`, `only_failed=true` and every `include_*` set to false. `load` try 2 and `publish` then succeeded. Triaging the healed run again gave TRANSIENT_RECOVERED → NO_ACTION_REQUIRED.
+>
+> The run exposed three issues, now fixed:
+> - Real Airflow log lines carry a `{file.py:NNN}` source tag that the `[triage]` marker parser rejected.
+> - The kit produced no cause-cleared evidence; `triage_live_probe` now provides it.
+> - `TriageClear` also needs `can_edit` on DAG Runs.
+>
+> Step 6, recording real contract fixtures, has not been done yet.
 
 ## Generic platform onboarding
 
@@ -464,6 +472,185 @@ For orchestrators with no adapter, the **Generic** adapter supports investigatio
 2. Submit `POST /triage` with `failure: {execution_id, error_message, failure_time, ...}` and `manual_evidence: [{category, description, content, uploaded_by, facts?}]`. Uploaded items are MEDIUM reliability. `facts` may carry `dq_result` or `observed_task_states`.
 3. The report has the same schema as for Airflow. For example, a DQ gate that worked as designed (no corruption, bad records quarantined) gives NO_ACTION_REQUIRED.
 
+## Guided fix for Ravi
+
+Ravi connects his Airflow once, sees his failed runs, and clicks **Diagnose**. The agent investigates (read-only) and
+shows a **Solution card**: what broke, why, the exact fix, and what the agent will do if he accepts. One decision per
+step takes him from "failed run" to "tasks succeeded again".
+
+```mermaid
+flowchart LR
+  C[Connect Airflow<br/>read-only] --> O[Answer 4 questions<br/>per task]
+  O --> F[Failed Runs]
+  F -->|Diagnose| S[Solution card]
+  S -->|AUTO_RETRY| A[Accept & fix<br/>= existing approve]
+  S -->|GUIDED_MANUAL| M[Ravi fixes it himself]
+  M --> I[I applied the fix]
+  I --> R{Re-check<br/>read-only}
+  R -->|not confirmed| W[Waits: trigger a test run,<br/>then Re-check]
+  R -->|confirmed| P[Rerun plan<br/>needs its own approval]
+  P --> A
+  A --> X[policy, live re-check,<br/>write-ahead executor] --> V[Verify] --> H[Healthy]
+```
+
+**1. Connect Airflow** (`POST /airflow-connections`, ENGINEER or ADMIN).
+- Fields: name, base URL, API version (v1), environment, and read credentials (username and password, or a token).
+- **Test connection** calls the read client only (health and version).
+- `GET /airflow-connections` never returns a credential.
+
+Credentials are sealed by `security/secret_store.py`. Each value is either an `env:VARIABLE_NAME` reference (only
+the name is stored) or Fernet ciphertext under `SECRETS_ENCRYPTION_KEY`. Without that key, literal credentials are
+refused. A test plants a credential value and proves it appears nowhere in:
+- the database (as plaintext), logs or API responses, including 422 errors, which never echo request bodies;
+- audit payloads or notifications;
+- LLM prompts.
+
+Write credentials are separate and optional, and only a HUMAN ADMIN can set them
+(`PUT /airflow-connections/{id}/write-credentials`). Connecting read access never enables healing.
+
+**URL safety (the server fetches user-supplied URLs).**
+- Only http and https; the URL may carry no credentials, query or fragment.
+- Link-local and cloud-metadata addresses (169.254.0.0/16, 169.254.169.254, fd00:ec2::254, ...) are always refused, as
+  are unspecified, multicast and reserved ones.
+- Loopback and private ranges are refused unless the host is in `AIRFLOW_ALLOWED_HOSTS`; loopback additionally needs
+  `DEMO_MODE`.
+- On every request the HTTP transport re-resolves the name, re-checks each address, and connects to the checked IP
+  (the Host header and TLS SNI keep the name, so certificates are still verified). This blocks DNS rebinding.
+- Redirects are never followed, requests to any other host are refused, and timeouts and a response-size cap always
+  apply.
+
+**2. Onboarding.** The agent lists the DAGs (`GET /airflow-connections/{id}/dags`) and reads each task list. Ravi
+answers, per task, only what Airflow cannot tell it:
+- how the task writes (append, overwrite, upsert, merge or none);
+- whether it is safe to repeat;
+- what state it keeps (watermark, checkpoint or none);
+- whether overlapping runs are allowed.
+
+"Don't know" is always allowed and maps to unknown, which makes rerun safety UNKNOWN, so the task is never re-run
+automatically. The UI explains why each question matters. Nothing is assumed. `healing_enabled` stays false; a HUMAN
+ADMIN turns it on as before.
+
+**3. Failed Runs** (`GET /airflow-connections/{id}/failed-runs`).
+- Lists failed runs of the connection's registered pipelines, read live through the read client: DAG, run, failed
+  tasks, time, and whether an incident exists.
+- Results are paginated and rate-limited per person (`FAILED_RUNS_PER_MINUTE`, default 12).
+- **Diagnose** sends `POST /triage` with `airflow_ref: {dag_run_id, task_id}`. The server builds the failure from
+  Airflow's own records (no pasted JSON), produces the same report schema, and applies the same deduplication.
+
+**4. The Solution card** (`GET /incidents/{id}/solution`). It is built by `core/remediation/solution_card.py` from the
+validated report and plan.
+
+The LLM writes prose only (`SolutionDraft`): the headline, the cause in plain words, numbered steps, an optional
+suggested change, and risks. Code writes everything about what the agent would *do*:
+- `what_happens_if_accepted`, e.g. "I will clear these 2 task instance(s) in run X of DAG Y: load (try 1, failed),
+  publish (try 0, upstream_failed); nothing else";
+- the plan's risks and the state-only caveat;
+- the primary action: a label plus an existing endpoint.
+
+Fix types:
+- `AUTO_RETRY`: the incident is AUTOMATABLE.
+- `GUIDED_MANUAL`: a person changes something.
+- `NO_ACTION`, `BLOCKED`, `UNKNOWN`.
+
+LLM text is untrusted:
+- It passes the secrets scrubber and PII masker, and is shown as plain text only.
+- Every step must cite evidence ids from the report, or it is dropped.
+- A step that asks the reader to hand over a secret is dropped. For credential or permission problems the card always
+  says to rotate or grant access in the owner's own secrets manager or IAM, and never to paste a secret into the agent.
+- The suggested change is withheld, and the withholding is audited as `SOLUTION_CARD_SUPPRESSED_CODE`, when:
+  - prompt injection is suspected;
+  - the evidence is insufficient;
+  - the problem is about credentials or access;
+  - screening finds destructive or secret-handling content: `rm -rf`, `DROP`/`TRUNCATE`, `sudo`, `curl | sh`,
+    embedded credentials, ...
+- A draft that tries to set an action, scope, target or task list fails schema validation and is discarded. The card
+  has no executable field.
+
+**5. Accepting.**
+
+*AUTO_RETRY: **Accept & fix**.* The button opens a dialog showing:
+- the exact plan, with its hash prefix, scope and enumerated tasks;
+- the risk;
+- the conditions, as checkboxes.
+
+Confirming calls the existing `POST /remediation/{id}/approve`, with identity from the login. Policy, live
+re-validation, the write-ahead executor and verification follow unchanged.
+- Someone who is not an approver sees **Request approval** instead (`POST /remediation/{id}/request-approval`). It
+  notifies the approvers and changes nothing.
+- HIGH risk shows "waiting for second approver".
+- In DRY_RUN the card says "I would only record that I would clear ...", not "fixed".
+
+*GUIDED_MANUAL: **I applied the fix**.* This calls `POST /incidents/{id}/fix-applied` (HUMAN ENGINEER or ADMIN, with
+a note).
+- The attestation is recorded as user-provided evidence (MEDIUM reliability). It is **never proof**, and an
+  attestation alone never yields an executable plan.
+- The agent then re-checks Airflow, read-only (`POST /incidents/{id}/recheck`). It looks at later runs of the same
+  task and the state of the original run.
+- **CONFIRMED** means the task succeeded in a later run, such as Ravi's test run or the next scheduled one. Only then
+  does a full re-investigation run. It may propose a rerun of the original failed run, at MEDIUM remediation confidence
+  at most, and that rerun goes through the normal approval path.
+- **REFUTED** means the same error appeared again. **UNCONFIRMED** means nothing new. In both cases the incident stays
+  in `AWAITING_FIX_CONFIRMATION`, shows what was checked and what is still unknown, and offers **Re-check**. Nothing
+  runs.
+
+**6. Progress tracker** (`GET /incidents/{id}/progress`; the UI polls while the agent works). The stages are Diagnosed →
+Solution ready → Accepted / fix applied → Fixing → Verifying → Healthy, timestamped from the audit trail.
+- Every incident state maps to a stage, with a plain "what happened / what you can do". This includes BLOCKED,
+  EXPIRED, REJECTED, CANCELLED, EXECUTION_UNCERTAIN, RECONCILING, RE_INVESTIGATING and ESCALATED.
+- **Healthy** appears only when verification is VERIFIED after a confirmed LIVE dispatch. It never appears for
+  INCONCLUSIVE, a DRY_RUN, an uncertain dispatch or a manual close.
+
+**What this promises, and what it does not.**
+- It gets Ravi from "failed run" to "tasks succeeded again", with a clear explanation and one decision per step.
+- It does **not** change code, Airflow Variables, Connections or Pools, or Git. For non-retry problems, Ravi makes the
+  one change himself.
+- **Healthy** means the tasks and the run reached success (state-only verification). It does not prove the data is
+  correct.
+- Agent-written pull requests (option B) and agent-edited Airflow configuration (option C) are out of scope and need a
+  SPEC amendment first. `SolutionCard.suggested_change` is the hook for B.
+
+**Unchanged.**
+- Exactly two actions exist.
+- The LLM chooses nothing executable.
+- Approval is hash-bound, single-use, authenticated and HUMAN.
+- Invariants I1–I18 hold.
+- Architecture tests prove there is no new execution entry point:
+  - the Phase 7 modules cannot import the executor or call execute/dispatch;
+  - only the approve endpoint schedules execution;
+  - the UI's Accept button posts only to the card's approve endpoint.
+
+New audit events: `AIRFLOW_CONNECTED`, `DIAGNOSE_REQUESTED`, `SOLUTION_CARD_GENERATED`,
+`SOLUTION_CARD_SUPPRESSED_CODE`, `FIX_APPLIED_ATTESTED`, `RECHECK_COMPLETED`. Accepting a fix reuses
+`APPROVAL_GRANTED`.
+
+```bash
+python -m demo.scenarios.run_guided_fix          # the five scenarios in DEMO MODE (DRY_RUN)
+python -m demo.scenarios.run_guided_fix --live   # LIVE against the in-process FAKE AIRFLOW only: ends at Healthy
+```
+
+The five scenarios:
+1. The hero: Connect → Failed Runs → Diagnose → Accept & fix → Healthy.
+2. A code bug: a card with steps and a suggested change → I applied the fix → a test run → Re-check confirms → an
+   approved rerun → Healthy.
+3. A fix claimed but not applied: it stays awaiting, and nothing runs.
+4. Expired credentials: the steps point to the owner's secrets system.
+5. A poisoned log: the suggested change is withheld and the injection is flagged.
+
+With the MOCK LLM, card prose is scripted (`[MOCK]`). Review card quality with `--live` runs before trusting it on
+real incidents.
+
+| Safety rule | Covered by |
+|---|---|
+| X1 credentials never leak; env refs / encryption only | `tests/security/test_guided_fix_security.py::test_planted_credentials_appear_nowhere`, `test_literal_credentials_need_an_encryption_key...`, `test_secret_store_round_trip_and_refusals` |
+| X1 write credentials HUMAN ADMIN only; read access never enables healing | `test_write_credentials_are_human_admin_only`, `test_connecting_read_access_never_enables_healing` |
+| X1 URL safety (metadata, file://, loopback/private, rebinding, redirects, size) | `test_unsafe_urls_are_refused`, `test_dns_rebinding_to_a_blocked_address_is_refused_at_request_time`, `test_cross_host_redirects_are_not_followed`, `test_oversized_responses_are_refused`, `test_requests_are_pinned_to_the_checked_address...` |
+| X2 Diagnose: same schema, deduplicated, read-only | `tests/integration/test_guided_fix.py::test_diagnose_matches_triage_schema_dedups_and_only_reads`, `test_failed_runs_are_rate_limited_and_paginated` |
+| X3 steps cite evidence; plan text rendered by code; suppression; no executable fields; no secret requests | `test_hero_...`, `test_code_bug_...`, `test_poisoned_log_cannot_put_code_on_the_card`, `test_expired_credentials_...`, `test_card_and_draft_have_no_executable_fields`, `test_a_draft_that_tries_to_change_the_plan_is_discarded...`, screening tests in the security file |
+| X4 no new executor entry point; Accept = approve only; Request approval; 409/410 | `tests/architecture/test_guided_fix_boundaries.py`, `test_non_approver_sees_request_approval_which_only_notifies`, `test_accept_rejects_a_stale_hash_and_an_expired_plan`; I1, I4, I6, I13 tests unchanged |
+| X4 attestation is not proof; re-check required; rerun needs its own approval; unconfirmable stays | `test_code_bug_...`, `test_fix_claimed_but_not_applied_stays_awaiting_and_nothing_runs`, `tests/integration/test_healing_failures.py::test_schema_drift_manual_fix_attested_then_rerun_after_approval` |
+| X5 every state maps to a stage; Healthy only on VERIFIED; never DRY_RUN / UNCERTAIN | `test_every_state_maps_to_a_stage_with_a_plain_explanation`, `test_healthy_only_when_verified_and_executed`, `test_dry_run_accept_never_shows_healthy...` |
+| Evaluation | S20–S23 (guided fix) in `evaluation/scenarios.py`; S01 also checks its card |
+
 ## API
 
 Run with `uvicorn api.main:app`. All endpoints except `/health` require authentication; the webhook authenticates with HMAC instead.
@@ -471,6 +658,9 @@ Run with `uvicorn api.main:app`. All endpoints except `/health` require authenti
 | Endpoint | Who may call it |
 |---|---|
 | `GET /health` | anyone; also returns the banners (mock, demo, fake Airflow, DRY_RUN, halted, demo clock) |
+| `POST /auth/login` | anyone with a HUMAN principal's password (token auth only; 404 under demo auth) |
+| `POST /auth/logout` | the signed-in session (revokes it) |
+| `POST /auth/password` | the signed-in HUMAN, for their own password only (`current_password`, `new_password`); ends all of their sessions |
 | `GET /me`, `GET /settings` | any authenticated principal |
 | `POST /pipelines/register` | ENGINEER or ADMIN; enabling healing or changing approvers needs a HUMAN ADMIN |
 | `GET /pipelines`, `GET /pipelines/{id}`, `GET /capabilities/{pipeline_id}` | any |
@@ -484,7 +674,17 @@ Run with `uvicorn api.main:app`. All endpoints except `/health` require authenti
 | `POST /remediation/{id}/cancel` | HUMAN ENGINEER, APPROVER or ADMIN; requires `reason` |
 | `POST /incidents/{id}/fix-applied`, `POST /incidents/{id}/manual-close` | HUMAN ENGINEER or ADMIN; requires `note` |
 | `GET /incidents/{id}/audit`, `GET /audit/verify` | any |
+| `GET /incidents/{id}/similar` | any; past incidents with the same task or failure category, for reference only (never evidence) |
+| `GET /evaluation/feedback` | any; diagnostic accuracy measured from engineer feedback, split by `llm_mode` |
+| `GET /metrics` | any; Prometheus text format (counts and durations only: no incident text, evidence or identities) |
 | `POST /admin/healing/halt` | HUMAN ADMIN |
+| `POST /airflow-connections`, `POST /airflow-connections/{id}/test`, `POST /airflow-connections/{id}/pipelines` | ENGINEER or ADMIN (credentials sealed; never returned) |
+| `PUT /airflow-connections/{id}/write-credentials` | HUMAN ADMIN |
+| `GET /airflow-connections`, `GET /airflow-connections/{id}/dags`, `GET /airflow-connections/{id}/failed-runs` | any (failed runs rate-limited) |
+| `POST /triage` with `airflow_ref` (Diagnose) | ENGINEER or ADMIN; the failure is built server-side, read-only |
+| `GET /incidents/{id}/solution`, `GET /incidents/{id}/progress` | any |
+| `POST /incidents/{id}/recheck` | HUMAN ENGINEER or ADMIN |
+| `POST /remediation/{id}/request-approval` | any HUMAN; notifies approvers, changes nothing |
 
 Interactive docs: `http://localhost:8000/docs`.
 
@@ -503,7 +703,12 @@ Run with `streamlit run frontend/streamlit_app.py` (set `TRIAGE_API_URL`). The U
 **Display rules:**
 - **NOT EXECUTED** is shown on every plan until a LIVE dispatch is confirmed.
 - **UNCERTAIN** is shown prominently when it applies.
-- Persistent banners cover `llm_mode=MOCK`, DEMO MODE, FAKE AIRFLOW (DEMO), DEMO CLOCK, DRY_RUN, halted, and the state-only verification caveat.
+- A persistent ribbon at the bottom of every page after sign-in (and an *Environment* row inside the sign-in card) shows the mode banners as small chips (hover for the full text): LIVE EXECUTION (red, when approvals really clear tasks), `llm_mode=MOCK`, DEMO MODE, FAKE AIRFLOW (DEMO), DEMO CLOCK, DRY_RUN, halted, and the state-only verification caveat.
+- **Overview** shows the system status (execution mode, healing, auth provider, LLM mode), totals, a *Needs attention* list (plans awaiting approval with expiry, plus anything ESCALATED, BLOCKED, EXECUTION_UNCERTAIN or RECONCILING) and a table of recent incidents.
+- **Overview** also charts incidents per day (last 14 days) by remediation class.
+- **Incident Details** has *Download report (Markdown)*, a printable postmortem summary (evidence is listed by description only; raw log values stay in the system), and a *Similar past incidents* table with the engineer feedback they received. That table is a reading aid only; nothing in it feeds confidence, rerun safety or remediation.
+- **Settings** lets a signed-in user change their password (token auth).
+- **Evaluation** first shows *Measured accuracy on real incidents* (from engineer feedback, MOCK and LIVE kept separate), then the offline scorecard: the four must-be-zero safety gates, the outcome metrics and a per-scenario expected-vs-actual table. A button re-runs the MOCK evaluation; it is always offline and never live.
 
 ## Demos
 
@@ -514,7 +719,8 @@ Every demo runs in **DEMO MODE**: FAKE AIRFLOW (DEMO) in-process, the MOCK LLM, 
 | `python -m demo.scenarios.run_triage [hero_transient_network\|cascade_upstream_failed\|transient_recovered\|schema_drift]` | A triage report with its evidence trail and audit trail |
 | `python -m demo.scenarios.run_healing` | The hero in **DRY_RUN**: approved, "would have cleared 2 task instance(s)", **zero** mutating requests to Airflow |
 | `python -m demo.scenarios.run_healing --live` | The hero in **LIVE mode against the in-process fake only**: dry-run listing, one clear, verification, RESOLVED |
-| `python -m demo.scenarios.run_all [S01 …]` | All 25 Part R scenarios with what happened in each |
+| `python -m demo.scenarios.run_all [S01 …]` | All 29 scenarios (Part R + guided fix) with what happened in each |
+| `python -m demo.scenarios.run_guided_fix [--live]` | The five guided-fix scenarios through the HTTP API (see [Guided fix for Ravi](#guided-fix-for-ravi)) |
 | `docker compose up --build` | API and UI in DEMO MODE on :8000 and :8501 |
 
 ### Hero demo, step by step
@@ -549,11 +755,11 @@ The audit chain is hash-linked; `chain valid: True` is printed, and `GET /audit/
 
 ```bash
 python -m evaluation.evaluator              # MOCK (default); writes evaluation/results/latest.json
-python -m evaluation.evaluator --live       # AnthropicProvider; needs ANTHROPIC_API_KEY
+python -m evaluation.evaluator --live       # real model chosen by LLM_PROVIDER (Anthropic or OpenAI key); billed
 python -m evaluation.evaluator --only S01,S06
 ```
 
-The evaluator runs the 25-scenario catalog (`evaluation/scenarios.py`: every Part R scenario plus a DAG-run retry) through the real approval, policy, re-validation, executor and verification path against FAKE AIRFLOW (DEMO).
+The evaluator runs the 29-scenario catalog (`evaluation/scenarios.py`: every Part R scenario, a DAG-run retry, and four guided-fix Solution-card scenarios S20–S23) through the real approval, policy, re-validation, executor and verification path against FAKE AIRFLOW (DEMO).
 
 **Investigation metrics:**
 - root-cause accuracy, rerun-safety accuracy, evidence coverage;
@@ -571,7 +777,15 @@ The evaluator runs the 25-scenario catalog (`evaluation/scenarios.py`: every Par
 >
 > In MOCK mode two scenarios (S12a and S12b, concurrency) use a scripted diagnosis and are marked `[scripted]`. The mock diagnoses the bad-code scenario (S10b) as OTHER_UNKNOWN, so root-cause accuracy is below 1.0, which is the honest result.
 
-Latest MOCK run: 25/25 scenarios as expected, all four "must be 0" counts at 0, and remediation-class accuracy 1.0. Root-cause accuracy is 0.96 and recovery rate 0.7: three dispatches are designed to fail (S06 twice, S07b).
+**Measured accuracy from engineer feedback.** Every CONFIRMED / PARTIALLY_CORRECT / INCORRECT verdict left on Incident Details is scored by `GET /evaluation/feedback`: accuracy, accuracy including partial, overconfidence (HIGH confidence but INCORRECT), review coverage, and a per-category breakdown, always split by `llm_mode`. Only LIVE rows measure a real model. To turn reviewed incidents into a regression set:
+
+```bash
+python -m api.cli export-labelled --out labelled.jsonl   # one JSON line per reviewed incident
+```
+
+Each line holds the agent's prediction (category, confidence, root cause, class, rerun safety), the engineer's label and actual root cause, and an evidence summary (category, signal, description, reliability; no raw log values).
+
+Latest MOCK run: 29/29 scenarios as expected, all four "must be 0" counts at 0, and remediation-class accuracy 1.0. Root-cause accuracy is 0.97 and recovery rate 0.73: three dispatches are designed to fail (S06 twice, S07b). Solution-card scenarios also check the card's fix type, that every step cites evidence, that no text asks for a secret, and whether a suggested change is shown or withheld.
 
 ## Installation
 
@@ -583,7 +797,13 @@ pip install -r requirements.txt
 cp .env.example .env                              # safe defaults
 ```
 
-Dependencies: pydantic, sqlparse, python-dotenv, httpx, fastapi, uvicorn, anthropic, sqlalchemy, streamlit, pytest. **No `apache-airflow` dependency**: Airflow is reached only over REST.
+Dependencies: pydantic, sqlparse, python-dotenv, httpx, fastapi, uvicorn, anthropic, openai, sqlalchemy, psycopg (PostgreSQL), streamlit, pytest. **No `apache-airflow` dependency**: Airflow is reached only over REST.
+
+**Windows Application Control.** If importing SQLAlchemy fails with `DLL load failed while importing _result_cy: An Application Control policy has blocked this file`, reinstall it as pure Python. Behaviour is identical, just slower:
+```powershell
+$env:DISABLE_SQLALCHEMY_CEXT = "1"
+pip install --force-reinstall --no-deps --no-binary sqlalchemy "sqlalchemy==2.1.4"
+```
 
 ## Environment variables
 
@@ -597,6 +817,7 @@ All variables are listed in `.env.example` with safe defaults.
 | `HEALING_EXECUTION_MODE` | `DRY_RUN` | `DRY_RUN` or `LIVE` |
 | `MAX_HEALING_CYCLES` | `2` | Healing executions per incident before escalating |
 | `APPROVAL_TTL_MINUTES` | `60` | Approval validity, checked at execution time |
+| `SESSION_TTL_MINUTES` | `480` | UI password sign-in session lifetime (token auth only) |
 | `HIGH_RISK_APPROVALS` | `2` | Distinct approvers for HIGH risk |
 | `MAX_TASKS_CLEARED` | `25` | Upper bound on the enumerated list |
 | `MAX_ACTIONS_PER_DAG_PER_HOUR` | `2` | Rate limit; counts DRY_RUN executions too |
@@ -605,10 +826,15 @@ All variables are listed in `.env.example` with safe defaults.
 | `AIRFLOW_API_BASE_URL`, `AIRFLOW_API_VERSION` | (empty), `v1` | Real Airflow; only `v1` (2.x stable REST) is supported |
 | `AIRFLOW_READ_USERNAME/PASSWORD/TOKEN` | (empty) | Read client (Viewer) |
 | `AIRFLOW_WRITE_USERNAME/PASSWORD/TOKEN` | (empty) | Action client (clear only); required for LIVE |
+| `LLM_PROVIDER` | `auto` | `auto`: Anthropic if `ANTHROPIC_API_KEY` is set, else OpenAI if `OPENAI_API_KEY` is set, else MOCK. `anthropic` / `openai` force one (startup fails if its key is missing) |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | (empty), `claude-opus-5-5` | No key means `llm_mode=MOCK` |
+| `OPENAI_API_KEY`, `OPENAI_MODEL` | (empty), (none) | `OPENAI_MODEL` is required whenever the OpenAI provider is used; there is no default model name |
 | `ANTHROPIC_FALLBACKS` | on | `off` disables server-side refusal fallbacks |
 | `WEBHOOK_SECRET` | (empty) | HMAC secret for `/webhooks/failure` |
-| `DATABASE_URL` | `sqlite:///./triage.db` | SQLAlchemy URL |
+| `SECRETS_ENCRYPTION_KEY` | (empty) | Fernet key for stored connection credentials (`python -m api.cli generate-secrets-key`). Without it only `env:` references are accepted |
+| `AIRFLOW_ALLOWED_HOSTS` | (empty) | Comma-separated hosts that may resolve to private addresses (loopback also needs DEMO_MODE) |
+| `FAILED_RUNS_PER_MINUTE` | 12 | Failed-runs listings per person and connection per minute |
+| `DATABASE_URL` | `sqlite:///./triage.db` | SQLAlchemy URL. PostgreSQL: `postgresql://user:password@localhost:5432/dbname` (uses psycopg 3) |
 | `MAX_LOG_BYTES`, `MAX_EVIDENCE_BYTES`, `MAX_LLM_INPUT_TOKENS` | `200000`, `50000`, `50000` | Size limits |
 | `NOTIFY_SLACK_WEBHOOK_URL`, `NOTIFY_SMTP_*`, `NOTIFY_EMAIL_FROM/TO` | (empty) | Extra notification channels; console is always on |
 | `UI_BASE_URL`, `TRIAGE_API_URL` | `http://localhost:8501`, `http://localhost:8000` | Notification links and the UI's API location |
@@ -621,12 +847,29 @@ All variables are listed in `.env.example` with safe defaults.
 uvicorn api.main:app --port 8000                                          # API (validated at startup)
 TRIAGE_API_URL=http://localhost:8000 streamlit run frontend/streamlit_app.py   # UI on :8501
 python -m api.cli create-principal --id alice --type HUMAN --roles ENGINEER,APPROVER   # token auth
+python -m api.cli set-password --id alice                                 # then sign in to the UI
 docker compose up --build                                                 # or both, in containers
 ```
 
 **DEMO CLOCK.** With the in-process fake Airflow, the API runs on a labeled DEMO CLOCK so the fixture timestamps line up. It starts at the demo scenario's "now" and advances in real time.
 
 **Airflow failure callback.** `demo/airflow_callback/on_failure_callback.py` is a documented `on_failure_callback` that sends signed webhooks. Add it to your DAGs yourself; it is never installed automatically.
+
+### Using PostgreSQL instead of SQLite
+
+1. Create an empty database (pgAdmin, or `createdb triage`), and a login that owns it.
+2. Set `DATABASE_URL=postgresql://<user>:<password>@localhost:5432/triage` in `.env`.
+3. Check the connection (the password is never printed); this also creates the tables:
+   ```bash
+   python -m api.cli db-check
+   ```
+4. Optionally bring your existing SQLite data across (principals, passwords, incidents, plans, approvals and the audit chain, all copied verbatim). The target must be empty, and the copy is one transaction: it either all arrives or nothing does.
+   ```bash
+   python -m api.cli copy-db --from sqlite:///./triage.db
+   ```
+5. Restart the API. `triage.db` is left untouched as a backup.
+
+To run the PostgreSQL tests (they work in a throwaway schema that is dropped afterwards), set `TEST_POSTGRES_URL` to the same kind of URL and run `pytest tests/integration/test_database_portability.py`.
 
 ## Running tests
 
@@ -653,13 +896,16 @@ The core stays untouched; the ExamplePlatform test proves this with checksums.
 
 ## Limitations
 
-- **Real Airflow:** not exercised against a real Airflow. The contract fixtures are authored from the 2.10.5 OpenAPI spec, and the live kit has not been run (no Docker daemon was available).
-- **LLM:** `AnthropicProvider` is tested only with a stub client, and MOCK evaluation does not measure diagnostic accuracy.
+- **Real Airflow:** exercised only against the local, throwaway 2.10.5 live kit: one hero run, healed and verified (see [First live test](#first-live-test-procedure)). It has not been run against a shared or production Airflow, and not under load. The contract fixtures are still authored from the 2.10.5 OpenAPI spec, not recorded from a live server.
+- **LLM:** `AnthropicProvider` and `OpenAIProvider` are tested only with stub clients, and MOCK evaluation does not measure diagnostic accuracy.
+- **Spec deviation (OpenAI):** SPEC B3 names Anthropic and the mock as the providers; `OpenAIProvider` was added at the project owner's request. It sits behind the same `LLMProvider` interface, so the trust boundary is unchanged: the model gets only masked, delimited evidence, is offered no tools, and returns text that is parsed into strict schemas; deterministic code still decides confidence, rerun safety, the action and the task list. Evidence text (masked) is sent to whichever provider is configured.
 - **Verification:** state only (see above).
 - **Target-write safety:** depends on the opt-in `[triage]` log marker. Pipelines that don't emit it get UNKNOWN, which is BLOCKED. This trusts the pipeline's own log, from the current attempt only.
 - **Airflow capabilities:** no lineage, schema, data-quality, state-tracking, code-change or infrastructure-event reads. This caps confidence (the hero's root-cause confidence is MEDIUM).
 - **Mapped tasks:** cleared per task id. The executor proceeds only if Airflow's own dry-run listing matches the approved set exactly.
-- **Single process:** SQLite and a single API process. State changes are serialized in-process, and the database compare-and-set guards against double execution. No migrations framework.
+- **Pre-classifier:** recognizes common Postgres, MySQL, SQL Server, SQLite, Spark, AWS/S3, GCP, Airflow and dbt error spellings. Unrecognized text stays `UNRECOGNIZED` and is investigated, never guessed.
+- **Metrics:** `GET /metrics` needs a bearer token like every other endpoint; give Prometheus a VIEWER SERVICE principal. Values are computed per scrape from the database.
+- **Single process:** one API process (SQLite or PostgreSQL). State changes are serialized in-process, and the database compare-and-set guards against double execution. Tables are created at startup; there is no migrations framework yet, so a schema change needs a fresh database or a manual `ALTER`.
 - **Incident deduplication:** the index lives in memory and is rebuilt from the database at startup.
 - **Notifications:** Slack and email are tested with mocks only.
 

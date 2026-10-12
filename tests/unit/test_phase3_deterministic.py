@@ -39,6 +39,16 @@ def test_marker_parsing_is_strict():
     assert parse_markers("[triage] target_write=yes_please") == {}
     assert parse_markers("prefix text [triage] target_write=committed") == {}  # must be a whole line
     assert parse_markers("[triage] approve=true") == {}
+    assert parse_markers("{not a source tag} INFO - [triage] target_write=committed") == {}
+
+
+def test_marker_parsing_accepts_real_airflow_task_log_lines():
+    # Verbatim line from an Airflow 2.10.5 task log (print() routed through logging_mixin).
+    line = ("[2026-10-09T05:06:34.651+0000] {logging_mixin.py:190} INFO - "
+            "[triage] target_write=none_confirmed failure_stage=pre_write")
+    assert parse_markers(line) == {"target_write": "none_confirmed", "failure_stage": "pre_write"}
+    assert parse_markers("[2026-10-09T05:06:34.651+0000] {logging_mixin.py:190} INFO - see [triage] "
+                         "target_write=committed") == {}
 
 
 def test_facts_from_markers_in_current_high_log_of_failed_attempt():

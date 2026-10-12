@@ -81,7 +81,8 @@ class Api:
 
 
 def build_api(*, live: bool = False, env: dict[str, str] | None = None, scenario: str = "hero_transient_network",
-              clear_behavior: str = "success", demo_auth: bool = False) -> Api:
+              clear_behavior: str = "success", demo_auth: bool = False, provider: Any = None,
+              url_resolver: Any = None, connection_transport: Any = None) -> Api:
     clock = Clock()
     state = load_scenario(scenario)
     state.clear_behavior = clear_behavior
@@ -100,7 +101,8 @@ def build_api(*, live: bool = False, env: dict[str, str] | None = None, scenario
         settings, full_env, clock=clock, sleep=clock.sleep,
         airflow_http=TestClient(fake, base_url="http://fake-airflow"),
         airflow_write_http=TestClient(fake, base_url="http://fake-airflow"),
-        fake_airflow_state=state, notifier=FanoutNotifier([console]))
+        fake_airflow_state=state, notifier=FanoutNotifier([console]), provider=provider,
+        url_resolver=url_resolver, connection_transport=connection_transport)
     api = Api(client=TestClient(create_app(container, start_background=False)), container=container, state=state,
               clock=clock, console=console)
     if not demo_auth:

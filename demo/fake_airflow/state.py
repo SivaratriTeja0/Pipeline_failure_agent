@@ -150,6 +150,24 @@ class FakeAirflowState(BaseModel):
                 "operator": "PythonOperator"})
 
 
+def simulate_test_run(state: FakeAirflowState, dag_id: str, task_id: str, *, succeeded: bool, at: str,
+                      log: str | None = None) -> str:
+    """DEMO ONLY: the engineer triggers a test run in Airflow after (claiming to) fix the cause. Adds a manual
+    DAG run in which ``task_id`` succeeded (the fix worked) or failed again (it did not). Returns the run id."""
+    run_id = f"manual__{at}"
+    state.dag_runs.append({"dag_id": dag_id, "dag_run_id": run_id, "run_type": "manual", "logical_date": at,
+                           "start_date": at, "end_date": at, "state": "success" if succeeded else "failed",
+                           "external_trigger": True})
+    template = next((t for t in state.task_instances if t["dag_id"] == dag_id and t["task_id"] == task_id), {})
+    state.task_instances.append({**template, "dag_id": dag_id, "dag_run_id": run_id, "task_id": task_id,
+                                 "map_index": -1, "try_number": 1, "state": "success" if succeeded else "failed",
+                                 "start_date": at, "end_date": at})
+    if log is not None:
+        state.logs.append({"dag_id": dag_id, "dag_run_id": run_id, "task_id": task_id, "map_index": -1,
+                           "try_number": 1, "content": log})
+    return run_id
+
+
 def available_scenarios() -> list[str]:
     return sorted(p.stem for p in FIXTURES_DIR.glob("*.json"))
 

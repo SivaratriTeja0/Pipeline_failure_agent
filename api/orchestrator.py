@@ -6,7 +6,11 @@ Wires the investigation side (TriageAgent - produces data only) to the healing b
   VERIFIED          -> RESOLVED
   RECOVERY_FAILED   -> re-investigate (new cycle, own 5-call budget) until MAX_HEALING_CYCLES -> ESCALATED
   INCONCLUSIVE      -> ESCALATED (never closes the incident)
-  MANUAL_FIX_REQUIRED -> engineer attests the fix (POST /incidents/{id}/fix-applied) -> re-investigate
+  MANUAL_FIX_REQUIRED -> engineer attests the fix (POST /incidents/{id}/fix-applied) -> AWAITING_FIX_CONFIRMATION
+                      -> read-only re-check (POST /incidents/{id}/recheck); only a CONFIRMED fix leads to
+                         re-investigation, which may propose a rerun plan that needs its own approval
+
+After every triage a Solution card is built (LLM prose, deterministic facts) and audited.
 
 Principals are passed in by the API layer after authentication; nothing here accepts an identity
 from a request body. Phase 5 exposes these operations over HTTP.
@@ -27,10 +31,13 @@ from actions.revalidation.revalidator import LiveStateRevalidator
 from actions.store import HealingStore, IncidentRecord, revalidated
 from actions.verification.verifier import Verifier
 from adapters.base.interfaces import AdapterError, PipelineAdapter, RemediationExecutor
+from agent.evidence_pipeline import EvidencePipeline
 from agent.llm_provider import LLMProvider
+from agent.solution import write_solution
 from agent.triage_agent import TriageAgent, TriageContext, TriageResult
 from core.config import Settings
 from core.evidence.conventions import CAUSE_CLEARED_CANDIDATE, FIX_ATTESTATION
+from core.evidence.freshness import FreshnessContext
 from core.models.auth import Principal
 from core.models.base import utcnow
 from core.models.enums import (
@@ -47,10 +54,15 @@ from core.models.enums import (
 )
 from core.models.events import PipelineFailureEvent
 from core.models.evidence import EvidenceItem, Provenance
+from core.models.guided import SolutionCard
 from core.models.pipeline import PipelineRegistration
+from core.models.reads import ReadRequest, ReadStatus
 from core.models.report import UniversalTriageReport
+from core.taxonomy.categories import FailureCategory
 from core.remediation.audit import AuditLog
+from core.remediation.fix_confirmation import FixCheck, FixVerdict, assess_fix
 from core.remediation.selector import FAILED, action_signature
+from core.remediation.solution_card import build_solution_card
 from notifications.notifier import (
     NotificationKind,
     Notifier,
@@ -72,6 +84,14 @@ class HealingOutcome(BaseModel):
     incident_state: IncidentState
 
 
+class RecheckOutcome(BaseModel):
+    """Result of a fix re-check: the deterministic verdict, and the re-investigation if it ran."""
+
+    check: FixCheck
+    reinvestigation: TriageResult | None = None
+    incident_state: IncidentState
+
+
 class HealingOrchestrator:
     def __init__(
         self,
@@ -87,9 +107,13 @@ class HealingOrchestrator:
         sleep: Callable[[float], None],
         notifier: Notifier | None = None,
         report_sink: Callable[[UniversalTriageReport], None] | None = None,
+        card_sink: Callable[[SolutionCard], None] | None = None,
         ui_base_url: str = "http://localhost:8501",
     ) -> None:
         self.settings = settings
+        self._provider = provider
+        self._card_sink = card_sink
+        self.cards: dict[str, SolutionCard] = {}
         self._notifier = notifier
         self._report_sink = report_sink
         self._ui = ui_base_url
@@ -98,6 +122,7 @@ class HealingOrchestrator:
         self._adapter = adapter
         self._clock = clock
         capabilities = backend.action_capabilities() if backend is not None else frozenset()
+        self.action_capabilities = capabilities
         self._agent = TriageAgent(adapter, provider, settings, audit, action_capabilities=capabilities, clock=clock)
         self.approvals = ApprovalService(store, audit, settings, clock)
         self._life = Lifecycle(store, audit)
@@ -107,6 +132,11 @@ class HealingOrchestrator:
             revalidator=LiveStateRevalidator(adapter, auth, settings, clock),
             backend=backend, reader=adapter, verifier=Verifier(adapter, settings, clock=clock, sleep=sleep),
             clock=clock, sleep=sleep)
+
+    @property
+    def adapter(self) -> PipelineAdapter:
+        """The read-only adapter this orchestrator investigates with."""
+        return self._adapter
 
     # ------------------------------------------------------------------ intake
 
@@ -118,16 +148,42 @@ class HealingOrchestrator:
             investigation_cycle=report.investigation_cycles[-1].cycle if report.investigation_cycles else 1,
             category=report.failure_category, evidence=report.evidence,
             plan_ids=(previous.plan_ids if previous else []) + ([result.plan.remediation_id] if result.plan else []),
-            failed_signatures=previous.failed_signatures if previous else [])
+            failed_signatures=previous.failed_signatures if previous else [],
+            attestations=previous.attestations if previous else [])
         self.store.save_incident(record)
         if self._report_sink is not None:
             self._report_sink(report)
+        self._solution_card(result)
         self._notify(triage_notification(report, self._ui))
         if result.plan is not None:
             self.store.save_plan(result.plan)
             self.approvals.request_approval(result.plan.remediation_id)
             self._notify(approval_request_notification(result.plan, self.approvals.required(result.plan), self._ui))
         return result
+
+    def _solution_card(self, result: TriageResult) -> SolutionCard:
+        """LLM prose (untrusted) + deterministic facts -> Solution card. Audited; never executes anything."""
+        report, plan = result.report, result.plan
+        draft = write_solution(self._provider, report, plan)
+        build = build_solution_card(report=report, plan=plan, draft=draft.draft,
+                                    injection_suspected=bool(result.sanitize.injection_evidence_ids),
+                                    execution_mode=self.settings.healing_execution_mode, now=self._clock())
+        card = build.card
+        if build.suppressed_reason is not None:
+            self.audit.record(incident_id=report.incident_id, actor="SYSTEM",
+                              event_type=AuditEventType.SOLUTION_CARD_SUPPRESSED_CODE,
+                              payload={"reason": build.suppressed_reason, "cycle": card.investigation_cycle})
+        self.audit.record(incident_id=report.incident_id, actor="SYSTEM",
+                          event_type=AuditEventType.SOLUTION_CARD_GENERATED,
+                          remediation_id=card.remediation_id,
+                          payload={"fix_type": card.fix_type.value, "cycle": card.investigation_cycle,
+                                   "steps": len(card.steps), "llm_written": card.llm_written,
+                                   "suggested_change": card.suggested_change is not None,
+                                   "draft_rejected": draft.rejected_reason})
+        self.cards[report.incident_id] = card
+        if self._card_sink is not None:
+            self._card_sink(card)
+        return card
 
     def _notify(self, notification) -> None:
         if self._notifier is not None:
@@ -285,8 +341,9 @@ class HealingOrchestrator:
             raise ForbiddenError(f"{principal.principal_id} cannot {action}")
         return principal
 
-    def fix_applied(self, incident_id: str, principal: Principal | None, note: str) -> TriageResult:
-        """Record the engineer's attestation (MEDIUM reliability - not proof) and re-investigate."""
+    def fix_applied(self, incident_id: str, principal: Principal | None, note: str) -> RecheckOutcome:
+        """Record the engineer's attestation (MEDIUM reliability - not proof), then re-check Airflow read-only.
+        Only fresh evidence that the fix worked leads on to re-investigation; the attestation alone never does."""
         engineer = self._require_engineer(principal, incident_id, "attest a fix")
         incident = self.store.get_incident(incident_id)
         if incident.state is not IncidentState.MANUAL_FIX_REQUIRED:
@@ -307,13 +364,71 @@ class HealingOrchestrator:
                                   investigation_cycle=cycle),
             metadata={"pipeline_id": incident.event.pipeline_id, FIX_ATTESTATION: True, CAUSE_CLEARED_CANDIDATE: True,
                       "user_provided": True})
+        self.store.save_incident(incident.model_copy(update={"attestations": [*incident.attestations, attestation]}))
         self._life.move(incident_id, IncidentState.AWAITING_FIX_CONFIRMATION, actor=engineer.audit_actor,
                         reason="engineer attested a fix")
-        self._life.record(incident_id, AuditEventType.FIX_APPLIED,
-                          {"evidence_id": attestation.evidence_id, "note": note.strip()[:_MAX_NOTE]},
-                          actor=engineer.audit_actor)
-        self._life.move(incident_id, IncidentState.RE_INVESTIGATING, reason="re-collecting fresh evidence")
-        return self._reinvestigate(incident, incident.event, attestations=[attestation])
+        self._life.record(incident_id, AuditEventType.FIX_APPLIED_ATTESTED,
+                          {"evidence_id": attestation.evidence_id, "note": note.strip()[:_MAX_NOTE],
+                           "reliability": "MEDIUM", "proof": False}, actor=engineer.audit_actor)
+        return self.recheck(incident_id, engineer)
+
+    def recheck(self, incident_id: str, principal: Principal | None) -> RecheckOutcome:
+        """Read Airflow again (read-only) and judge whether the attested fix worked. CONFIRMED -> full
+        re-investigation (a rerun, if proposed, still needs its own approval). Otherwise the incident stays in
+        AWAITING_FIX_CONFIRMATION and nothing runs."""
+        engineer = self._require_engineer(principal, incident_id, "re-check a fix")
+        incident = self.store.get_incident(incident_id)
+        if incident.state is not IncidentState.AWAITING_FIX_CONFIRMATION:
+            raise PlanStateError(f"incident is {incident.state.value}; only a fix awaiting confirmation can be "
+                                 "re-checked")
+        event = incident.event
+        now = self._clock()
+        cycle = incident.investigation_cycle + 1
+        req = ReadRequest(pipeline_id=event.pipeline_id, execution_id=event.execution_id, task_id=event.task_id,
+                          attempt_number=event.attempt_number, investigation_cycle=cycle)
+        freshness = FreshnessContext(pipeline_id=event.pipeline_id, execution_id=event.execution_id,
+                                     attempt_number=event.attempt_number, investigation_cycle=cycle, now=now)
+        fresh: list[EvidenceItem] = []
+        run_still_failed: bool | None = None
+        for read in (self._adapter.get_run_history, self._adapter.get_pipeline_state):
+            try:
+                result = read(req)
+            except AdapterError:
+                continue
+            if result.status is ReadStatus.AVAILABLE:
+                fresh.extend(result.evidence)
+        for item in fresh:
+            if item.metadata.get("state_kind") == "orchestrator_run_state" and isinstance(item.value, dict):
+                run_still_failed = item.value.get("state") == "failed"
+        fresh = EvidencePipeline().sanitize(EvidencePipeline.label(fresh, freshness))
+        original = {e.normalized_signal for e in incident.evidence
+                    if e.normalized_signal and e.normalized_signal != "UNRECOGNIZED"}
+        check = assess_fix(category=incident.category or FailureCategory.OTHER_UNKNOWN, task_id=event.task_id,
+                           original_signals=original, fresh=fresh, failure_time=event.failure_time,
+                           run_still_failed=run_still_failed)
+        self._life.record(incident_id, AuditEventType.RECHECK_COMPLETED,
+                          {"verdict": check.verdict.value, "summary": check.summary, "checked": check.checked,
+                           "still_unknown": check.still_unknown, "evidence_ids": check.evidence_ids,
+                           "requested_by": engineer.principal_id}, actor=engineer.audit_actor)
+        if check.verdict is not FixVerdict.CONFIRMED:
+            return RecheckOutcome(check=check, incident_state=self._life.state(incident_id))
+        self._life.move(incident_id, IncidentState.RE_INVESTIGATING, reason="fix confirmed by fresh evidence")
+        result = self._reinvestigate(incident, event, attestations=incident.attestations)
+        return RecheckOutcome(check=check, reinvestigation=result, incident_state=self._life.state(incident_id))
+
+    def request_approval(self, remediation_id: str, principal: Principal | None) -> list[str]:
+        """A person who may not approve asks the pipeline's approvers to look. Notifies only; no state change."""
+        plan = self.store.get_plan(remediation_id)
+        if principal is None or principal.principal_type is not PrincipalType.HUMAN:
+            raise ForbiddenError("only an authenticated HUMAN can request an approval")
+        if (plan.approval_status is not ApprovalStatus.PENDING or plan.execution_status is not ExecutionStatus.NOT_EXECUTED):
+            raise PlanStateError(f"plan is {plan.approval_status.value}/{plan.execution_status.value}; nothing to request")
+        approvers = self.store.get_incident(plan.incident_id).registration.approver_ids
+        self._life.record(plan.incident_id, AuditEventType.APPROVAL_REQUESTED,
+                          {"requested_by": principal.principal_id, "reminder": True, "approvers": approvers},
+                          actor=principal.audit_actor, remediation_id=remediation_id)
+        self._notify(approval_request_notification(plan, self.approvals.required(plan), self._ui))
+        return approvers
 
     def manual_close(self, incident_id: str, principal: Principal | None, note: str) -> IncidentState:
         engineer = self._require_engineer(principal, incident_id, "close an incident")

@@ -21,6 +21,7 @@ import httpx
 from pydantic import BaseModel
 
 from actions.airflow_actions import AirflowActionConfig, build_airflow_executor
+from actions.store import StoreError
 from adapters.airflow.adapter import AirflowAdapter
 from adapters.airflow.client import AirflowReadClient, AirflowReadConfig
 from adapters.base.interfaces import PipelineAdapter, RemediationExecutor
@@ -33,10 +34,19 @@ from core.incidents.dedup import IncidentIndex
 from core.logging_setup import get_logger
 from core.models.base import utcnow
 from core.models.enums import LLMMode
+from core.models.pipeline import PipelineRegistration
 from core.remediation.audit import AuditLog
-from database.repository import Database, Repository, SqlAuditStore, SqlHealingStore, SqlPrincipalStore
+from database.repository import (
+    CardRepository,
+    Database,
+    Repository,
+    SqlAuditStore,
+    SqlCredentialStore,
+    SqlHealingStore,
+    SqlPrincipalStore,
+)
 from notifications.notifier import Notifier, build_notifier
-from security.auth import AuthProvider, DemoAuthProvider, TokenAuthProvider
+from security.auth import AuthProvider, DemoAuthProvider, PasswordLogin, TokenAuthProvider
 
 _log = get_logger(__name__)
 
@@ -86,6 +96,8 @@ class AppContainer:
         airflow_write_http: httpx.Client | None = None,
         fake_airflow_state: Any = None,
         notifier: Notifier | None = None,
+        url_resolver: Any = None,
+        connection_transport: httpx.BaseTransport | None = None,
     ) -> None:
         validate_startup(settings)  # fail fast on unsafe configuration (B5)
         e = dict(os.environ if env is None else env)
@@ -100,18 +112,28 @@ class AppContainer:
         self.lock = threading.RLock()  # serializes state-changing operations within this process
         self.db = Database(settings.database_url)
         self.repo = Repository(self.db)
+        self.cards = CardRepository(self.db)
         self.store = SqlHealingStore(self.db)
         self.audit_store = SqlAuditStore(self.db)
         self.audit = AuditLog(self.audit_store, clock=clock)
         self.principals = SqlPrincipalStore(self.db)
-        self.auth: AuthProvider = (DemoAuthProvider(settings) if settings.auth_provider is AuthProviderName.DEMO
-                                   else TokenAuthProvider(self.principals))
+        # Password sign-in exists only with the token provider; demo auth has fixed principals and no login.
+        self.login: PasswordLogin | None = None
+        if settings.auth_provider is AuthProviderName.DEMO:
+            self.auth: AuthProvider = DemoAuthProvider(settings)
+        else:
+            self.login = PasswordLogin(self.principals, SqlCredentialStore(self.db),
+                                       session_ttl_minutes=settings.session_ttl_minutes)
+            self.auth = TokenAuthProvider(self.principals, sessions=self.login)
         self.notifier = notifier or build_notifier(e)
         self.ui_base_url = e.get("UI_BASE_URL") or "http://localhost:8501"
-        self.provider = provider or build_provider(settings.anthropic_api_key_present, scripted_triage)
+        self.provider = provider or build_provider(settings.llm_backend, scripted_triage)
         self.index = IncidentIndex()
         self.fake_airflow = False
         self.fake_airflow_state = fake_airflow_state
+        self.fake_read_http: httpx.Client | None = None
+        self.fake_write_http: httpx.Client | None = None
+        self._sleep = sleep
 
         self.adapters: dict[str, PipelineAdapter] = {"generic": GenericAdapter(clock=clock)}
         self.backends: dict[str, RemediationExecutor | None] = {"generic": None}
@@ -119,13 +141,18 @@ class AppContainer:
         if airflow is not None:
             self.adapters["airflow"], self.backends["airflow"] = airflow
 
-        self.orchestrators = {
-            platform: HealingOrchestrator(
-                adapter=adapter, provider=self.provider, settings=settings, audit=self.audit, store=self.store,
-                auth=self.auth, backend=self.backends[platform], clock=clock, sleep=sleep, notifier=self.notifier,
-                report_sink=self.repo.save_report, ui_base_url=self.ui_base_url)
-            for platform, adapter in self.adapters.items()
-        }
+        self.orchestrators = {platform: self.build_orchestrator(adapter, self.backends[platform])
+                              for platform, adapter in self.adapters.items()}
+        from api.connections import ConnectionManager
+
+        self.connections = ConnectionManager(self, resolver=url_resolver, transport=connection_transport)
+
+    def build_orchestrator(self, adapter: PipelineAdapter, backend: RemediationExecutor | None) -> HealingOrchestrator:
+        """Every orchestrator shares the one store, audit chain, auth provider and approval rules."""
+        return HealingOrchestrator(
+            adapter=adapter, provider=self.provider, settings=self.settings, audit=self.audit, store=self.store,
+            auth=self.auth, backend=backend, clock=self.clock, sleep=self._sleep, notifier=self.notifier,
+            report_sink=self.repo.save_report, card_sink=self.cards.save, ui_base_url=self.ui_base_url)
 
     # ------------------------------------------------------------------ airflow
 
@@ -147,11 +174,13 @@ class AppContainer:
             write_http = TestClient(app, base_url="http://fake-airflow")
             base_url = "http://fake-airflow"
             self.fake_airflow = True
+            self.fake_read_http, self.fake_write_http = read_http, write_http
             _log.warning("fake_airflow_in_process", extra={"label": FAKE_AIRFLOW_LABEL})
         if read_http is None and not base_url:
             return None
         if read_http is not None and self.fake_airflow_state is not None:
             self.fake_airflow = True
+            self.fake_read_http, self.fake_write_http = read_http, write_http
         read_config = AirflowReadConfig(base_url=base_url or "http://airflow", api_version=version,
                                         username=e.get("AIRFLOW_READ_USERNAME") or None,
                                         password=e.get("AIRFLOW_READ_PASSWORD") or None,
@@ -169,6 +198,21 @@ class AppContainer:
 
     def orchestrator(self, platform: str) -> HealingOrchestrator | None:
         return self.orchestrators.get(platform)
+
+    def orchestrator_for_registration(self, registration: PipelineRegistration) -> HealingOrchestrator | None:
+        """The pipeline's own connection (Connect Airflow) if it has one, else the platform default."""
+        if registration.connection_id:
+            return self.connections.runtime(registration.connection_id).orchestrator
+        return self.orchestrators.get(registration.platform)
+
+    def orchestrator_for_incident(self, incident_id: str) -> HealingOrchestrator:
+        orchestrator = self.orchestrator_for_registration(self.store.get_incident(incident_id).registration)
+        if orchestrator is None:
+            raise StoreError(f"platform of incident {incident_id} is not configured")
+        return orchestrator
+
+    def all_orchestrators(self) -> list[HealingOrchestrator]:
+        return [*self.orchestrators.values(), *(r.orchestrator for r in self.connections.runtimes())]
 
     def banners(self) -> Banners:
         return Banners(llm_mode=self.provider.mode, demo_mode=self.settings.demo_mode,

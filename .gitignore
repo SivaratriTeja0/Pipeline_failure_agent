@@ -1,6 +1,43 @@
+# Python
 .venv/
 __pycache__/
 *.pyc
+*.egg-info/
+dist/
+build/
 .pytest_cache/
-triage.db
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Secrets and local config (never commit)
 .env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+*.pem
+*.key
+*.token
+
+# Databases
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Live LLM / evaluation output (may contain sensitive text or unintended runs)
+evaluation/results/live_*
+
+# Live-test kit runtime files
+demo/live_test/logs/
+demo/live_test/**/airflow.db
+demo/live_test/.env
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

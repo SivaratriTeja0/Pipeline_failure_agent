@@ -22,6 +22,9 @@ class PipelineRegistration(StrictModel):
     approver_ids: list[str] = Field(default_factory=list)
     task_policies: dict[str, TaskExecutionPolicy] = Field(default_factory=dict)
     default_policy: TaskExecutionPolicy | None = None
+    # The Airflow connection (Connect Airflow page) whose read client investigates this pipeline.
+    # None = the server-wide AIRFLOW_* configuration (or FAKE AIRFLOW in DEMO MODE).
+    connection_id: str | None = Field(default=None, pattern=r"^conn-[a-f0-9]{12}$")
 
     def policy_for(self, task_id: str | None) -> TaskExecutionPolicy:
         """The registered policy for a task. Unregistered tasks get an all-unknown policy."""

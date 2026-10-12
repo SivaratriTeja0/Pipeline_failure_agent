@@ -29,12 +29,22 @@ CAUSE_CLEARED_CATEGORIES: dict[FailureCategory, frozenset[EvidenceCategory]] = {
     FC.UPSTREAM_DEPENDENCY: frozenset({EvidenceCategory.UPSTREAM, EvidenceCategory.RUN_HISTORY}),
     FC.CONCURRENCY: frozenset({EvidenceCategory.RUN_HISTORY, EvidenceCategory.STATE}),
     FC.ORCHESTRATION_STATE: frozenset({EvidenceCategory.RUN_HISTORY, EvidenceCategory.STATE}),
+    # Manual-fix categories (L10): fresh run history, e.g. the same task succeeding in a later run after the
+    # engineer fixed the cause. Such a candidate must declare cause_cleared_for this category.
+    FC.SOURCE_SCHEMA_DRIFT: frozenset({EvidenceCategory.RUN_HISTORY}),
+    FC.CODE_LOGIC_BUG: frozenset({EvidenceCategory.RUN_HISTORY}),
+    FC.CONFIGURATION: frozenset({EvidenceCategory.RUN_HISTORY}),
+    FC.SECURITY_AUTHORIZATION: frozenset({EvidenceCategory.RUN_HISTORY}),
+    FC.VOLUME_ANOMALY: frozenset({EvidenceCategory.RUN_HISTORY}),
 }
 
 
 class CauseClearedResult(BaseModel):
     accepted_ids: list[str] = Field(default_factory=list)
     rejected: dict[str, str] = Field(default_factory=dict)
+    # Valid human fix attestations (CURRENT, after the failure, manual category). They let a manual-category
+    # failure be considered for a rerun at all, but are never cause-cleared evidence themselves.
+    attestation_ids: list[str] = Field(default_factory=list)
 
     @property
     def cleared(self) -> bool:
@@ -50,9 +60,11 @@ def check_cause_cleared(
     whose evidence category can demonstrate the cause changed for this failure category.
 
     Without a known failure time nothing can be proven to be 'after', so nothing is accepted.
-    A candidate that declares ``cause_cleared_for`` speaks only to those failure categories.
-    A human fix attestation (L10) is accepted only for manual-fix categories, where the fix
-    happens outside the system; it never stands in for evidence of a transient cause clearing.
+    A candidate that declares ``cause_cleared_for`` speaks only to those failure categories; for
+    manual-fix categories a candidate must declare it (generic run history is not enough).
+    A human fix attestation (L10) is never accepted as cause-cleared evidence: it is an attestation, not
+    proof. A valid one (manual category, CURRENT, recorded after the failure) is listed in
+    ``attestation_ids`` so classification knows a fix was claimed; fresh evidence must still show it worked.
     """
     result = CauseClearedResult()
     allowed = CAUSE_CLEARED_CATEGORIES.get(category, frozenset())
@@ -71,7 +83,11 @@ def check_cause_cleared(
             elif item.provenance.collected_at <= failure_time:
                 result.rejected[eid] = "attestation recorded before the failure"
             else:
-                result.accepted_ids.append(eid)
+                result.attestation_ids.append(eid)
+                result.rejected[eid] = "an attestation is not proof; fresh evidence must show the fix worked"
+            continue
+        if category in MANUAL_CATEGORIES and not isinstance(scoped, list):
+            result.rejected[eid] = f"{category.value} needs a candidate that speaks to it (cause_cleared_for)"
             continue
         if failure_time is None:
             result.rejected[eid] = "failure time unknown; cannot prove evidence is after the failure"

@@ -72,6 +72,11 @@ def create_app(state: FakeAirflowState) -> FastAPI:
     def _dag_view(dag: dict[str, Any]) -> dict[str, Any]:
         return {k: v for k, v in dag.items() if k not in ("tasks", "params", "catchup", "concurrency", "timezone")}
 
+    @app.get(f"{API}/dags")
+    def list_dags(limit: int = 100, offset: int = 0, only_active: bool = True) -> dict[str, Any]:
+        dags = [_dag_view(d) for d in state.dags]
+        return {"dags": dags[offset: offset + limit], "total_entries": len(dags)}
+
     @app.get(f"{API}/dags/{{dag_id}}")
     def get_dag(dag_id: str) -> dict[str, Any]:
         return _dag_view(_dag_or_404(dag_id))

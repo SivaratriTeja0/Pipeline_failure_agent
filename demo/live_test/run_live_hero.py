@@ -105,8 +105,15 @@ def run(dag_run_id: str, env: Mapping[str, str], ask: Callable[[str], str] = inp
     report, plan = result.report, result.plan
     print(f"diagnosis {report.failure_category.value}; rerun safety {report.rerun_safety.value}; "
           f"class {report.remediation_class.value}; root cause: {report.root_cause.text}")
+    print(f"confidence: root cause {report.confidence.value}, remediation {report.remediation_confidence.value}")
+    for basis in report.remediation_confidence_basis:
+        if not basis.passed:
+            print(f"  remediation confidence condition not met: {basis.name} {basis.detail}".rstrip())
     if plan is None:
         print("no executable plan; nothing will be dispatched")
+        if report.remediation_class.value == "MANUAL_FIX_REQUIRED":
+            print("hint: a network failure needs cause-cleared evidence. Trigger the 'triage_live_probe' DAG "
+                  "(a later success in default_pool) after 'load' failed, then run this again.")
         return 1
     digest = compute_plan_hash(plan)
     print(f"PLAN {plan.action_type.value} {plan.recovery_scope.value} on {DAG_ID}/{dag_run_id}: "
@@ -122,6 +129,8 @@ def run(dag_run_id: str, env: Mapping[str, str], ask: Callable[[str], str] = inp
     final = orch.store.get_plan(plan.remediation_id)
     print(f"outcome {outcome.execution.outcome if outcome.execution else '-'}; incident {outcome.incident_state.value}; "
           f"verification {final.verification_status.value} ({final.verification_depth.value})")
+    if final.block_reason:
+        print(f"block reason: {final.block_reason}")
     return 0 if outcome.incident_state.value == "RESOLVED" else 1
 
 

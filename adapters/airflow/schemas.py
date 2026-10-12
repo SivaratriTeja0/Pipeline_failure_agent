@@ -48,6 +48,11 @@ class AirflowDag(_AirflowModel):
     tags: list[dict[str, Any]] | None = None
 
 
+class AirflowDagCollection(_AirflowModel):
+    dags: list[AirflowDag]
+    total_entries: int
+
+
 class AirflowDagDetail(AirflowDag):
     catchup: bool | None = None
     concurrency: int | None = None

@@ -48,9 +48,18 @@ def test_live_dag_fails_once_with_a_connection_reset_then_succeeds(tmp_path):
     assert parse_markers(logged[0]) == {"target_write": "none_confirmed", "failure_stage": "pre_write"}
 
 
+def test_live_probe_dag_runs_in_the_same_pool_as_the_failing_task():
+    probe = (REPO / "demo/live_test/dags/triage_live_probe.py").read_text(encoding="utf-8")
+    hero = (REPO / "demo/live_test/dags/triage_live_test.py").read_text(encoding="utf-8")
+    assert 'pool="default_pool"' in probe and "raise" not in probe
+    assert "pool=" not in hero  # load uses Airflow's default pool, default_pool
+
+
 def test_live_kit_pins_versions_and_never_uses_admin_for_the_agent():
     compose = (REPO / "demo/live_test/docker-compose.yml").read_text(encoding="utf-8")
     assert "apache/airflow:2.10.5" in compose and "basic_auth" in compose
     setup = (REPO / "demo/live_test/setup_users.sh").read_text(encoding="utf-8")
     assert "--role Viewer --username triage_reader" in setup and "--role TriageClear --username triage_writer" in setup
     assert "Admin" not in setup
+    # Airflow 2.10 maps clearTaskInstances to edit on DAG Runs AND Task Instances (found in the live run).
+    assert 'add-perms TriageClear -a can_edit -r "DAGs" "DAG Runs" "Task Instances"' in setup

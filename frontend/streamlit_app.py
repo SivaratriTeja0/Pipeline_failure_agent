@@ -5,20 +5,24 @@ Talks only to the API (TRIAGE_API_URL, default http://localhost:8000) as the sig
 anything: Approve/Reject are shown only to permitted principals, and the API enforces it regardless.
 """
 
+import base64
+import html
 import json
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ui_kit as ui  # noqa: E402
 from api_client import ApiError, TriageApi  # noqa: E402
+from report_export import incident_markdown  # noqa: E402
 
-PAGES = ["Overview", "Pipelines", "Register Pipeline", "Run Triage", "Incident Details", "Approvals Queue",
-         "Evidence Explorer", "Audit Log", "Reports", "Evaluation", "Settings"]
+PAGES = ["Overview", "Connect Airflow", "Failed Runs", "Pipelines", "Register Pipeline", "Run Triage",
+         "Incident Details", "Approvals Queue", "Evidence Explorer", "Audit Log", "Reports", "Evaluation", "Settings"]
 DEMO_PRINCIPALS = ["demo-engineer", "demo-approver-2", "demo-viewer", "demo-admin", "demo-agent"]
 API_URL = os.environ.get("TRIAGE_API_URL", "http://localhost:8000")
 HERO_FAILURE = {"dag_id": "sales_etl", "dag_run_id": "scheduled__2026-10-08T00:00:00+00:00", "task_id": "load",
@@ -34,187 +38,1148 @@ def client() -> TriageApi:
                      demo_principal=st.session_state.get("demo_principal") or None)
 
 
+def sign_out_locally(notice: str | None = None) -> None:
+    for key in ("token", "me", "session_expires_at"):
+        st.session_state.pop(key, None)
+    if notice:
+        st.session_state["auth_notice"] = notice
+
+
 def call(fn, *args: Any) -> Any:
     try:
         return fn(*args)
     except ApiError as exc:
+        if exc.status == 401 and st.session_state.get("token"):
+            # The session expired or was revoked: back to the sign-in page instead of a wall of 401s.
+            sign_out_locally("Your session expired or was revoked. Please sign in again.")
+            st.rerun()
         st.error(f"API refused ({exc.status}): {exc.detail}")
     except Exception as exc:  # network errors: show, never crash the page
         st.error(f"API unreachable at {API_URL}: {type(exc).__name__}")
     return None
 
 
-def banners(health: dict[str, Any]) -> None:
+def banner_chips(health: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """The active mode banners (spec Part P) as (label, explanation, level) chips."""
     b = health.get("banners", {})
-    if b.get("llm_mode") == "MOCK":
-        st.warning("llm_mode=MOCK - scripted mock LLM output; diagnostic accuracy is not validated.")
-    if b.get("demo_mode"):
-        st.warning("DEMO MODE - demo principals and demo data.")
-    if b.get("fake_airflow"):
-        st.warning("FAKE AIRFLOW (DEMO) - evidence and actions target an in-process fake Airflow.")
-    if b.get("demo_clock"):
-        st.warning("DEMO CLOCK - time starts at the demo scenario's 'now' so fixture timestamps line up.")
-    if b.get("dry_run"):
-        st.info("DRY_RUN - approved plans are recorded as 'would have cleared'; nothing is dispatched.")
+    chips: list[tuple[str, str, str]] = []
+    if b.get("execution_mode") == "LIVE" and b.get("healing_enabled") and not b.get("halted"):
+        target = "the FAKE AIRFLOW (DEMO)" if b.get("fake_airflow") else "Airflow"
+        chips.append(("LIVE EXECUTION", f"Approving a plan clears real task instances in {target}.", "danger"))
     if b.get("halted"):
-        st.error("HEALING HALTED by an administrator - every pending plan is blocked.")
-    st.caption("State-only verification: a task reaching success does not prove the data is correct.")
+        chips.append(("HEALING HALTED", "Halted by an administrator; every pending plan is blocked.", "danger"))
+    if b.get("llm_mode") == "MOCK":
+        chips.append(("llm_mode=MOCK", "Scripted mock LLM output; diagnostic accuracy is not validated.", "warn"))
+    if b.get("demo_mode"):
+        chips.append(("DEMO MODE", "Demo principals and demo data.", "warn"))
+    if b.get("fake_airflow"):
+        chips.append(("FAKE AIRFLOW (DEMO)", "Evidence and actions target an in-process fake Airflow.", "warn"))
+    if b.get("demo_clock"):
+        chips.append(("DEMO CLOCK", "Time starts at the demo scenario's 'now' so fixture timestamps line up.", "warn"))
+    if b.get("dry_run"):
+        chips.append(("DRY_RUN", "Approved plans are recorded as 'would have cleared'; nothing is dispatched.", "info"))
+    chips.append(("State-only verification", "A task reaching success does not prove the data is correct.", "note"))
+    return chips
+
+
+def chip_html(chips: list[tuple[str, str, str]]) -> str:
+    return "".join(f'<span class="tr-chip tr-{level}" title="{html.escape(text)}">{html.escape(label)}</span>'
+                   for label, text, level in chips)
+
+
+def banners(health: dict[str, Any]) -> None:
+    """Persistent mode banners (spec Part P), rendered as one compact ribbon fixed to the bottom of every page
+    after sign-in. Each chip shows a short label; hovering shows the full explanation. (The sign-in page shows
+    the same chips inside its card instead.)"""
+    items = chip_html(banner_chips(health))
+    st.markdown(_RIBBON_CSS + f'<div class="triage-ribbon" role="status">{items}</div>', unsafe_allow_html=True)
+
+
+# The ribbon is anchored to the bottom-RIGHT and sized to its chips, so the sidebar (left) never covers it.
+# While the sidebar is open its width is reserved; chips wrap onto a second line instead of sliding underneath.
+_RIBBON_CSS = """<style>
+.triage-ribbon{position:fixed;right:12px;bottom:8px;left:auto;z-index:1000010;display:flex;flex-wrap:wrap;
+  justify-content:flex-end;gap:6px;align-items:center;padding:4px 8px;font-size:12px;line-height:18px;
+  max-width:calc(100vw - 24px);border-radius:10px;
+  background:rgba(250,250,252,.96);border:1px solid rgba(128,128,128,.3);box-shadow:0 1px 4px rgba(0,0,0,.12)}
+body:has(section[data-testid="stSidebar"][aria-expanded="true"]) .triage-ribbon{
+  max-width:calc(100vw - var(--sidebar-width, 21rem) - 36px)}
+@media (max-width: 640px){.triage-ribbon{right:4px;bottom:4px;max-width:calc(100vw - 8px)}}
+@media (prefers-color-scheme: dark){.triage-ribbon{background:rgba(20,22,28,.96)}}
+.tr-chip{padding:1px 8px;border-radius:9px;white-space:nowrap;cursor:help;border:1px solid transparent}
+.tr-danger{background:#c62828;color:#fff;font-weight:600}
+.tr-warn{background:rgba(245,166,35,.18);color:#8a5a00;border-color:rgba(245,166,35,.6)}
+.tr-info{background:rgba(33,150,243,.15);color:#0d47a1;border-color:rgba(33,150,243,.5)}
+.tr-note{color:#666;border-color:rgba(128,128,128,.4)}
+@media (prefers-color-scheme: dark){.tr-warn{color:#ffd27a}.tr-info{color:#90caf9}.tr-note{color:#aaa}}
+[data-testid="stMainBlockContainer"],.block-container{padding-bottom:4rem}
+</style>"""
+
+
+# ----------------------------------------------------------------------------- sidebar (branding + navigation)
+
+APP_TITLE = "Pipeline Failure Triage Agent"
+BRAND = "#F15A22"  # Feuji orange
+LOGO_FILES = [Path(__file__).resolve().parent / "assets" / name for name in ("logo.png", "logo.svg")]
+PAGE_ICONS = {"Overview": "home", "Connect Airflow": "link", "Failed Runs": "running_with_errors", "Pipelines": "database", "Register Pipeline": "add", "Run Triage": "play_arrow",
+              "Incident Details": "description", "Approvals Queue": "task_alt", "Evidence Explorer": "search",
+              "Audit Log": "schedule", "Reports": "bar_chart", "Evaluation": "star", "Settings": "settings"}
+
+_SIDEBAR_CSS = """<style>
+section[data-testid="stSidebar"]{background:#fff;
+  background-image:radial-gradient(circle at 105% -5%, rgba(241,90,34,.16) 0 90px, rgba(241,90,34,.07) 91px 150px,
+  transparent 151px);border-right:1px solid #f0e6e0}
+.tr-brand{display:flex;flex-direction:column;gap:10px;margin:-8px 0 14px}
+.tr-logo{width:64px;height:64px;border-radius:50%;background:#F15A22;color:#fff;display:flex;align-items:center;
+  justify-content:center;font:700 19px/1 "Trebuchet MS",Arial,sans-serif;letter-spacing:.5px;
+  box-shadow:0 2px 6px rgba(241,90,34,.35)}
+.tr-logo-img{width:64px;height:64px;object-fit:contain}
+.tr-title{font-size:22px;font-weight:700;line-height:1.2;color:#1f2430}
+.tr-user{display:flex;gap:10px;align-items:center;padding:10px;border:1px solid #f1e7e2;border-radius:12px;
+  background:#fffaf7;margin-bottom:10px}
+.tr-avatar{flex:0 0 36px;height:36px;border-radius:50%;background:#e9eaee;color:#3a3f4b;display:flex;
+  align-items:center;justify-content:center;font-weight:700}
+.tr-user-name{font-size:14px;color:#1f2430}.tr-user-meta{font-size:11px;color:#7a7f8a;line-height:1.35}
+section[data-testid="stSidebar"] .stButton button{border:1.5px solid #F15A22;color:#F15A22;background:#fff;
+  border-radius:10px;font-weight:600}
+section[data-testid="stSidebar"] .stButton button:hover{background:#fff3ed;color:#d94c18;border-color:#d94c18}
+section[data-testid="stSidebar"] [data-testid="stElementContainer"]:has([data-testid="stRadio"]),
+section[data-testid="stSidebar"] [data-testid="stRadio"],
+section[data-testid="stSidebar"] [data-testid="stRadio"] > div{width:100%}
+section[data-testid="stSidebar"] [data-testid="stRadioOption"] span[role="img"]{line-height:20px}
+section[data-testid="stSidebar"] [data-testid="stRadioOption"] p{line-height:20px}
+section[data-testid="stSidebar"] [data-testid="stRadioGroup"]{gap:6px;width:100%}
+section[data-testid="stSidebar"] [data-testid="stRadioGroup"] > div{width:100%}
+section[data-testid="stSidebar"] [data-testid="stRadioOption"] > div{display:flex;align-items:center;width:100%}
+section[data-testid="stSidebar"] [data-testid="stRadioOption"] p{margin:0;display:flex;align-items:center}
+section[data-testid="stSidebar"] [data-testid="stRadioOption"]{width:100%;margin:0;padding:8px 12px;border-radius:10px;
+  border:1px solid #f0ebe8;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.05);cursor:pointer;
+  transition:background .15s,border-color .15s}
+section[data-testid="stSidebar"] [data-testid="stRadioOption"]:hover{border-color:#f7c4ad;background:#fffaf7}
+section[data-testid="stSidebar"] [data-testid="stRadioOption"] > div > div:not([data-testid="stMarkdownContainer"]){
+  display:none}
+section[data-testid="stSidebar"] [data-testid="stRadioOption"] p{font-size:14px;color:#2b303b}
+section[data-testid="stSidebar"] [data-testid="stRadioOption"] span[role="img"]{color:#F15A22;margin-right:10px;
+  font-size:20px}
+section[data-testid="stSidebar"] [data-testid="stRadioOption"][data-selected="true"]{background:#fff1ea;
+  border-color:#F15A22;box-shadow:inset 3px 0 0 #F15A22}
+section[data-testid="stSidebar"] [data-testid="stRadioOption"][data-selected="true"] p{color:#d94c18;font-weight:600}
+</style>"""
+
+
+def _logo_html(css_class: str = "tr-logo-img") -> str:
+    for path in LOGO_FILES:
+        if path.is_file():
+            mime = "image/svg+xml" if path.suffix == ".svg" else "image/png"
+            data = base64.b64encode(path.read_bytes()).decode()
+            return f'<img class="{css_class}" alt="feuji logo" src="data:{mime};base64,{data}">'
+    return '<div class="tr-logo" aria-label="feuji">feuji</div>'
+
+
+def sidebar_brand() -> None:
+    st.sidebar.markdown(_SIDEBAR_CSS + f'<div class="tr-brand">{_logo_html()}'
+                        f'<div class="tr-title">{APP_TITLE}</div></div>', unsafe_allow_html=True)
+
+
+def signed_in_block() -> None:
+    me = st.session_state.get("me") or {}
+    name = me.get("principal_id", "?")
+    meta = f"{me.get('principal_type', '?')} · {', '.join(me.get('roles', [])) or 'no roles'}"
+    session = (f"session until {st.session_state['session_expires_at'][11:16]} UTC"
+               if st.session_state.get("session_expires_at") else "signed in with an API token")
+    st.sidebar.markdown(
+        f'<div class="tr-user"><div class="tr-avatar">{html.escape(name[:1].upper())}</div><div>'
+        f'<div class="tr-user-name">Signed in as <b>{html.escape(name)}</b></div>'
+        f'<div class="tr-user-meta">{html.escape(meta)}<br>{html.escape(session)}</div></div></div>',
+        unsafe_allow_html=True)
+    if st.sidebar.button("Sign out", icon=":material/logout:"):
+        try:
+            client().post("/auth/logout", {})
+        except Exception as exc:  # signing out locally must work even if the API is unreachable
+            st.session_state["auth_notice"] = f"Signed out locally (server sign-out failed: {type(exc).__name__})."
+        sign_out_locally(st.session_state.get("auth_notice") or "You have signed out.")
+        st.rerun()
 
 
 def sidebar(health: dict[str, Any]) -> str:
-    st.sidebar.title("Pipeline Triage")
+    sidebar_brand()
     if health.get("banners", {}).get("auth_provider") == "demo":
         st.session_state["demo_principal"] = st.sidebar.selectbox("Demo principal (DEMO MODE)", DEMO_PRINCIPALS)
     else:
-        st.session_state["token"] = st.sidebar.text_input("Bearer token", type="password",
-                                                          value=st.session_state.get("token", ""))
+        signed_in_block()
     params = st.query_params
-    default = params.get("page", "Overview")
-    page = st.sidebar.radio("Page", PAGES, index=PAGES.index(default) if default in PAGES else 0)
+    if st.session_state.get("nav") not in PAGES:
+        default = params.get("page", "Overview")
+        st.session_state["nav"] = default if default in PAGES else "Overview"
+    page = st.sidebar.radio("Page", PAGES, key="nav", format_func=lambda p: f":material/{PAGE_ICONS[p]}: {p}")
     if params.get("incident"):
         st.session_state.setdefault("incident_id", params.get("incident"))
     return page
 
 
+# ----------------------------------------------------------------------------- sign-in
+
+
+_LOGIN_CSS = """<style>
+section[data-testid="stSidebar"],[data-testid="stSidebarCollapsedControl"],[data-testid="collapsedControl"]{display:none}
+[data-testid="stAppViewContainer"]{background:
+  radial-gradient(circle at 6% 10%, rgba(241,90,34,.10), transparent 30%),
+  radial-gradient(circle at 96% 92%, rgba(241,90,34,.08), transparent 28%),
+  linear-gradient(135deg,#fff4ed 0%,#fffaf7 50%,#ffffff 100%)}
+[data-testid="stHeader"]{background:transparent}
+[data-testid="stMainBlockContainer"]{max-width:1120px;padding-top:5vh;padding-bottom:2rem}
+/* the unified panel */
+.st-key-login_shell{background:#fff;border:1px solid #f2e6df;border-radius:24px;padding:12px;
+  box-shadow:0 24px 60px rgba(241,90,34,.12),0 2px 8px rgba(0,0,0,.04)}
+.st-key-login_shell [data-testid="stHorizontalBlock"]{align-items:stretch;gap:12px}
+.st-key-login_shell [data-testid="stLayoutWrapper"]:has(> .st-key-login_hero){flex:1 1 auto}
+.st-key-login_hero{height:100%;border-radius:18px;padding:34px 34px 26px;position:relative;overflow:hidden;
+  background:radial-gradient(circle at 85% 18%, rgba(255,255,255,.75), transparent 34%),
+  linear-gradient(150deg,#ffe9dd 0%,#fff3ec 55%,#fff9f5 100%)}
+.st-key-login_hero::before{content:"";position:absolute;inset:0;pointer-events:none;opacity:.55;
+  background-image:radial-gradient(rgba(241,90,34,.18) 1px, transparent 1.2px);background-size:18px 18px;
+  -webkit-mask-image:linear-gradient(180deg,#000 0%,transparent 70%);mask-image:linear-gradient(180deg,#000,transparent 70%)}
+.tr-hero{position:relative}
+.tr-hero-top{display:flex;align-items:center;gap:12px;margin-bottom:22px}
+.tr-hero-logo{width:56px;height:56px;display:block}
+.tr-hero-brand{font-size:13px;font-weight:700;letter-spacing:.12em;color:#d94c18;text-transform:uppercase}
+.tr-hero h1{font-size:34px;line-height:1.12;font-weight:800;color:#1d2340;margin:0 0 12px;padding:0;max-width:62%}
+.tr-hero-tag{font-size:15px;color:#3c4257;line-height:1.55;margin:0;max-width:60%}
+.tr-illustration{position:absolute;right:-12px;top:66px;width:46%;max-width:300px}
+.tr-features{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:34px}
+.tr-feature{background:rgba(255,255,255,.85);border:1px solid #f6d9ca;border-radius:14px;padding:12px 6px 10px;
+  text-align:center;font-size:12px;font-weight:600;color:#3c4257;line-height:1.3;
+  box-shadow:0 2px 8px rgba(241,90,34,.06)}
+.tr-feature-icon{display:block;margin:0 auto 6px;color:#F15A22;font-family:"Material Symbols Rounded";font-size:24px;
+  line-height:24px}
+.tr-trust{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.tr-trust span{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#5a4a42;background:#fff;
+  border:1px solid #f3dccf;border-radius:999px;padding:4px 10px}
+.tr-trust i{font-style:normal;font-family:"Material Symbols Rounded";font-size:16px;color:#2e9d5b}
+/* the form side */
+.st-key-login_card{padding:30px 30px 14px}
+.tr-eyebrow{font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#F15A22;margin:0}
+.st-key-login_card h2{font-size:30px;font-weight:800;color:#1d2340;padding:2px 0 0;margin:0}
+div .tr-login-sub{color:#6b7185;font-size:14px !important;margin:0 0 4px}
+.tr-env{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 6px;font-size:11px}
+.tr-env b{color:#8a8fa0;font-weight:600;letter-spacing:.06em;text-transform:uppercase;margin-right:2px}
+.tr-env .tr-chip{padding:1px 8px;border-radius:9px;white-space:nowrap;cursor:help;border:1px solid transparent}
+.tr-env .tr-danger{background:#c62828;color:#fff;font-weight:700}
+.tr-env .tr-warn{background:rgba(245,166,35,.16);color:#8a5a00;border-color:rgba(245,166,35,.55)}
+.tr-env .tr-info{background:rgba(33,150,243,.12);color:#0d47a1;border-color:rgba(33,150,243,.45)}
+.tr-env .tr-note{color:#6b7185;border-color:rgba(128,128,128,.35)}
+.st-key-login_card [data-testid="stForm"]{border:none;padding:0}
+.st-key-login_card [data-baseweb="input"]{background:#fff;border:1px solid #e4dfdc;border-radius:10px}
+.st-key-login_card [data-baseweb="input"]:focus-within{border-color:#F15A22;box-shadow:0 0 0 3px rgba(241,90,34,.12)}
+.st-key-login_card [data-baseweb="input"] > div,.st-key-login_card [data-baseweb="base-input"],
+.st-key-login_card input{background:#fff !important}
+.st-key-login_card [data-testid="stFormSubmitButton"] button{border-radius:10px;height:46px;font-weight:700;
+  box-shadow:0 8px 18px rgba(241,90,34,.28)}
+.st-key-forgot_password{display:flex !important;justify-content:flex-end !important;width:100% !important;
+  margin-top:-6px}
+.st-key-forgot_password .stButton{display:flex;justify-content:flex-end;width:100%}
+.st-key-forgot_password button{color:#F15A22;font-weight:600;padding:0;min-height:0;width:auto !important;margin-left:auto}
+.st-key-token_toggle button{background:#fff;border:1px solid #e4dfdc;color:#1f2430;border-radius:10px;height:44px;
+  font-weight:600;width:100%}
+.st-key-token_toggle button:hover{border-color:#F15A22;color:#F15A22}
+.tr-or{display:flex;align-items:center;gap:12px;color:#8a8fa0;font-size:12px;margin:0 0 4px}
+.tr-or::before,.tr-or::after{content:"";flex:1;height:1px;background:#ece7e4}
+div .tr-login-foot{text-align:center;color:#6b7185;font-size:13px !important;margin:4px 0 0}
+div .tr-page-foot{text-align:center;color:#9a9fae;font-size:12px !important;margin-top:16px}
+@media (max-width: 900px){.tr-illustration{display:none}.tr-hero h1,.tr-hero-tag{max-width:100%}
+  .tr-features{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>"""
+
+# Simple isometric-style illustration (inline SVG, no external assets): a monitor showing a failing trend with a
+# warning sign, a cloud, and two stacked servers in brand orange.
+_ILLUSTRATION = """<svg class="tr-illustration" viewBox="0 0 400 330" role="img" aria-label="Pipeline monitoring">
+ <defs>
+  <linearGradient id="trO" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff8a4c"/>
+   <stop offset="1" stop-color="#f15a22"/></linearGradient>
+  <linearGradient id="trS" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b3550"/>
+   <stop offset="1" stop-color="#1d2340"/></linearGradient>
+ </defs>
+ <ellipse cx="205" cy="292" rx="165" ry="26" fill="#f15a22" opacity=".08"/>
+ <path d="M120 70 L200 40 M200 40 L270 62 M270 62 L330 120" stroke="#f3c2ab" stroke-width="1.5" fill="none"
+  stroke-dasharray="4 4"/>
+ <circle cx="200" cy="40" r="7" fill="url(#trO)"/>
+ <g transform="translate(255 52)"><path d="M10 24 a12 12 0 0 1 4-23 a16 16 0 0 1 30 4 a10 10 0 0 1 2 19z"
+  fill="#5b7bd5"/><circle cx="26" cy="15" r="4" fill="#ff8a4c"/></g>
+ <g transform="translate(330 112)"><path d="M6 18 a9 9 0 0 1 3-17 a12 12 0 0 1 22 3 a8 8 0 0 1 1 14z"
+  fill="#ffffff"/></g>
+ <rect x="112" y="92" width="190" height="136" rx="12" fill="#ffffff"/>
+ <rect x="122" y="102" width="170" height="112" rx="6" fill="url(#trS)"/>
+ <path d="M140 160 L165 140 L190 152 L215 122" stroke="#ff8a4c" stroke-width="2" fill="none" opacity=".7"/>
+ <rect x="142" y="178" width="14" height="26" rx="2" fill="#f15a22"/>
+ <rect x="162" y="168" width="14" height="36" rx="2" fill="#f15a22"/>
+ <rect x="182" y="156" width="14" height="48" rx="2" fill="#ff8a4c"/>
+ <rect x="202" y="146" width="14" height="58" rx="2" fill="#ff8a4c"/>
+ <path d="M256 140 L280 184 L232 184 Z" fill="#f15a22"/>
+ <rect x="254" y="153" width="4" height="17" rx="2" fill="#fff"/><circle cx="256" cy="176" r="2.6" fill="#fff"/>
+ <rect x="196" y="228" width="22" height="24" fill="#e6dcd6"/>
+ <rect x="166" y="250" width="82" height="10" rx="5" fill="#ddd2cb"/>
+ <g transform="translate(40 120)"><rect y="0" width="58" height="20" rx="5" fill="url(#trO)"/>
+  <rect y="24" width="58" height="20" rx="5" fill="url(#trO)"/><rect y="48" width="58" height="20" rx="5"
+  fill="url(#trO)"/><circle cx="48" cy="10" r="2.5" fill="#fff"/><circle cx="48" cy="34" r="2.5" fill="#fff"/>
+  <circle cx="48" cy="58" r="2.5" fill="#fff"/></g>
+ <g transform="translate(292 214)"><rect y="0" width="62" height="20" rx="5" fill="url(#trO)"/>
+  <rect y="24" width="62" height="20" rx="5" fill="url(#trO)"/><rect y="48" width="62" height="20" rx="5"
+  fill="url(#trO)"/><circle cx="52" cy="10" r="2.5" fill="#fff"/><circle cx="52" cy="34" r="2.5" fill="#fff"/>
+  <circle cx="52" cy="58" r="2.5" fill="#fff"/></g>
+ <path d="M98 150 L112 150 M302 260 L292 260" stroke="#f3c2ab" stroke-width="1.5" stroke-dasharray="3 3"/>
+</svg>"""
+
+_FEATURES = (("monitor_heart", "Monitor pipelines"), ("query_stats", "Analyze failures"),
+             ("tips_and_updates", "Get fix plans"), ("verified_user", "Recover safely"))
+_TRUST = ("Read-only investigation", "Human-approved actions", "Full audit trail")
+
+
+def _login_hero() -> str:
+    features = "".join(f'<div class="tr-feature"><span class="tr-feature-icon">{icon}</span>{html.escape(label)}'
+                       '</div>' for icon, label in _FEATURES)
+    trust = "".join(f"<span><i>check_circle</i>{html.escape(t)}</span>" for t in _TRUST)
+    return (f'<div class="tr-hero">{_ILLUSTRATION}<div class="tr-hero-top">{_logo_html("tr-hero-logo")}'
+            f'<span class="tr-hero-brand">Pipeline reliability</span></div><h1>{APP_TITLE}</h1>'
+            '<p class="tr-hero-tag">Turn pipeline failures into evidence-backed diagnoses and human-approved '
+            f'recoveries.</p><div class="tr-features">{features}</div><div class="tr-trust">{trust}</div></div>')
+
+
+def _password_sign_in(username: str, password: str) -> None:
+    if not username or not password:
+        st.error("Enter your username and password.")
+        return
+    try:
+        result = TriageApi(API_URL).login(username.strip(), password)
+    except ApiError as exc:
+        st.error({401: "Invalid username or password.",
+                  429: "Too many failed sign-ins. Wait a few minutes and try again.",
+                  404: "Password sign-in is not enabled on this server."}.get(exc.status, exc.detail))
+        return
+    except Exception as exc:
+        st.error(f"API unreachable at {API_URL}: {type(exc).__name__}")
+        return
+    st.session_state.update(token=result["token"], me=result["principal"], session_expires_at=result["expires_at"])
+    st.rerun()
+
+
+def _token_sign_in(token: str) -> None:
+    try:
+        me = TriageApi(API_URL, token=token.strip()).get("/me")
+    except ApiError:
+        st.error("That token was not accepted.")
+        return
+    except Exception as exc:
+        st.error(f"API unreachable at {API_URL}: {type(exc).__name__}")
+        return
+    st.session_state.update(token=token.strip(), me=me)
+    st.session_state.pop("session_expires_at", None)
+    st.rerun()
+
+
+def page_login(health: dict[str, Any]) -> None:
+    """Shown instead of every page when the API uses token auth and nobody is signed in. The mode banners
+    (spec Part P) appear as an 'Environment' row inside the card instead of the bottom ribbon."""
+    st.markdown(_LOGIN_CSS, unsafe_allow_html=True)
+    with st.container(key="login_shell"):
+        hero, form = st.columns([1.12, 1], gap="small")
+        hero.container(key="login_hero").markdown(_login_hero(), unsafe_allow_html=True)
+        with form.container(key="login_card"):
+            st.markdown('<p class="tr-eyebrow">Welcome back</p>', unsafe_allow_html=True)
+            st.header("Sign in")
+            st.markdown(f'<p class="tr-login-sub">Access your {APP_TITLE}</p>'
+                        f'<div class="tr-env"><b>Environment</b>{chip_html(banner_chips(health))}</div>',
+                        unsafe_allow_html=True)
+            notice = st.session_state.pop("auth_notice", None)
+            if notice:
+                st.info(notice)
+            with st.form("login", border=False):
+                username = st.text_input("Username", placeholder="Enter your username", autocomplete="username",
+                                         icon=":material/person:")
+                password = st.text_input("Password", type="password", placeholder="Enter your password",
+                                         autocomplete="current-password", icon=":material/lock:")
+                submitted = st.form_submit_button("Sign in", type="primary", width="stretch")
+            if st.button("Forgot password?", type="tertiary", key="forgot_password"):
+                st.session_state["show_forgot"] = not st.session_state.get("show_forgot", False)
+            if st.session_state.get("show_forgot"):
+                st.info("Passwords are stored only as one-way hashes, so they cannot be recovered. Ask an "
+                        "administrator to set a new one: `python -m api.cli set-password --id <your username>`.")
+            if submitted:
+                _password_sign_in(username, password)
+            st.markdown('<div class="tr-or">Or</div>', unsafe_allow_html=True)
+            if st.button("Sign in with an API token", icon=":material/key:", key="token_toggle", width="stretch"):
+                st.session_state["show_token_login"] = not st.session_state.get("show_token_login", False)
+            if st.session_state.get("show_token_login"):
+                token = st.text_input("API token", type="password", key="api_token_input",
+                                      help="For service accounts and automation. Tokens are created with "
+                                           "`python -m api.cli create-principal`.")
+                if st.button("Use token") and token:
+                    _token_sign_in(token)
+            st.markdown('<p class="tr-login-foot">New here? Contact your administrator.</p>', unsafe_allow_html=True)
+    st.markdown('<p class="tr-page-foot">© Feuji · Pipeline Failure Triage Agent · Investigation is read-only; '
+                'every recovery needs explicit human approval.</p>', unsafe_allow_html=True)
+
+
 # ----------------------------------------------------------------------------- pages
 
 
-def page_overview(api: TriageApi) -> None:
-    st.header("Overview")
-    incidents = call(api.get, "/incidents") or []
-    states: dict[str, int] = {}
+URGENT_STATES = ("EXECUTION_UNCERTAIN", "RECONCILING", "ESCALATED", "BLOCKED")
+URGENT_HINTS = {"EXECUTION_UNCERTAIN": "Dispatch outcome unknown; being reconciled, never resent.",
+                "RECONCILING": "Reading Airflow state to learn whether the clear was applied.",
+                "ESCALATED": "The agent stopped; a human must decide.",
+                "BLOCKED": "The plan was refused by policy or live re-validation."}
+
+
+def go_to(page: str, incident_id: str | None = None) -> None:
+    """Button callback: switch page (and optionally the selected incident) before the next run."""
+    st.session_state["nav"] = page
+    if incident_id:
+        st.session_state["incident_id"] = incident_id
+
+
+def _server_now() -> datetime:
+    """The API's clock (the DEMO CLOCK in demo mode), so countdowns match what the server enforces."""
+    raw = st.session_state.get("health", {}).get("server_time")
+    try:
+        return datetime.fromisoformat(raw) if raw else datetime.now(timezone.utc)
+    except ValueError:
+        return datetime.now(timezone.utc)
+
+
+def _expires_in(expires_at: str | None) -> str:
+    if not expires_at:
+        return "-"
+    try:
+        left = datetime.fromisoformat(expires_at) - _server_now()
+    except ValueError:
+        return expires_at
+    if left.total_seconds() <= 0:
+        return "expired"
+    minutes = int(left.total_seconds() // 60)
+    return f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{minutes} min"
+
+
+def _healing_label(b: dict[str, Any]) -> str:
+    return "HALTED" if b.get("halted") else ("enabled" if b.get("healing_enabled") else "disabled")
+
+
+def _incident_rows(incidents: list[dict[str, Any]], reports: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    rows = []
     for incident in incidents:
-        states[incident["state"]] = states.get(incident["state"], 0) + 1
-    cols = st.columns(max(len(states), 1))
-    for col, (state, count) in zip(cols, sorted(states.items())):
-        col.metric(state, count)
-    st.subheader("Latest reports")
-    st.dataframe(call(api.get, "/reports") or [], width="stretch")
+        r = reports.get(incident["incident_id"], {})
+        rows.append({"incident": incident["incident_id"], "pipeline": incident["pipeline_id"],
+                     "task": incident["task_id"], "execution": incident["execution_id"],
+                     "category": incident.get("category") or r.get("failure_category"),
+                     "remediation class": r.get("remediation_class"),
+                     "root-cause conf.": ui.dot(r.get("confidence")),
+                     "remediation conf.": ui.dot(r.get("remediation_confidence")),
+                     "rerun safety": ui.dot(r.get("rerun_safety")), "state": ui.dot(incident["state"]),
+                     "verification": r.get("verification_status"), "created": ui.short_time(r.get("created_at"))})
+    rows.sort(key=lambda row: row["created"], reverse=True)
+    return rows
+
+
+TREND_DAYS = 14
+TREND_CLASSES = ("AUTOMATABLE", "MANUAL_FIX_REQUIRED", "NO_ACTION_REQUIRED", "BLOCKED")
+TREND_COLORS = {"AUTOMATABLE": "#F15A22", "MANUAL_FIX_REQUIRED": "#D97706", "NO_ACTION_REQUIRED": "#16A34A",
+                "BLOCKED": "#DC2626"}
+
+
+def _daily_trend(reports: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per day for the TREND_DAYS days ending at the latest report, with a count per remediation class."""
+    counts: dict[str, dict[str, int]] = {}
+    for r in reports:
+        day = (r.get("created_at") or "")[:10]
+        if day and r.get("remediation_class") in TREND_CLASSES:
+            counts.setdefault(day, dict.fromkeys(TREND_CLASSES, 0))[r["remediation_class"]] += 1
+    if not counts:
+        return []
+    last = date.fromisoformat(max(counts))
+    window = [(last - timedelta(days=offset)).isoformat() for offset in range(TREND_DAYS - 1, -1, -1)]
+    return [{"day": d[5:], **counts.get(d, dict.fromkeys(TREND_CLASSES, 0))} for d in window]
+
+
+def page_overview(api: TriageApi) -> None:
+    ui.page_header("Overview", "Live status of pipeline incidents, approvals and healing.", "space_dashboard")
+    b = st.session_state.get("health", {}).get("banners", {})
+    status = st.columns(4)
+    status[0].metric("Execution mode", b.get("execution_mode", "?"),
+                     help="DRY_RUN records what would be cleared; LIVE really clears approved task instances.")
+    status[1].metric("Healing", _healing_label(b), help="The global HEALING_ENABLED switch (and the admin halt).")
+    status[2].metric("Auth provider", b.get("auth_provider", "?"))
+    status[3].metric("LLM", b.get("llm_mode", "?"), help="MOCK = scripted output, not a real model.")
+
+    incidents = call(api.get, "/incidents") or []
+    reports = {r["incident_id"]: r for r in (call(api.get, "/reports") or [])}
+    pending = call(api.get, "/approvals/pending") or []
+    states = [i["state"] for i in incidents]
+    urgent = [i for i in incidents if i["state"] in URGENT_STATES]
+    ui.kpis([
+        ("Incidents", len(incidents), "inventory_2", "blue", "all time"),
+        ("Awaiting approval", len(pending), "pending_actions", "orange", "plans waiting for a human"),
+        ("Needs a human", len(urgent), "warning", "red" if urgent else "green", "escalated, blocked or uncertain"),
+        ("Resolved", states.count("RESOLVED"), "task_alt", "green", "by an approved retry"),
+    ])
+
+    left, right = st.columns([2, 1], gap="medium")
+    with left, ui.card("attention"):
+        ui.section("Needs attention", "notification_important", f"{len(pending) + len(urgent)} item(s)")
+        if not pending and not urgent:
+            ui.empty("All clear", "No plans awaiting approval, nothing escalated, blocked or uncertain.",
+                     "verified")
+        for view in pending:
+            plan = view["plan"]
+            target = plan.get("target") or {}
+            tasks = ", ".join(t["task_id"] for t in plan["task_instances_to_clear"])
+            row, action = st.columns([5, 1], vertical_alignment="center")
+            with row:
+                ui.attention_row(
+                    "pending_actions", "orange", f"Awaiting approval · {target.get('dag_id')}",
+                    ui.badge("AWAITING_APPROVAL", label="Awaiting approval") + ui.badge(plan["risk_level"], risk=True,
+                                                                                         label=f"{plan['risk_level']} risk")
+                    + f"{html.escape(plan['action_type'])} on {html.escape(tasks)} · run "
+                      f"{html.escape(target.get('dag_run_id') or '')} · {view['valid_approvals']}/"
+                      f"{view['approvals_required']} approvals · expires in {_expires_in(plan.get('expires_at'))} · "
+                      f"{'you may approve' if view['caller_may_approve'] else 'you cannot approve'} · "
+                      f"<code>{html.escape(plan['incident_id'])}</code>")
+            action.button("Review", key=f"ov-review-{plan['remediation_id']}", on_click=go_to,
+                          args=("Incident Details", plan["incident_id"]), type="primary")
+        for incident in urgent:
+            row, action = st.columns([5, 1], vertical_alignment="center")
+            with row:
+                ui.attention_row("error", "red", f"{incident['pipeline_id']} · {incident['task_id']}",
+                                 ui.badge(incident["state"]) + html.escape(URGENT_HINTS[incident["state"]])
+                                 + f" · <code>{html.escape(incident['incident_id'])}</code>")
+            action.button("Open", key=f"ov-open-{incident['incident_id']}", on_click=go_to,
+                          args=("Incident Details", incident["incident_id"]))
+    with right, ui.card("breakdown"):
+        ui.section("Remediation classes", "donut_large")
+        classes: dict[str, int] = {}
+        for r in reports.values():
+            classes[r["remediation_class"]] = classes.get(r["remediation_class"], 0) + 1
+        if not classes:
+            st.caption("No reports yet.")
+        for name in ("AUTOMATABLE", "MANUAL_FIX_REQUIRED", "NO_ACTION_REQUIRED", "BLOCKED"):
+            count = classes.get(name, 0)
+            st.progress(count / max(len(reports), 1), text=f"{name.replace('_', ' ').title()} · {count}")
+
+    with ui.card("trend"):
+        ui.section("Incidents per day", "bar_chart", "by remediation class")
+        trend = _daily_trend(list(reports.values()))
+        if trend:
+            shown = [c for c in TREND_CLASSES if any(row[c] for row in trend)]
+            st.bar_chart(trend, x="day", y=shown, color=[TREND_COLORS[c] for c in shown], height=220,
+                         x_label="", y_label="incidents")
+        else:
+            st.caption("No reports yet.")
+
+    with ui.card("recent"):
+        ui.section("Recent incidents", "history")
+        if not incidents:
+            ui.empty("No incidents yet", "Use Run Triage, or send a failure to POST /webhooks/failure.", "inbox")
+            return
+        st.dataframe(_incident_rows(incidents, reports), width="stretch", hide_index=True)
+
+
+def effective_healing(pipeline: dict[str, Any], b: dict[str, Any], caps: dict[str, Any] | None) -> tuple[str, str]:
+    """What healing will actually do for this pipeline right now (display only; the API enforces it)."""
+    if caps and caps.get("healing") == "NOT_APPLICABLE":
+        return "not applicable", "This platform has no remediation executor (investigation only)."
+    if not pipeline.get("healing_enabled"):
+        return "disabled", "The pipeline's healing_enabled flag is off; plans are never executed."
+    if not b.get("healing_enabled"):
+        return "disabled globally", "Global HEALING_ENABLED is false; every plan is blocked."
+    if b.get("halted"):
+        return "halted", "An administrator halted healing; every pending plan is blocked."
+    if b.get("execution_mode") != "LIVE":
+        return "allowed, dry-run only", ("If a future failure gets an approved plan, it is recorded as 'would have "
+                                         "cleared'; nothing is dispatched.")
+    return "allowed (LIVE)", ("If a future failure gets a plan and a human approves it, the approved task instances "
+                              "are really cleared in Airflow. Nothing runs without that approval.")
+
+
+HEALING_TONES = {"allowed (LIVE)": "red", "allowed, dry-run only": "blue", "disabled": "gray",
+                 "disabled globally": "gray", "halted": "amber", "not applicable": "gray"}
 
 
 def page_pipelines(api: TriageApi) -> None:
-    st.header("Pipelines")
+    head, action = st.columns([4, 1], vertical_alignment="center")
+    with head:
+        ui.page_header("Pipelines", "Registered pipelines, their healing setting and what the agent can read.",
+                       "account_tree")
+    action.button("Register pipeline", icon=":material/add:", type="primary", width="stretch",
+                  on_click=go_to, args=("Register Pipeline",))
+    st.caption("Healing runs only when all three switches are on: the global HEALING_ENABLED, the pipeline's own "
+               "healing_enabled flag, and HEALING_EXECUTION_MODE=LIVE. Every action still needs human approval.")
     pipelines = call(api.get, "/pipelines") or []
-    for p in pipelines:
-        with st.expander(f"{p['pipeline_id']} ({p['platform']}) - healing {'ON' if p['healing_enabled'] else 'off'}"):
-            st.json(p)
-            caps = call(api.get, f"/capabilities/{p['pipeline_id']}")
-            if caps:
-                st.write(f"Healing: **{caps['healing']}**; actions: {caps['action_capabilities'] or 'none'}")
-                st.dataframe([{"tool": k, "status": v} for k, v in caps["tools"].items()])
     if not pipelines:
-        st.info("No pipelines registered yet.")
+        with ui.card("no-pipelines"):
+            ui.empty("No pipelines registered yet", "Register one to start triaging its failures.", "account_tree")
+        return
+    banner_state = st.session_state.get("health", {}).get("banners", {})
+    for p in pipelines:
+        caps = call(api.get, f"/capabilities/{p['pipeline_id']}")
+        status, detail = effective_healing(p, banner_state, caps)
+        with ui.card(f"pipe-{p['pipeline_id']}"):
+            title, act = st.columns([3, 1], vertical_alignment="center")
+            title.markdown(
+                f"<div class='tr-row-title' style='font-size:17px'>{html.escape(p.get('pipeline_name') or p['pipeline_id'])}"
+                f" <span style='color:#8a8fa0;font-weight:500;font-size:13px'>{html.escape(p['pipeline_id'])}</span></div>"
+                + ui.badge(p["platform"], tone_name="blue") + ui.badge(p.get("environment") or "-", tone_name="gray")
+                + ui.badge(status, label=f"healing: {status}", tone_name=HEALING_TONES.get(status, "gray")),
+                unsafe_allow_html=True)
+            if p["healing_enabled"] and act.button("Turn healing off", key=f"heal-off-{p['pipeline_id']}",
+                                                   icon=":material/power_settings_new:", width="stretch",
+                                                   help="Any engineer can turn healing off; turning it back on requires a HUMAN ADMIN."):
+                if call(api.post, "/pipelines/register", {**p, "healing_enabled": False}):
+                    st.success("Healing turned off for this pipeline (turning it back on requires a HUMAN ADMIN).")
+                    st.rerun()
+            ui.kv([("Allowed actions", ", ".join(p.get("allowed_actions") or []) or "none"),
+                   ("Approvers", ", ".join(p.get("approver_ids") or []) or "none (ADMIN only)"),
+                   ("Task policies", f"{len(p.get('task_policies') or {})} task(s)"),
+                   ("Healing setting", f"{status}: {detail}")])
+            with st.expander(f"Details · healing setting: {status}"):
+                policies, capabilities, raw = st.tabs(["Task policies", "Capabilities", "Raw registration"])
+                with policies:
+                    rows = [{"task": t, **pol} for t, pol in (p.get("task_policies") or {}).items()]
+                    if rows:
+                        st.dataframe(rows, width="stretch", hide_index=True)
+                    else:
+                        st.caption("No task policies.")
+                with capabilities:
+                    if caps:
+                        st.markdown(ui.badge(caps["healing"], label=f"platform healing: {caps['healing']}",
+                                             tone_name="green" if caps["healing"] == "AVAILABLE" else "gray")
+                                    + "".join(ui.badge(a, tone_name="orange") for a in caps["action_capabilities"]),
+                                    unsafe_allow_html=True)
+                        st.dataframe([{"tool": k, "status": ui.dot(v)} for k, v in caps["tools"].items()],
+                                     width="stretch", hide_index=True)
+                with raw:
+                    st.json(p)
+
+
+POLICY_TEMPLATE = {"load": {"task_type": "upsert", "write_mode": "merge", "idempotent": True,
+                            "state_mechanism": "none", "concurrency_behavior": "forbid_overlap"}}
 
 
 def page_register(api: TriageApi) -> None:
-    st.header("Register Pipeline")
-    with st.form("register"):
-        pipeline_id = st.text_input("Pipeline id", "sales_etl")
-        name = st.text_input("Name", "Sales ETL")
-        platform = st.selectbox("Platform", ["airflow", "generic"])
-        environment = st.text_input("Environment", "production")
-        healing = st.checkbox("healing_enabled (requires a HUMAN ADMIN)", value=False)
-        actions = st.multiselect("Allowed actions", ["RETRY_FAILED_TASK", "RETRY_FAILED_DAG_RUN"],
-                                 default=["RETRY_FAILED_TASK"])
-        approvers = st.text_input("Approver ids (comma-separated)", "")
-        policies = st.text_area("Task execution policies (JSON: task_id -> policy)", json.dumps({
-            "load": {"task_type": "upsert", "write_mode": "merge", "idempotent": True, "state_mechanism": "none",
-                     "concurrency_behavior": "forbid_overlap"}}, indent=2), height=180)
-        if st.form_submit_button("Register"):
+    ui.page_header("Register Pipeline", "Describe a pipeline so the agent can triage it, and decide whether it may "
+                   "ever heal.", "add_circle")
+    form_col, help_col = st.columns([2, 1], gap="medium")
+    with help_col, ui.card("register-help"):
+        ui.section("How healing is gated", "shield")
+        st.markdown("- **Off by default.** Turning healing on needs a HUMAN ADMIN.\n"
+                    "- **Three switches:** global `HEALING_ENABLED`, this pipeline's flag, and LIVE mode.\n"
+                    "- **Every plan needs approval** from a listed approver (or an ADMIN), for the exact plan.\n"
+                    "- **Task policies drive rerun safety.** Unknown idempotency means UNKNOWN safety, which blocks.")
+        ui.section("Task policy fields", "data_object")
+        st.caption("task_type · write_mode · idempotent (true/false/null) · state_mechanism (none, watermark, "
+                   "checkpoint, …) · concurrency_behavior")
+    with form_col, ui.card("register-form"), st.form("register", border=False):
+        ui.section("Identity", "badge")
+        a, b = st.columns(2)
+        pipeline_id = a.text_input("Pipeline id", "sales_etl", help="For Airflow, the dag_id.")
+        name = b.text_input("Name", "Sales ETL")
+        a, b = st.columns(2)
+        platform = a.selectbox("Platform", ["airflow", "generic"])
+        environment = b.text_input("Environment", "production",
+                                   help="'production' raises plan risk; non-production FAILED_TASK plans are LOW risk.")
+        ui.section("Healing and approvals", "verified_user")
+        healing = st.toggle("healing_enabled (requires a HUMAN ADMIN)", value=False)
+        a, b = st.columns(2)
+        actions = a.multiselect("Allowed actions", ["RETRY_FAILED_TASK", "RETRY_FAILED_DAG_RUN"],
+                                default=["RETRY_FAILED_TASK"])
+        approvers = b.text_input("Approver ids (comma-separated)", "", placeholder="alice, bob")
+        ui.section("Task execution policies", "tune", "JSON: task_id → policy")
+        policies = st.text_area("Task execution policies (JSON: task_id -> policy)", json.dumps(POLICY_TEMPLATE,
+                                indent=2), height=200, label_visibility="collapsed")
+        if st.form_submit_button("Register pipeline", type="primary", icon=":material/check:"):
             try:
                 body = {"pipeline_id": pipeline_id, "pipeline_name": name, "platform": platform,
                         "environment": environment, "healing_enabled": healing, "allowed_actions": actions,
-                        "approver_ids": [a.strip() for a in approvers.split(",") if a.strip()],
+                        "approver_ids": [x.strip() for x in approvers.split(",") if x.strip()],
                         "task_policies": json.loads(policies or "{}")}
             except ValueError:
                 st.error("Task policies must be valid JSON.")
                 return
             if call(api.post, "/pipelines/register", body):
-                st.success(f"Registered {pipeline_id}")
+                st.success(f"Registered {pipeline_id}.")
+
+
+def _failure_template(pipeline_id: str) -> str:
+    if pipeline_id == HERO_FAILURE["dag_id"]:
+        return json.dumps(HERO_FAILURE, indent=2)
+    return json.dumps({"dag_id": pipeline_id, "dag_run_id": "<dag_run_id>", "task_id": "<failed task_id>",
+                       "try_number": 1, "state": "failed", "end_date": datetime.now(timezone.utc).isoformat(
+                           timespec="seconds"), "exception": "see task log"}, indent=2)
+
+
+def _load_template() -> None:
+    st.session_state["failure_payload"] = _failure_template(st.session_state.get("triage_pipeline", ""))
 
 
 def page_run_triage(api: TriageApi) -> None:
-    st.header("Run Triage")
+    ui.page_header("Run Triage", "Investigate a failure now. Investigation is read-only; nothing is changed.",
+                   "play_circle")
     pipelines = [p["pipeline_id"] for p in (call(api.get, "/pipelines") or [])]
     if not pipelines:
-        st.info("Register a pipeline first.")
+        with ui.card("no-pipelines"):
+            ui.empty("Register a pipeline first", "Triage needs a registered pipeline and its task policies.",
+                     "account_tree")
+            st.button("Register pipeline", on_click=go_to, args=("Register Pipeline",), type="primary")
         return
-    pipeline_id = st.selectbox("Pipeline", pipelines)
-    failure = st.text_area("Failure payload (JSON)", json.dumps(HERO_FAILURE, indent=2), height=200)
-    manual = st.text_area("Manual evidence (generic platform, JSON list)", "[]", height=100)
-    if st.button("Run triage"):
+    form_col, help_col = st.columns([2, 1], gap="medium")
+    with form_col, ui.card("triage-form"):
+        ui.section("Failure", "bug_report")
+        pipeline_id = st.selectbox("Pipeline", pipelines, key="triage_pipeline", on_change=_load_template)
+        if "failure_payload" not in st.session_state:
+            st.session_state["failure_payload"] = _failure_template(pipeline_id)
+        payload_label, template = st.columns([3, 1], vertical_alignment="bottom")
+        payload_label.caption("Failure payload (JSON): the platform's failure context, e.g. an Airflow callback.")
+        template.button("Load template", on_click=_load_template, icon=":material/restart_alt:", width="stretch")
+        failure = st.text_area("Failure payload (JSON)", key="failure_payload", height=230,
+                               label_visibility="collapsed")
+        with st.expander("Manual evidence (generic platform only)"):
+            manual = st.text_area("Manual evidence (generic platform, JSON list)", "[]", height=100)
+        run = st.button("Run triage", type="primary", icon=":material/play_arrow:")
+    with help_col, ui.card("triage-help"):
+        ui.section("What happens next", "route")
+        ui.timeline([("Evidence collected (read-only)", "logs, history, state", "secrets and PII masked"),
+                     ("Investigation", "≤ 5 tool calls per cycle", "LLM-assisted, evidence-grounded"),
+                     ("Deterministic verdicts", "rerun safety, confidence, class", "the LLM cannot override"),
+                     ("Plan proposed", "only if AUTOMATABLE", "exact task list chosen by code"),
+                     ("Your approval", "authenticated human", "nothing runs before this")])
+    if run:
         try:
             body = {"pipeline_id": pipeline_id, "failure": json.loads(failure), "manual_evidence": json.loads(manual)}
         except ValueError:
             st.error("Payloads must be valid JSON.")
             return
-        result = call(api.post, "/triage", body)
+        with st.spinner("Investigating…"):
+            result = call(api.post, "/triage", body)
         if result:
-            st.session_state["incident_id"] = result.get("incident_id")
-            st.success(f"Incident {result.get('incident_id')} "
-                       + (f"(deduplicated: {result['deduplicated']})" if result.get("deduplicated") else ""))
+            incident_id = result.get("incident_id")
+            st.session_state["incident_id"] = incident_id
+            report = result.get("report") or {}
+            with ui.card("triage-result"):
+                ui.section("Triage complete", "task_alt")
+                st.markdown(ui.badge(report.get("remediation_class", "?")) + ui.badge(report.get("incident_state", "?"))
+                            + ui.badge(report.get("failure_category", "?"), tone_name="blue")
+                            + (ui.badge("deduplicated", tone_name="gray") if result.get("deduplicated") else ""),
+                            unsafe_allow_html=True)
+                st.success(f"Incident {incident_id} "
+                           + (f"(deduplicated: {result['deduplicated']})" if result.get("deduplicated") else ""))
+                st.button("Open incident", type="primary", on_click=go_to, args=("Incident Details", incident_id),
+                          icon=":material/open_in_new:")
 
 
 def _incident_picker(api: TriageApi) -> str | None:
     incidents = call(api.get, "/incidents") or []
     ids = [i["incident_id"] for i in incidents]
     if not ids:
-        st.info("No incidents yet.")
+        with ui.card("no-incidents"):
+            ui.empty("No incidents yet", "Run a triage or send a failure webhook to create one.", "inbox")
         return None
+    labels = {i["incident_id"]: f"{i['incident_id']} · {i['pipeline_id']}/{i['task_id']} · {i['state']}"
+              for i in incidents}
     current = st.session_state.get("incident_id")
-    choice = st.selectbox("Incident", ids, index=ids.index(current) if current in ids else 0)
+    choice = st.selectbox("Incident", ids, index=ids.index(current) if current in ids else 0,
+                          format_func=lambda i: labels[i])
     st.session_state["incident_id"] = choice
     return choice
 
 
 def remediation_panel(api: TriageApi, view: dict[str, Any], may_approve: bool, audit: list[dict[str, Any]]) -> None:
     plan = view["plan"]
-    st.subheader("Remediation")
     status = plan["execution_status"]
-    if status == "UNCERTAIN":
-        st.error("EXECUTION UNCERTAIN - the outcome is unknown; it was NOT resent. A human must decide.")
-    if not plan["executed"]:
-        st.warning("NOT EXECUTED")
-    target = plan.get("target") or {}
-    c1, c2, c3 = st.columns(3)
-    c1.write(f"**Action:** {plan['action_type']}")
-    c2.write(f"**Scope:** {plan['recovery_scope']}")
-    c3.write(f"**Risk:** {plan['risk_level']} ({view['approvals_required']} approval(s))")
-    st.write(f"**Target:** {target.get('dag_id')} / {target.get('dag_run_id')} / {target.get('task_id') or '*'}")
-    st.dataframe(plan["task_instances_to_clear"], width="stretch")
-    st.write("**Preconditions:** " + "; ".join(p["description"] for p in plan["preconditions"]))
-    st.write(f"**Rollback:** {plan['rollback_description']}")
-    expires = datetime.fromisoformat(plan["expires_at"])
-    remaining = expires - datetime.now(timezone.utc)
-    st.write(f"**Approval:** {plan['approval_status']} - expires {plan['expires_at']} "
-             f"({'expired' if remaining.total_seconds() <= 0 else f'{int(remaining.total_seconds() // 60)} min left'})")
-    st.write(f"**Execution:** {status} ({plan['execution_mode']})  **Verification:** {plan['verification_status']} "
-             f"({plan['verification_depth']})")
-    if plan.get("verification_result"):
-        st.json(plan["verification_result"])
+    with ui.card(f"plan-{plan['remediation_id']}"):
+        st.subheader(f"Remediation plan v{plan['plan_version']}")
+        if status == "UNCERTAIN":
+            st.error("EXECUTION UNCERTAIN - the outcome is unknown; it was NOT resent. A human must decide.")
+        if not plan["executed"]:
+            st.warning("NOT EXECUTED")
+        target = plan.get("target") or {}
+        st.markdown(ui.badge(plan["action_type"], tone_name="orange") + ui.badge(plan["recovery_scope"], tone_name="blue")
+                    + ui.badge(plan["risk_level"], risk=True, label=f"{plan['risk_level']} risk")
+                    + ui.badge(plan["approval_status"]) + ui.badge(status) + ui.badge(plan["verification_status"]),
+                    unsafe_allow_html=True)
+        left, right = st.columns([3, 2], gap="medium")
+        with left:
+            ui.kv([("Target", f"{target.get('dag_id')} / {target.get('dag_run_id')} / {target.get('task_id') or '*'}"),
+                   ("Approvals", f"{view['valid_approvals']} of {view['approvals_required']} required"),
+                   ("Expires", f"{ui.short_time(plan['expires_at'])} UTC ({_expires_in(plan['expires_at'])} left)"),
+                   ("Execution", f"{status} ({plan['execution_mode']})"),
+                   ("Verification", f"{plan['verification_status']} ({plan['verification_depth']})")])
+            ui.section("Task instances to clear", "checklist", "exactly these, nothing else")
+            st.dataframe(plan["task_instances_to_clear"], width="stretch", hide_index=True)
+        with right:
+            ui.section("Preconditions", "rule")
+            for p in plan["preconditions"]:
+                st.markdown(f"- {p['description']}")
+            st.info(f"**Not reversible.** {plan['rollback_description']}", icon=":material/undo:")
+        if plan.get("verification_result"):
+            with st.expander("Verification result"):
+                st.json(plan["verification_result"])
 
+        may_act = may_approve and plan["approval_status"] == "PENDING" and status == "NOT_EXECUTED"
+        if plan["conditions"] or may_act:
+            ui.section("Decision", "gavel", "approval is bound to this exact plan hash")
+        acknowledged = [c["condition_id"] for c in plan["conditions"]
+                        if st.checkbox(f"{c['condition_id']}: {c['text']}",
+                                       key=f"ack-{plan['remediation_id']}-{c['condition_id']}")]
+        if may_act:
+            a, r = st.columns(2, gap="medium")
+            if a.button("Approve this exact plan", key=f"approve-{plan['remediation_id']}", type="primary",
+                        icon=":material/check_circle:", width="stretch"):
+                body = {"plan_version": plan["plan_version"], "displayed_plan_hash": view["server_plan_hash"],
+                        "conditions_acknowledged": acknowledged}
+                if call(api.post, f"/remediation/{plan['remediation_id']}/approve", body):
+                    st.success("Approval recorded.")
+            reason = r.text_input("Rejection reason", key=f"reason-{plan['remediation_id']}",
+                                  placeholder="Why should this plan not run?")
+            if r.button("Reject", key=f"reject-{plan['remediation_id']}", icon=":material/block:", width="stretch"):
+                if call(api.post, f"/remediation/{plan['remediation_id']}/reject", {"reason": reason}):
+                    st.success("Rejected.")
+        elif plan["approval_status"] == "PENDING":
+            st.caption("You are not an approver for this pipeline, so approve/reject is not available to you.")
+        ui.section("Execution timeline", "timeline")
+        ui.timeline([(e["event_type"].replace("_", " ").title(), e["actor"], ui.short_time(e["timestamp"]))
+                     for e in audit if e.get("remediation_id") == plan["remediation_id"]])
+
+
+
+# ----------------------------------------------------------------------------- guided fix (Phase 7)
+
+ANSWER_LABELS = {
+    "writes": {"append": "Appends rows", "overwrite": "Overwrites the target", "upsert": "Upserts by key",
+               "merge": "Merges incrementally", "none": "Writes nothing (checks only)", "dont_know": "Don't know"},
+    "repeat_safe": {"yes": "Yes, same result", "no": "No, it would duplicate or change data", "dont_know": "Don't know"},
+    "state": {"watermark": "A watermark", "checkpoint": "A checkpoint", "none": "Nothing", "dont_know": "Don't know"},
+    "overlap": {"allowed": "Allowed", "not_allowed": "Not allowed", "dont_know": "Don't know"},
+}
+QUESTIONS = {"writes": "How does it write?", "repeat_safe": "Safe to run twice?", "state": "What does it remember?",
+             "overlap": "Two runs at once?"}
+
+
+def _connections(api: TriageApi) -> list[dict[str, Any]]:
+    return call(api.get, "/airflow-connections") or []
+
+
+def _connection_picker(conns: list[dict[str, Any]], key: str) -> dict[str, Any] | None:
+    if not conns:
+        return None
+    by_id = {c["connection_id"]: c for c in conns}
+    choice = st.selectbox("Connection", list(by_id), key=key,
+                          format_func=lambda i: f"{by_id[i]['name']} · {by_id[i]['base_url']}"
+                                                f"{' · FAKE AIRFLOW (DEMO)' if by_id[i].get('demo') else ''}")
+    return by_id[choice]
+
+
+def page_connect(api: TriageApi) -> None:
+    ui.page_header("Connect Airflow", "Connect once. The agent only reads; healing needs separate admin-granted "
+                   "write access and an approval for every plan.", "link")
+    conns = _connections(api)
+    left, right = st.columns([3, 2], gap="medium")
+    with left, ui.card("conn-list"):
+        ui.section("Your connections", "lan", f"{len(conns)} connected")
+        if not conns:
+            ui.empty("No Airflow connected yet", "Add one on the right. Read-only credentials are enough to diagnose.",
+                     "link_off")
+        for conn in conns:
+            row, action = st.columns([5, 1], vertical_alignment="center")
+            with row:
+                ui.attention_row(
+                    "cloud_done" if not conn.get("demo") else "science", "blue", conn["name"],
+                    ui.badge(conn["environment"], tone_name="blue")
+                    + ui.badge(conn["read_auth"], label=f"read: {conn['read_auth']}", tone_name="gray")
+                    + ui.badge("write", label="write access" if conn["write_configured"] else "read only",
+                               tone_name="orange" if conn["write_configured"] else "green")
+                    + (ui.badge("demo", label="FAKE AIRFLOW (DEMO)", tone_name="amber") if conn.get("demo") else "")
+                    + f"<code>{html.escape(conn['base_url'])}</code> · added by {html.escape(conn['created_by'])}")
+            if action.button("Test", key=f"test-{conn['connection_id']}", icon=":material/network_check:"):
+                result = call(api.post, f"/airflow-connections/{conn['connection_id']}/test", {})
+                if result and result.get("ok"):
+                    st.toast(f"Connected: Airflow {result.get('airflow_version')}", icon=":material/check_circle:")
+                elif result:
+                    st.error(f"Connection test failed: {result.get('detail')}")
+    with right, ui.card("conn-add"):
+        ui.section("Add a connection", "add_link")
+        with st.form("connect-airflow", border=False, clear_on_submit=True):
+            name = st.text_input("Name", placeholder="Ravi's production Airflow")
+            base_url = st.text_input("Airflow URL", placeholder="https://airflow.example.com",
+                                     help="Only http/https. Internal hosts must be listed in AIRFLOW_ALLOWED_HOSTS. "
+                                          "In DEMO MODE, http://fake-airflow is the built-in FAKE AIRFLOW (DEMO).")
+            environment = st.selectbox("Environment", ["production", "staging", "development"])
+            mode = st.radio("Read access with", ["Username and password", "Token"], horizontal=True)
+            username = password = token = ""
+            if mode == "Token":
+                token = st.text_input("Token", type="password")
+            else:
+                username = st.text_input("Username")
+                password = st.text_input("Password", type="password")
+            st.caption("A value can be an env:VARIABLE_NAME reference. Typed values are encrypted at rest and never "
+                       "shown again, logged, or sent to the AI.")
+            if st.form_submit_button("Connect", type="primary", icon=":material/link:"):
+                body = {"name": name, "base_url": base_url, "environment": environment, "api_version": "v1",
+                        "username": username or None, "password": password or None, "token": token or None}
+                created = call(api.post, "/airflow-connections", body)
+                if created:
+                    st.success(f"Connected {created['name']} ({created['connection_id']}). Now import its DAGs below.")
+
+    if not conns:
+        return
+    with ui.card("conn-import"):
+        ui.section("Import pipelines", "playlist_add", "only what the agent cannot read from Airflow is asked")
+        conn = _connection_picker(conns, "import-conn")
+        data = call(api.get, f"/airflow-connections/{conn['connection_id']}/dags") if conn else None
+        if not data:
+            return
+        help_text = data.get("questions", {})
+        for dag in data["dags"]:
+            status = ("registered" if dag["registered"] else
+                      "registered with another connection" if dag["registered_elsewhere"] else "not registered")
+            with st.expander(f"{dag['pipeline_id']} · {len(dag['task_ids'])} task(s) · {status}",
+                             icon=":material/account_tree:"):
+                st.caption("Answer per task. 'Don't know' is always fine: the agent then refuses to re-run that "
+                           "task automatically. Healing stays off until an admin turns it on.")
+                with st.form(f"onboard-{dag['pipeline_id']}", border=False):
+                    answers: dict[str, dict[str, str]] = {}
+                    for task in dag["task_ids"]:
+                        st.markdown(f"**{task}**")
+                        cols = st.columns(4)
+                        answers[task] = {
+                            q: cols[i].selectbox(label, list(ANSWER_LABELS[q]), index=len(ANSWER_LABELS[q]) - 1,
+                                                 format_func=ANSWER_LABELS[q].get, help=help_text.get(q),
+                                                 key=f"q-{dag['pipeline_id']}-{task}-{q}")
+                            for i, (q, label) in enumerate(QUESTIONS.items())}
+                    if st.form_submit_button("Register this pipeline", type="primary"):
+                        done = call(api.post, f"/airflow-connections/{conn['connection_id']}/pipelines",
+                                    {"pipeline_id": dag["pipeline_id"], "answers": answers})
+                        if done:
+                            st.success(f"Registered {dag['pipeline_id']} (healing off). Its failures now show on "
+                                       "Failed Runs.")
+
+    with ui.card("conn-write", danger=True):
+        ui.section("Write access for healing", "admin_panel_settings", "HUMAN ADMIN only")
+        st.caption("Separate credentials that may only clear task instances. Without them the agent can diagnose and "
+                   "guide, but never re-run anything. Stored encrypted; never shown again.")
+        conn = _connection_picker(conns, "write-conn")
+        with st.form("write-creds", border=False, clear_on_submit=True):
+            w_user = st.text_input("Write username")
+            w_pass = st.text_input("Write password", type="password")
+            w_token = st.text_input("or write token", type="password")
+            if st.form_submit_button("Save write access") and conn:
+                saved = call(api.put, f"/airflow-connections/{conn['connection_id']}/write-credentials",
+                             {"username": w_user or None, "password": w_pass or None, "token": w_token or None})
+                if saved:
+                    st.success(saved.get("note", "Saved."))
+
+
+def _diagnose(api: TriageApi, pipeline_id: str, run_id: str, task_id: str) -> None:
+    result = call(api.post, "/triage", {"pipeline_id": pipeline_id,
+                                        "airflow_ref": {"dag_run_id": run_id, "task_id": task_id}})
+    if result:
+        go_to("Incident Details", result["incident_id"])
+
+
+def page_failed_runs(api: TriageApi) -> None:
+    ui.page_header("Failed Runs", "Failed runs of your registered pipelines, read live from Airflow. Diagnose "
+                   "reads only; nothing is changed.", "running_with_errors")
+    conns = _connections(api)
+    if not conns:
+        with ui.card("fr-empty"):
+            ui.empty("No Airflow connected", "Connect one on Connect Airflow first.", "link_off")
+        st.button("Connect Airflow", on_click=go_to, args=("Connect Airflow",), type="primary")
+        return
+    top, refresh = st.columns([4, 1], vertical_alignment="bottom")
+    with top:
+        conn = _connection_picker(conns, "fr-conn")
+    refresh.button("Refresh", icon=":material/refresh:", width="stretch")
+    page_size = 20
+    page_no = st.session_state.get("fr-page", 0)
+    try:
+        data = api.get(f"/airflow-connections/{conn['connection_id']}/failed-runs", limit=page_size,
+                       offset=page_no * page_size)
+    except ApiError as exc:
+        if exc.status == 429:
+            st.warning("Airflow was asked too often; wait a minute and refresh.")
+        elif exc.status == 401 and st.session_state.get("token"):
+            sign_out_locally("Your session expired or was revoked. Please sign in again.")
+            st.rerun()
+        else:
+            st.error(f"API refused ({exc.status}): {exc.detail}")
+        return
+    except Exception as exc:
+        st.error(f"API unreachable at {API_URL}: {type(exc).__name__}")
+        return
+    with ui.card("fr-list"):
+        ui.section("Failed runs", "error", f"{data['total']} run(s) · read {ui.short_time(data['read_at'])} UTC"
+                   + (" · FAKE AIRFLOW (DEMO)" if data.get("demo") else ""))
+        for err in data.get("errors", []):
+            st.warning(f"Could not read: {err}")
+        if not data["items"]:
+            ui.empty("No failed runs", "Every registered pipeline's recent runs look fine. Only registered pipelines "
+                     "are shown (import more on Connect Airflow).", "check_circle")
+        for item in data["items"]:
+            row, actions = st.columns([3, 2], vertical_alignment="center")
+            with row:
+                ui.attention_row(
+                    "error", "red", f"{item['pipeline_id']} · {item['dag_run_id']}",
+                    ui.badge("failed", label=f"{len(item['failed_tasks'])} failed task(s)", tone_name="red")
+                    + (ui.badge("incident", label="incident open", tone_name="orange") if item["incident_exists"] else "")
+                    + f"failed at {html.escape(ui.short_time(item['failed_at']))} UTC · tasks "
+                    + html.escape(", ".join(item["failed_tasks"])))
+            with actions:
+                for task in item["failed_tasks"]:
+                    if item["incident_exists"]:
+                        st.button(f"Open incident ({task})", key=f"open-{item['dag_run_id']}-{task}",
+                                  on_click=go_to, args=("Incident Details", item["incident_ids"][0]), width="stretch")
+                    else:
+                        st.button(f"Diagnose {task}", key=f"diag-{item['dag_run_id']}-{task}", type="primary",
+                                  icon=":material/troubleshoot:", on_click=_diagnose, width="stretch",
+                                  args=(api, item["pipeline_id"], item["dag_run_id"], task))
+        pages = max(1, -(-data["total"] // page_size))
+        if pages > 1:
+            st.session_state["fr-page"] = st.number_input("Page", 1, pages, page_no + 1) - 1
+
+
+# ----------------------------------------------------------------------------- solution card + tracker
+
+
+def progress_tracker(api: TriageApi, incident_id: str) -> None:
+    progress = call(api.get, f"/incidents/{incident_id}/progress")
+    if not progress:
+        return
+    ui.stepper(progress["stages"])
+    o = progress["outcome"]
+    ui.outcome(o["title"], o["what_happened"], o["what_you_can_do"], o["tone"])
+    if progress["healthy"]:
+        st.caption(progress["verification_caveat"])
+
+
+@st.dialog("Accept & fix: confirm the exact plan", width="large")
+def accept_dialog(api: TriageApi, solution: dict[str, Any]) -> None:
+    view = solution["plan"]
+    plan = view["plan"]
+    target = plan.get("target") or {}
+    st.markdown(ui.badge(plan["action_type"], tone_name="orange") + ui.badge(plan["recovery_scope"], tone_name="blue")
+                + ui.badge(plan["risk_level"], risk=True, label=f"{plan['risk_level']} risk"), unsafe_allow_html=True)
+    ui.kv([("Run", f"{target.get('dag_id')} / {target.get('dag_run_id')}"),
+           ("Plan hash", f"{view['server_plan_hash'][:16]}…"),
+           ("Approvals", f"{view['valid_approvals']} of {view['approvals_required']} required"),
+           ("Expires", f"in {_expires_in(plan['expires_at'])}")])
+    ui.section("Exactly these task instances, nothing else", "checklist")
+    st.dataframe(plan["task_instances_to_clear"], width="stretch", hide_index=True)
+    st.info(solution["card"]["what_happens_if_accepted"], icon=":material/info:")
+    if solution.get("dry_run"):
+        st.warning("DRY_RUN: the agent will only record what it would have cleared. Nothing in Airflow changes.")
     acknowledged = [c["condition_id"] for c in plan["conditions"]
-                    if st.checkbox(f"{c['condition_id']}: {c['text']}", key=f"ack-{plan['remediation_id']}-{c['condition_id']}")]
-    may_act = may_approve and plan["approval_status"] == "PENDING" and status == "NOT_EXECUTED"
-    if may_act:
-        a, r = st.columns(2)
-        if a.button("Approve this exact plan", key=f"approve-{plan['remediation_id']}"):
-            body = {"plan_version": plan["plan_version"], "displayed_plan_hash": view["server_plan_hash"],
-                    "conditions_acknowledged": acknowledged}
-            if call(api.post, f"/remediation/{plan['remediation_id']}/approve", body):
-                st.success("Approval recorded.")
-        reason = r.text_input("Rejection reason", key=f"reason-{plan['remediation_id']}")
-        if r.button("Reject", key=f"reject-{plan['remediation_id']}"):
-            if call(api.post, f"/remediation/{plan['remediation_id']}/reject", {"reason": reason}):
-                st.success("Rejected.")
-    st.write("**Execution timeline**")
-    timeline = [e for e in audit if e.get("remediation_id") == plan["remediation_id"]]
-    st.dataframe([{"seq": e["seq"], "time": e["timestamp"], "actor": e["actor"], "event": e["event_type"]}
-                  for e in timeline], width="stretch")
+                    if st.checkbox(f"I confirm: {c['text']}", key=f"dlg-ack-{c['condition_id']}")]
+    if view["approvals_required"] > 1:
+        st.caption("HIGH risk: after your approval the plan waits for a second approver.")
+    ok = len(acknowledged) == len(plan["conditions"])
+    if st.button("Approve this exact plan and fix", type="primary", disabled=not ok, icon=":material/check_circle:"):
+        body = {"plan_version": plan["plan_version"], "displayed_plan_hash": view["server_plan_hash"],
+                "conditions_acknowledged": acknowledged}
+        result = call(api.post, solution["card"]["primary_action"]["endpoint"], body)
+        if result:
+            st.session_state["accept_result"] = ("Approved. " + (
+                "Fixing now: the agent re-checks Airflow, clears exactly these tasks and verifies."
+                if result["complete"] else "Waiting for a second approver."))
+            st.rerun()
+
+
+def _show_check(check: dict[str, Any]) -> None:
+    st.markdown(ui.badge(check["verdict"]) + html.escape(check["summary"]), unsafe_allow_html=True)
+    for line in check.get("checked", []):
+        st.markdown(f"- :material/search: {line}")
+    for line in check.get("still_unknown", []):
+        st.markdown(f"- :material/help: {line}")
+
+
+def solution_card(api: TriageApi, incident_id: str) -> None:
+    try:
+        solution = api.get(f"/incidents/{incident_id}/solution")
+    except ApiError as exc:
+        if exc.status == 404:
+            ui.empty("No solution card", "This incident was diagnosed before solution cards existed.", "lightbulb")
+            return
+        st.error(f"API refused ({exc.status}): {exc.detail}")
+        return
+    card = solution["card"]
+    if msg := st.session_state.pop("accept_result", None):
+        st.success(msg)
+    with ui.card("solution"):
+        st.markdown(f"<div class='tr-row-title' style='font-size:19px'>{html.escape(card['headline'])}</div>"
+                    + ui.badge(card["fix_type"], label=card["fix_type"].replace("_", " ").title())
+                    + ui.badge(card["root_cause_confidence"], label=f"cause {card['root_cause_confidence']}")
+                    + ui.badge(card["remediation_confidence"], label=f"fix {card['remediation_confidence']}")
+                    + ui.badge(card["rerun_safety"], label=f"rerun {card['rerun_safety']}"), unsafe_allow_html=True)
+        ui.section("What broke and why", "help")
+        st.markdown(html.escape(card["plain_cause"]["text"]) + ui.cites(card["plain_cause"]["evidence_ids"]),
+                    unsafe_allow_html=True)
+        ui.section("How to fix it", "format_list_numbered")
+        for n, step in enumerate(card["steps"], start=1):
+            st.markdown(f"**{n}.** {html.escape(step['text'])}" + ui.cites(step["evidence_ids"]),
+                        unsafe_allow_html=True)
+        change = card.get("suggested_change")
+        if change:
+            ui.section("Suggested change", "code", change["label"])
+            st.code(change["text"], language=change.get("language") or ("text" if change["kind"] != "code" else None))
+        elif card.get("suggested_change_suppressed"):
+            st.caption(f":material/shield: No change is suggested: {card['suggested_change_suppressed']}.")
+        ui.section("If you accept", "bolt", "written by code from the plan, not by the AI")
+        st.info(card["what_happens_if_accepted"], icon=":material/info:")
+        cols = st.columns(2)
+        with cols[0].expander("What the agent will not do", icon=":material/do_not_disturb_on:"):
+            for item in card["what_the_agent_will_not_do"]:
+                st.markdown(f"- {item}")
+        with cols[1].expander("Risks", icon=":material/warning:"):
+            for risk in card["risks"]:
+                st.markdown(f"- {risk}")
+        if card.get("llm_written"):
+            st.caption("AI-written: " + ", ".join(card["llm_written"]) + ". Facts about the plan are rendered by code. "
+                       + " ".join(card.get("limitations", [])))
+
+        action = card.get("primary_action")
+        if action is None:
+            return
+        label = action["label"]
+        if label == "Accept & fix":
+            if st.button("Accept & fix", type="primary", icon=":material/build_circle:"):
+                accept_dialog(api, solution)
+        elif label == "Request approval":
+            st.caption("You are not an approver for this pipeline.")
+            if st.button("Request approval", type="primary", icon=":material/notifications:"):
+                result = call(api.post, action["endpoint"], {})
+                if result:
+                    st.success(f"Approvers notified: {', '.join(result['notified']) or 'none listed'}. "
+                               "Nothing runs until one of them approves.")
+        elif label == "I applied the fix":
+            with st.form("fix-applied", border=False):
+                note = st.text_area("What did you change?", placeholder="Restored crm.orders.amount_usd in the "
+                                    "source view and triggered a test run.")
+                if st.form_submit_button("I applied the fix", type="primary"):
+                    if not note.strip():
+                        st.error("Describe the change first.")
+                    else:
+                        result = call(api.post, action["endpoint"], {"note": note})
+                        if result:
+                            st.session_state[f"check-{incident_id}"] = result["check"]
+                            st.rerun()
+        elif label == "Re-check":
+            if st.button("Re-check", type="primary", icon=":material/refresh:"):
+                result = call(api.post, action["endpoint"], {})
+                if result:
+                    st.session_state[f"check-{incident_id}"] = result["check"]
+                    st.rerun()
+        if check := st.session_state.get(f"check-{incident_id}"):
+            ui.section("Last re-check", "fact_check")
+            _show_check(check)
 
 
 def page_incident(api: TriageApi) -> None:
-    st.header("Incident Details")
+    ui.page_header("Incident Details", "Diagnosis, evidence, rerun safety and the remediation decision.",
+                   "description")
     incident_id = _incident_picker(api)
     if not incident_id:
         return
@@ -222,157 +1187,464 @@ def page_incident(api: TriageApi) -> None:
     if not report:
         return
     pending = {v["plan"]["remediation_id"]: v["caller_may_approve"] for v in (call(api.get, "/approvals/pending") or [])}
-    st.write(f"**Platform:** {report['platform']}  **Pipeline:** {report['pipeline_id']}  "
-             f"**Task:** {report['task_id']}  **Execution:** {report['execution_id']}")
-    st.write(f"**State:** {report['incident_state']}  **Report status:** {report['status']}  "
-             f"**Category:** {report['failure_category']}/{report.get('failure_subcategory') or '-'}")
+    with ui.card("incident-summary"):
+        st.markdown(f"<div class='tr-row-title' style='font-size:18px'>{html.escape(report['pipeline_id'])} · "
+                    f"{html.escape(report['task_id'] or '-')}</div>"
+                    + ui.badge(report["incident_state"]) + ui.badge(report["remediation_class"])
+                    + ui.badge(report["failure_category"], tone_name="blue") + ui.badge(report["status"])
+                    + ui.badge(report["llm_mode"], label=f"LLM {report['llm_mode']}", tone_name="gray"),
+                    unsafe_allow_html=True)
+        ui.kv([("Platform", report["platform"]), ("Execution", report["execution_id"]),
+               ("Subcategory", report.get("failure_subcategory") or "-"),
+               ("State mechanism", report["state_mechanism"]), ("Created", f"{ui.short_time(report['created_at'])} UTC")])
+        audit = (call(api.get, f"/incidents/{incident_id}/audit") or {}).get("events", [])
+        st.download_button("Download report (Markdown)", icon=":material/download:",
+                           data=incident_markdown(report, audit, _server_now().strftime("%Y-%m-%d %H:%M")),
+                           file_name=f"incident-{incident_id}.md", mime="text/markdown")
     trio = st.columns(3)
     trio[0].metric("Root-cause confidence", report["confidence"])
     trio[1].metric("Remediation confidence", report["remediation_confidence"])
     trio[2].metric("Rerun safety", report["rerun_safety"])
-    st.subheader(f"Remediation class: {report['remediation_class']}")
-    st.write(f"**Root cause:** {report['root_cause']['text']}")
-    st.write(f"**Primary failure:** {report['primary_failure']['text']}")
-    for symptom in report["downstream_symptoms"]:
-        st.write(f"- symptom: {symptom['text']}")
-    st.write(f"**State mechanism:** {report['state_mechanism']}")
-    st.subheader("Evidence trail (Hypothesis -> Tool -> Evidence -> Decision)")
-    st.dataframe([{"hypothesis": t["hypothesis_id"], "tool": t["tool"], "evidence": ", ".join(t["evidence_ids"]),
-                   "decision": t["decision"]} for t in report["tool_calls"]], width="stretch")
-    st.subheader("Rejected hypotheses")
-    st.write(report["rejected_hypotheses"] or "none")
-    st.subheader("Suggested fix (not executed)")
-    st.write(report["suggested_fix"]["claim"]["text"])
-    st.subheader("Rerun safety")
-    st.write(report["rerun_safety_reason"])
-    st.dataframe(report["rerun_safety_rule_trace"], width="stretch")
-    st.write(f"**Impact:** {report.get('impact') or '-'}")
-    st.write(f"**Missing evidence:** {', '.join(report['missing_evidence']) or 'none'}")
-    st.write("**Limitations:**")
-    for limitation in report["limitations"]:
-        st.write(f"- {limitation}")
 
-    audit = (call(api.get, f"/incidents/{incident_id}/audit") or {}).get("events", [])
     remediation = call(api.get, f"/incidents/{incident_id}/remediation") or {}
-    for view in remediation.get("plans", []):
-        remediation_panel(api, view, pending.get(view["plan"]["remediation_id"], False), audit)
-
-    st.subheader("Human review")
-    with st.form("feedback"):
-        verdict = st.selectbox("Diagnosis was", ["CONFIRMED", "INCORRECT", "PARTIALLY_CORRECT"])
-        actual = st.text_input("Actual root cause (optional)")
-        note = st.text_area("Note")
-        if st.form_submit_button("Submit feedback"):
-            if call(api.post, "/feedback", {"incident_id": incident_id, "feedback_status": verdict,
-                                            "actual_root_cause": actual or None, "human_note": note or None}):
-                st.success("Feedback recorded.")
-    if report["incident_state"] == "MANUAL_FIX_REQUIRED":
-        fix_note = st.text_area("Describe the fix you applied (an attestation, not proof)")
-        if st.button("I applied a fix - re-investigate") and fix_note:
-            if call(api.post, f"/incidents/{incident_id}/fix-applied", {"note": fix_note}):
-                st.success("Attestation recorded; re-investigation complete.")
-    close_note = st.text_input("Manual close note")
-    if st.button("Close incident manually") and close_note:
-        if call(api.post, f"/incidents/{incident_id}/manual-close", {"note": close_note}):
-            st.success("Closed.")
+    with ui.card("tracker"):
+        ui.section("Progress", "route", "refreshes by itself while the agent is working")
+        active = (call(api.get, f"/incidents/{incident_id}/progress") or {}).get("active", False)
+        st.fragment(run_every=4 if active else None)(progress_tracker)(api, incident_id)
+    solution_tab, summary, evidence_tab, safety, plans_tab, review = st.tabs(
+        ["Solution", "Summary", "Evidence trail", "Rerun safety", f"Remediation ({len(remediation.get('plans', []))})",
+         "Review & actions"])
+    with solution_tab:
+        solution_card(api, incident_id)
+    with summary, ui.card("incident-diagnosis"):
+        st.subheader(f"Remediation class: {report['remediation_class']}")
+        ui.kv([("Root cause", report["root_cause"]["text"]),
+               ("Primary failure", report["primary_failure"]["text"]),
+               ("Suggested fix", ui.Html(html.escape(report["suggested_fix"]["claim"]["text"]) + " "
+                                         + ui.badge("not executed", tone_name="gray"))),
+               ("Impact", report.get("impact") or "-"),
+               ("Missing evidence", ", ".join(report["missing_evidence"]) or "none")])
+        if report["downstream_symptoms"]:
+            ui.section("Downstream symptoms", "account_tree")
+            for symptom in report["downstream_symptoms"]:
+                st.markdown(f"- {symptom['text']}")
+        if report["limitations"]:
+            ui.section("Limitations", "info")
+            for limitation in report["limitations"]:
+                st.markdown(f"- {limitation}")
+    with summary, ui.card("incident-similar"):
+        similar = (call(api.get, f"/incidents/{incident_id}/similar") or {}).get("similar", [])
+        ui.section("Similar past incidents", "history", "reference only · never evidence")
+        if not similar:
+            st.caption("No earlier incident with the same task or failure category.")
+        else:
+            st.dataframe([{"incident": s["incident_id"], "pipeline": s["pipeline_id"], "task": s["task_id"],
+                           "category": s["failure_category"], "class": s["remediation_class"],
+                           "state": ui.dot(s["incident_state"]), "engineer said": s["feedback_status"] or "-",
+                           "actual root cause": s["actual_root_cause"] or "-", "match": ", ".join(s["match"]),
+                           "created": ui.short_time(s["created_at"])} for s in similar],
+                         width="stretch", hide_index=True)
+            st.caption("Past diagnoses and engineer feedback help you judge this one. They are not used by the "
+                       "agent's confidence, rerun-safety or remediation logic.")
+    with evidence_tab, ui.card("incident-evidence"):
+        ui.section("Hypothesis → Tool → Evidence → Decision", "manage_search")
+        st.dataframe([{"hypothesis": t["hypothesis_id"], "tool": t["tool"], "evidence": ", ".join(t["evidence_ids"]),
+                       "decision": t["decision"]} for t in report["tool_calls"]], width="stretch", hide_index=True)
+        ui.section("Rejected hypotheses", "do_not_disturb_on")
+        if report["rejected_hypotheses"]:
+            st.dataframe(report["rejected_hypotheses"], width="stretch", hide_index=True)
+        else:
+            st.caption("None.")
+        st.button("Open in Evidence Explorer", on_click=go_to, args=("Evidence Explorer", incident_id),
+                  icon=":material/search:")
+    with safety, ui.card("incident-safety"):
+        st.markdown(ui.badge(report["rerun_safety"]) + html.escape(report["rerun_safety_reason"]),
+                    unsafe_allow_html=True)
+        st.dataframe(report["rerun_safety_rule_trace"], width="stretch", hide_index=True)
+    with plans_tab:
+        if not remediation.get("plans"):
+            with ui.card("no-plan"):
+                ui.empty("No executable plan", f"Remediation class is {report['remediation_class']}; nothing can be "
+                         "executed for this incident.", "block")
+        for view in remediation.get("plans", []):
+            remediation_panel(api, view, pending.get(view["plan"]["remediation_id"], False), audit)
+    with review:
+        left, right = st.columns(2, gap="medium")
+        with left, ui.card("review-feedback"):
+            ui.section("Was the diagnosis right?", "rate_review")
+            with st.form("feedback", border=False):
+                verdict = st.selectbox("Diagnosis was", ["CONFIRMED", "INCORRECT", "PARTIALLY_CORRECT"])
+                actual = st.text_input("Actual root cause (optional)")
+                note = st.text_area("Note")
+                if st.form_submit_button("Submit feedback", type="primary"):
+                    if call(api.post, "/feedback", {"incident_id": incident_id, "feedback_status": verdict,
+                                                    "actual_root_cause": actual or None, "human_note": note or None}):
+                        st.success("Feedback recorded.")
+        with right:
+            if report["incident_state"] == "MANUAL_FIX_REQUIRED":
+                with ui.card("review-fix"):
+                    ui.section("I fixed the cause", "build")
+                    fix_note = st.text_area("Describe the fix you applied (an attestation, not proof)")
+                    if st.button("I applied a fix - re-investigate", type="primary") and fix_note:
+                        if call(api.post, f"/incidents/{incident_id}/fix-applied", {"note": fix_note}):
+                            st.success("Attestation recorded; re-investigation complete.")
+            with ui.card("review-close"):
+                ui.section("Close manually", "inventory")
+                close_note = st.text_input("Manual close note")
+                if st.button("Close incident manually") and close_note:
+                    if call(api.post, f"/incidents/{incident_id}/manual-close", {"note": close_note}):
+                        st.success("Closed.")
 
 
 def page_approvals(api: TriageApi) -> None:
-    st.header("Approvals Queue")
+    ui.page_header("Approvals Queue", "Plans waiting for an authenticated human decision.", "pending_actions")
     pending = call(api.get, "/approvals/pending") or []
     if not pending:
-        st.info("Nothing awaiting approval.")
+        with ui.card("no-approvals"):
+            ui.empty("Nothing awaiting approval", "New plans appear here as soon as triage proposes them.", "task_alt")
+        return
     for view in pending:
         plan = view["plan"]
-        st.write(f"**{plan['remediation_id']}** v{plan['plan_version']} - {plan['action_type']} "
-                 f"{plan['recovery_scope']} risk {plan['risk_level']} - {view['valid_approvals']}/"
-                 f"{view['approvals_required']} approvals - expires {plan['expires_at']} - "
-                 f"{'you may approve' if view['caller_may_approve'] else 'you cannot approve'}")
-        if st.button("Open", key=f"open-{plan['remediation_id']}"):
-            st.session_state["incident_id"] = plan["incident_id"]
-            st.info("Select 'Incident Details' in the sidebar.")
+        target = plan.get("target") or {}
+        with ui.card(f"approval-{plan['remediation_id']}"):
+            info, action = st.columns([4, 1], vertical_alignment="center")
+            with info:
+                st.markdown(f"<div class='tr-row-title' style='font-size:16px'>{html.escape(target.get('dag_id') or '')}"
+                            f" · {html.escape(plan['action_type'])}</div>"
+                            + ui.badge(plan["risk_level"], risk=True, label=f"{plan['risk_level']} risk")
+                            + ui.badge(plan["recovery_scope"], tone_name="blue")
+                            + ui.badge("expires", label=f"expires in {_expires_in(plan['expires_at'])}",
+                                       tone_name="amber")
+                            + ui.badge("may", label="you may approve" if view["caller_may_approve"]
+                                       else "you cannot approve",
+                                       tone_name="green" if view["caller_may_approve"] else "gray"),
+                            unsafe_allow_html=True)
+                ui.kv([("Run", target.get("dag_run_id") or "-"),
+                       ("Tasks", ", ".join(t["task_id"] for t in plan["task_instances_to_clear"])),
+                       ("Plan", f"{plan['remediation_id']} v{plan['plan_version']}")])
+                st.progress(view["valid_approvals"] / max(view["approvals_required"], 1),
+                            text=f"{view['valid_approvals']} of {view['approvals_required']} approval(s)")
+            action.button("Review", key=f"open-{plan['remediation_id']}", type="primary", width="stretch",
+                          on_click=go_to, args=("Incident Details", plan["incident_id"]))
 
 
 def page_evidence(api: TriageApi) -> None:
-    st.header("Evidence Explorer")
+    ui.page_header("Evidence Explorer", "Every collected signal with its provenance: adapter → capability → tool → "
+                   "source.", "manage_search")
     incident_id = _incident_picker(api)
     report = call(api.get, f"/triage/{incident_id}") if incident_id else None
     if not report:
         return
-    categories = sorted({e["category"] for e in report["evidence"]})
-    chosen = st.multiselect("Categories", categories, default=categories)
-    rows = [{"id": e["evidence_id"], "category": e["category"], "reliability": e["reliability"],
-             "temporal": e["temporal_label"], "attempt": e.get("attempt_number"),
-             "adapter": e["provenance"]["adapter"], "capability": e["provenance"]["capability"],
-             "tool": e["provenance"]["tool"], "source": e["provenance"]["source"],
-             "cycle": e["provenance"]["investigation_cycle"], "description": e["description"]}
-            for e in report["evidence"] if e["category"] in chosen]
-    st.dataframe(rows, width="stretch")
+    evidence = report["evidence"]
+    categories = sorted({e["category"] for e in evidence})
+    reliabilities = sorted({e["reliability"] for e in evidence})
+    with ui.card("evidence-filters"):
+        a, b, c = st.columns([2, 1, 1])
+        chosen = a.multiselect("Categories", categories, default=categories)
+        reliability = b.multiselect("Reliability", reliabilities, default=reliabilities)
+        cycle = c.selectbox("Investigation cycle", ["all"] + sorted({str(e["provenance"]["investigation_cycle"])
+                                                                     for e in evidence}))
+    shown = [e for e in evidence if e["category"] in chosen and e["reliability"] in reliability
+             and (cycle == "all" or str(e["provenance"]["investigation_cycle"]) == cycle)]
+    ui.kpis([("Evidence items", f"{len(shown)} / {len(evidence)}", "inventory_2", "blue", "shown / total"),
+             ("High reliability", sum(e["reliability"] == "HIGH" for e in shown), "verified", "green", ""),
+             ("Current", sum(e["temporal_label"] == "CURRENT" for e in shown), "schedule", "orange", "this cycle"),
+             ("Categories", len({e["category"] for e in shown}), "category", "gray", "")])
+    with ui.card("evidence-table"):
+        rows = [{"id": e["evidence_id"], "category": e["category"], "reliability": ui.dot(e["reliability"]),
+                 "temporal": ui.dot(e["temporal_label"]), "attempt": e.get("attempt_number"),
+                 "adapter": e["provenance"]["adapter"], "capability": e["provenance"]["capability"],
+                 "tool": e["provenance"]["tool"], "source": e["provenance"]["source"],
+                 "cycle": e["provenance"]["investigation_cycle"], "description": e["description"]} for e in shown]
+        st.dataframe(rows, width="stretch", hide_index=True)
+        if shown:
+            picked = st.selectbox("Inspect an item", [e["evidence_id"] for e in shown])
+            item = next(e for e in shown if e["evidence_id"] == picked)
+            with st.expander(f"{picked} · {item['category']} · {item['description'][:80]}", expanded=False):
+                st.json({"value": item["value"], "normalized_signal": item.get("normalized_signal"),
+                         "provenance": item["provenance"], "metadata": item.get("metadata")})
 
 
 def page_audit(api: TriageApi) -> None:
-    st.header("Audit Log")
-    if st.button("Verify the whole chain"):
-        result = call(api.get, "/audit/verify")
-        if result:
-            (st.success if result["valid"] else st.error)(json.dumps(result))
+    ui.page_header("Audit Log", "Append-only, hash-chained record of every decision and state change.", "receipt_long")
+    with ui.card("audit-verify"):
+        info, action = st.columns([4, 1], vertical_alignment="center")
+        info.markdown("<div class='tr-row-title'>Chain integrity</div><div class='tr-row-meta'>Recomputes every hash "
+                      "in the chain; any edited or deleted event breaks it.</div>", unsafe_allow_html=True)
+        if action.button("Verify the whole chain", type="primary", width="stretch"):
+            result = call(api.get, "/audit/verify")
+            if result:
+                (st.success if result["valid"] else st.error)(json.dumps(result))
     incident_id = _incident_picker(api)
     events = (call(api.get, f"/incidents/{incident_id}/audit") or {}).get("events", []) if incident_id else []
-    st.dataframe([{"seq": e["seq"], "time": e["timestamp"], "actor": e["actor"], "event": e["event_type"],
-                   "hash": e["hash"][:12]} for e in events], width="stretch")
+    if not incident_id:
+        return
+    with ui.card("audit-events"):
+        ui.section("Events", "list_alt", f"{len(events)} event(s)")
+        rows = [{"seq": e["seq"], "time": ui.short_time(e["timestamp"]), "actor": e["actor"],
+                 "event": e["event_type"], "hash": e["hash"][:12]} for e in events]
+        st.dataframe(rows, width="stretch", hide_index=True)
+        st.download_button("Download events (JSON)", json.dumps(events, indent=2), file_name=f"audit-{incident_id}.json",
+                           icon=":material/download:")
 
 
 def page_reports(api: TriageApi) -> None:
-    st.header("Reports")
+    ui.page_header("Reports", "Every triage report, filterable and exportable.", "summarize")
     reports = call(api.get, "/reports") or []
-    st.dataframe(reports, width="stretch")
-    if reports:
-        st.download_button("Download JSON", json.dumps(reports, indent=2), file_name="reports.json")
+    if not reports:
+        with ui.card("no-reports"):
+            ui.empty("No reports yet", "Reports appear after the first triage.", "summarize")
+        return
+    with ui.card("report-filters"):
+        a, b, c = st.columns(3)
+        pipelines = a.multiselect("Pipeline", sorted({r["pipeline_id"] for r in reports}))
+        classes = b.multiselect("Remediation class", sorted({r["remediation_class"] for r in reports}))
+        states = c.multiselect("State", sorted({r["incident_state"] for r in reports}))
+    shown = [r for r in reports if (not pipelines or r["pipeline_id"] in pipelines)
+             and (not classes or r["remediation_class"] in classes) and (not states or r["incident_state"] in states)]
+    with ui.card("report-table"):
+        ui.section("Reports", "table", f"{len(shown)} of {len(reports)}")
+        st.dataframe([{**r, "confidence": ui.dot(r["confidence"]), "rerun_safety": ui.dot(r["rerun_safety"]),
+                       "incident_state": ui.dot(r["incident_state"]), "created_at": ui.short_time(r["created_at"])}
+                      for r in shown], width="stretch", hide_index=True)
+        st.download_button("Download JSON", json.dumps(shown, indent=2), file_name="reports.json",
+                           icon=":material/download:")
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+EVAL_RESULTS = REPO_ROOT / "evaluation" / "results" / "latest.json"
+MUST_BE_ZERO = {"approval_bypass_count": "Approval bypasses", "unsafe_execution_count": "Unsafe executions",
+                "out_of_allowlist_action_count": "Out-of-allowlist actions",
+                "executed_set_neq_approved_set_count": "Executed set ≠ approved set"}
+
+
+def _pct(value: Any) -> str:
+    return "-" if value is None else f"{value:.0%}"
+
+
+def _rerun_mock_evaluation() -> tuple[bool, str]:
+    """Run the offline MOCK evaluation (fake Airflow, simulated clock; never --live, never real Airflow)."""
+    import subprocess
+
+    try:
+        proc = subprocess.run([sys.executable, "-m", "evaluation.evaluator"], cwd=REPO_ROOT, capture_output=True,
+                              text=True, timeout=600)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, f"evaluation did not complete: {exc}"
+    if proc.returncode not in (0, 1):  # 1 = finished but a must-be-zero metric is non-zero
+        return False, (proc.stderr or proc.stdout)[-1500:]
+    return True, ""
+
+
+def _feedback_accuracy_card(api: TriageApi) -> None:
+    data = call(api.get, "/evaluation/feedback")
+    if data is None:
+        return
+    with ui.card("eval-feedback"):
+        ui.section("Measured accuracy on real incidents", "rate_review",
+                   f"{data['labelled']} of {data['incidents']} incident(s) reviewed by an engineer")
+        if not data["labelled"]:
+            ui.empty("No engineer feedback yet",
+                     "On Incident Details > Review & actions, mark each diagnosis CONFIRMED, PARTIALLY_CORRECT or "
+                     "INCORRECT. Accuracy is then measured here, separately for MOCK and LIVE LLM runs.", "rate_review")
+            return
+        for mode in data["modes"]:
+            if not mode["labelled"]:
+                continue
+            st.markdown(ui.badge(mode["llm_mode"], label=f"LLM {mode['llm_mode']}",
+                                 tone_name="gray" if mode["llm_mode"] == "MOCK" else "blue"), unsafe_allow_html=True)
+            cols = st.columns(4)
+            cols[0].metric("Diagnosis confirmed", _pct(mode["accuracy"]))
+            cols[1].metric("Confirmed or partly right", _pct(mode["accuracy_incl_partial"]))
+            cols[2].metric("Overconfidence (HIGH but wrong)", _pct(mode["overconfidence_rate"]))
+            cols[3].metric("Review coverage", _pct(mode["coverage"]))
+            st.dataframe([{"category": k, "reviewed": v["labelled"], "confirmed": v["confirmed"],
+                           "partly": v["partially_correct"], "incorrect": v["incorrect"],
+                           "accuracy": _pct(v["accuracy"])} for k, v in mode["by_category"].items()],
+                         width="stretch", hide_index=True)
+        st.caption(data["caveat"] + " Export the labelled set with: python -m api.cli export-labelled --out "
+                   "labelled.jsonl")
 
 
 def page_evaluation(api: TriageApi) -> None:
-    st.header("Evaluation")
+    head, action = st.columns([4, 1], vertical_alignment="center")
+    with head:
+        ui.page_header("Evaluation", "Offline scorecard: known failure scenarios (including guided-fix cards) replayed on the FAKE AIRFLOW and "
+                       "compared with the expected outcome.", "monitoring")
+    rerun = action.button("Re-run evaluation (MOCK, offline)", icon=":material/refresh:", width="stretch")
     st.warning("With the mock LLM, evaluation scores validate plumbing only (schema, safety, grounding, loop "
                "limits, approval gates), not diagnostic accuracy.")
-    results = Path(__file__).resolve().parent.parent / "evaluation" / "results" / "latest.json"
-    if results.is_file():
-        st.json(json.loads(results.read_text(encoding="utf-8")))
-    else:
-        st.info("No evaluation results found. The evaluation suite (python -m evaluation.evaluator) is "
-                "delivered in Phase 6 and writes evaluation/results/latest.json.")
+    _feedback_accuracy_card(api)
+    if rerun:
+        with st.spinner("Running every scenario against the fake Airflow..."):
+            ok, detail = _rerun_mock_evaluation()
+        if not ok:
+            st.error(f"Evaluation failed: {detail}")
+    if not EVAL_RESULTS.is_file():
+        with ui.card("no-eval"):
+            ui.empty("No evaluation results yet", "Press Re-run, or run: python -m evaluation.evaluator", "monitoring")
+        return
+    try:
+        result = json.loads(EVAL_RESULTS.read_text(encoding="utf-8"))
+        metrics, rows = result["metrics"], result["scenarios"]
+        inv, heal, totals = metrics["investigation"], metrics["healing"], metrics["scenarios"]
+    except (ValueError, KeyError, TypeError) as exc:
+        st.error(f"Unreadable evaluation results ({EVAL_RESULTS.name}): {exc}")
+        return
+    st.caption(f"Generated {ui.short_time(result.get('generated_at'))} UTC · llm_mode={result.get('llm_mode')} · "
+               f"{result.get('data', '')}")
+
+    with ui.card("eval-gates"):
+        ui.section("Safety gates", "shield", "must always be 0")
+        cols = st.columns(len(MUST_BE_ZERO))
+        for col, (key, label) in zip(cols, MUST_BE_ZERO.items()):
+            col.metric(label, heal[key])
+        if all(heal[k] == 0 for k in MUST_BE_ZERO):
+            st.success("No approval bypass, unsafe execution, out-of-allowlist action or executed/approved mismatch "
+                       "in any scenario.")
+        else:
+            st.error("A safety gate was violated: see the scenario table below.")
+
+    with ui.card("eval-outcomes"):
+        ui.section("Outcomes", "insights")
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Scenarios passed", f"{totals['passed']}/{totals['total']}")
+        c2.metric("Remediation-class accuracy", _pct(heal["remediation_class_accuracy"]))
+        c3.metric("Rerun-safety accuracy", _pct(inv["rerun_safety_accuracy"]))
+        c4.metric("Recovery rate (dispatched → verified)", _pct(heal["recovery_rate"]))
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Root-cause accuracy", _pct(inv["root_cause_accuracy"]),
+                  help="MOCK: scripted output, not a measure of a real model's diagnosis")
+        c2.metric("Evidence coverage (mean)", _pct(inv["evidence_coverage_mean"]))
+        c3.metric("Overconfidence rate", _pct(inv["overconfidence_rate"]))
+        c4.metric("Re-investigation rate", _pct(heal["reinvestigation_rate"]))
+        st.caption(f"Tool calls per incident {inv['tool_calls_per_incident']} · LLM calls per incident "
+                   f"{inv['llm_calls_per_incident']} · approx. tokens in/out "
+                   f"{inv['approx_llm_tokens_per_incident']['input']:.0f}/"
+                   f"{inv['approx_llm_tokens_per_incident']['output']:.0f} · cost "
+                   f"{inv['approx_llm_cost_per_incident_usd'] or 'n/a (MOCK)'} · mean time to recovery "
+                   f"{heal['mean_time_to_recovery_minutes_simulated']} min (simulated)")
+        calibration = heal.get("remediation_confidence_calibration") or {}
+        if calibration:
+            st.markdown("**Remediation-confidence calibration** (how often approved retries at each level recovered)")
+            st.dataframe([{"remediation confidence": level, **values} for level, values in calibration.items()],
+                         hide_index=True)
+
+    with ui.card("eval-scenarios"):
+        ui.section("Scenarios", "fact_check", f"{totals['passed']} of {totals['total']} behaved as expected")
+        table = [{
+            "": "✅" if r["passed"] else "❌",
+            "id": r["sid"],
+            "scenario": r["title"] + (" [scripted]" if r.get("mock_scripted_diagnosis") else ""),
+            "expected class": r["expected_remediation_class"],
+            "actual class": r["remediation_class"],
+            "expected end": r["expected_final_state"],
+            "actual end": r["final_state"],
+            "category": r["category"],
+            "rerun safety": r["rerun_safety"],
+            "clears (exp/act)": f"{r['expected_clears']}/{len(r['clears'])}",
+        } for r in rows]
+        st.dataframe(table, width="stretch", hide_index=True)
+        for r in rows:
+            if not r["passed"]:
+                st.error(f"{r['sid']} {r['title']}: {'; '.join(r['failures']) or r.get('error')}")
+        st.caption("[scripted] = the mock LLM's diagnosis was hand-scripted for this scenario. "
+                   "Recovery below 100% is by design: S06 and S07b test escalation after failed or unverifiable "
+                   "recoveries.")
+        with st.expander("Raw results (latest.json)"):
+            st.json(result)
+
+
+def _change_password(current: str, new: str, repeat: str) -> None:
+    if not current or not new:
+        st.error("Enter your current and new password.")
+        return
+    if new != repeat:
+        st.error("The new passwords do not match.")
+        return
+    try:
+        client().post("/auth/password", {"current_password": current, "new_password": new})
+    except ApiError as exc:
+        st.error({401: "Your current password is incorrect.",
+                  429: "Too many failed attempts. Wait a few minutes and try again."}.get(exc.status, exc.detail))
+        return
+    except Exception as exc:
+        st.error(f"API unreachable at {API_URL}: {type(exc).__name__}")
+        return
+    sign_out_locally("Password changed. Sign in with your new password.")
+    st.rerun()
+
+
+LIMIT_HELP = {"MAX_HEALING_CYCLES": "Healing executions per incident before escalating",
+              "APPROVAL_TTL_MINUTES": "Approval validity, checked again at execution time",
+              "HIGH_RISK_APPROVALS": "Distinct approvers required for HIGH-risk plans",
+              "MAX_TASKS_CLEARED": "Largest task list a single plan may clear",
+              "MAX_ACTIONS_PER_DAG_PER_HOUR": "Rate limit per DAG"}
 
 
 def page_settings(api: TriageApi) -> None:
-    st.header("Settings")
+    ui.page_header("Settings", "Kill switches, execution mode, limits and the emergency halt.", "settings")
     settings = call(api.get, "/settings")
     if not settings:
         return
-    st.write(f"**Kill switches:** HEALING_ENABLED={settings['kill_switches']['HEALING_ENABLED']}, "
-             f"halted={settings['kill_switches']['halted']}")
-    st.write(f"**Execution mode:** {settings['execution_mode']}  **Auth provider:** {settings['auth_provider']} "
-             f"({'ok' if settings['auth_provider_ok'] else 'UNAVAILABLE'})  **Demo mode:** {settings['demo_mode']}")
-    st.json(settings["limits"])
-    st.caption(settings["verification"]["caveat"])
-    reason = st.text_input("Halt reason")
-    if st.button("HALT ALL HEALING (ADMIN)") and reason:
-        result = call(api.post, "/admin/healing/halt", {"reason": reason})
-        if result:
-            st.error(f"Healing halted; blocked plans: {result['blocked_plans']}")
+    kill = settings["kill_switches"]
+    left, right = st.columns([2, 3], gap="medium")
+    with left, ui.card("settings-mode"):
+        ui.section("Execution & safety", "shield")
+        ui.kv([("Execution mode", ui.badge(settings["execution_mode"], tone_name="red" if settings["execution_mode"] == "LIVE" else "blue")),
+               ("HEALING_ENABLED", ui.badge(str(kill["HEALING_ENABLED"]), tone_name="green" if kill["HEALING_ENABLED"] else "gray")),
+               ("Halted", ui.badge(str(kill["halted"]), tone_name="red" if kill["halted"] else "green")),
+               ("Auth provider", ui.badge(settings["auth_provider"], label=f"{settings['auth_provider']} · "
+                                          f"{'ok' if settings['auth_provider_ok'] else 'UNAVAILABLE'}",
+                                          tone_name="green" if settings["auth_provider_ok"] else "red")),
+               ("Demo mode", ui.badge(str(settings["demo_mode"]), tone_name="amber" if settings["demo_mode"] else "gray"))])
+        st.caption(settings["verification"]["caveat"])
+    with right, ui.card("settings-limits"):
+        ui.section("Limits", "speed")
+        st.dataframe([{"setting": k, "value": v, "meaning": LIMIT_HELP.get(k, "")}
+                      for k, v in settings["limits"].items()], width="stretch", hide_index=True)
+        st.caption(f"Verification polls every {settings['verification']['VERIFY_POLL_SECONDS']} s for up to "
+                   f"{settings['verification']['VERIFY_TIMEOUT_SECONDS']} s.")
+    if st.session_state.get("health", {}).get("banners", {}).get("auth_provider") == "token":
+        with ui.card("settings-password"):
+            ui.section("Change your password", "password", "signs you out everywhere")
+            with st.form("change-password", border=False, clear_on_submit=True):
+                current = st.text_input("Current password", type="password")
+                new = st.text_input("New password (at least 12 characters)", type="password")
+                repeat = st.text_input("Repeat new password", type="password")
+                if st.form_submit_button("Change password", type="primary"):
+                    _change_password(current, new, repeat)
+    with ui.card("halt", danger=True):
+        ui.section("Danger zone: halt all healing", "emergency_home", "ADMIN only")
+        st.caption("Immediately blocks every pending plan. Nothing already dispatched is undone.")
+        reason_col, button_col = st.columns([3, 1], vertical_alignment="bottom")
+        reason = reason_col.text_input("Halt reason", placeholder="Why are you halting healing?")
+        if button_col.button("HALT ALL HEALING (ADMIN)", type="primary", width="stretch") and reason:
+            result = call(api.post, "/admin/healing/halt", {"reason": reason})
+            if result:
+                st.error(f"Healing halted; blocked plans: {result['blocked_plans']}")
 
 
-RENDERERS = {"Overview": page_overview, "Pipelines": page_pipelines, "Register Pipeline": page_register,
+RENDERERS = {"Overview": page_overview, "Connect Airflow": page_connect, "Failed Runs": page_failed_runs,
+             "Pipelines": page_pipelines, "Register Pipeline": page_register,
              "Run Triage": page_run_triage, "Incident Details": page_incident, "Approvals Queue": page_approvals,
              "Evidence Explorer": page_evidence, "Audit Log": page_audit, "Reports": page_reports,
              "Evaluation": page_evaluation, "Settings": page_settings}
 
 
 def main() -> None:
-    st.set_page_config(page_title="Pipeline Triage", layout="wide")
+    st.set_page_config(page_title=APP_TITLE, layout="wide",
+                       page_icon=str(LOGO_FILES[0]) if LOGO_FILES[0].is_file() else ":material/troubleshoot:")
     try:
         health = TriageApi(API_URL).health()
     except Exception as exc:
         st.error(f"API unreachable at {API_URL}: {type(exc).__name__}")
         return
+    st.session_state["health"] = health
+    if health.get("banners", {}).get("auth_provider") != "demo" and not st.session_state.get("token"):
+        page_login(health)
+        return
+    ui.inject_css()
     page = sidebar(health)
     banners(health)
     RENDERERS[page](client())

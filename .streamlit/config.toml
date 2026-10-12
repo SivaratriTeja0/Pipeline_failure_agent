@@ -1,0 +1,14 @@
+# UI theme (read when `streamlit run frontend/streamlit_app.py` is started from the project root).
+[theme]
+base = "light"
+primaryColor = "#F15A22"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#FFF6F1"
+textColor = "#1F2430"
+
+[browser]
+gatherUsageStats = false
+
+[client]
+# Hide the Streamlit developer toolbar ("Deploy" and developer menu items) from users.
+toolbarMode = "viewer"

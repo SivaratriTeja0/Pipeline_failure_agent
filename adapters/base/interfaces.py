@@ -51,6 +51,16 @@ class PipelineAdapter(ABC):
         used by the optional poller. Default: polling not supported."""
         return []
 
+    def failure_payload(self, pipeline_id: str, execution_id: str, task_id: str) -> dict[str, Any]:
+        """A ``normalize_failure`` payload built from the platform's own records for one failed task
+        (the Diagnose button; no pasted JSON). Default: not supported."""
+        raise AdapterError(f"{self.platform}: building a failure from platform records is not supported")
+
+    def list_pipelines(self, limit: int = 100) -> list[dict[str, Any]]:
+        """Pipelines visible to the read credentials with their task ids, for onboarding.
+        Default: discovery not supported."""
+        return []
+
     # --------------------------------------------------------------- read methods (default: UNAVAILABLE)
 
     def get_run_output(self, req: ReadRequest) -> ReadResult:

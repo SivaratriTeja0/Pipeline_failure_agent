@@ -149,6 +149,7 @@ class World:
                                         clock=self.clock, sleep=self.clock.sleep)
         self.triage = None
         self.first_triage = None
+        self.first_card = None
         self.diagnosis_seconds: float | None = None
 
     # ------------------------------------------------------------------ actions
@@ -166,6 +167,7 @@ class World:
         if self.first_triage is None:
             self.first_triage = self.triage
             self.diagnosis_seconds = time.perf_counter() - started
+            self.first_card = self.orch.cards.get(self.triage.report.incident_id)
         return self.triage
 
     @property

@@ -10,6 +10,8 @@ never parses platform-specific payloads:
 - ``cause_cleared_for``: optional list of failure-category values the cause-cleared candidate
   speaks to (e.g. an overlapping run that finished only shows a CONCURRENCY cause cleared).
 - ``fix_attestation``: bool - a human attested a manual fix (MEDIUM reliability; not proof).
+- ``later_task_runs``: {successes: int, failures: [{dag_run_id, try_number, end_date, signals}]} - instances
+  of the failed task in other runs after the failure; used to confirm (or refute) a manual fix.
 
 Pipelines may also emit instrumentation markers in their own task logs, one per line:
 
@@ -28,8 +30,18 @@ CAUSE_CLEARED_CANDIDATE = "cause_cleared_candidate"
 DQ_RESULT = "dq_result"
 CAUSE_CLEARED_FOR = "cause_cleared_for"
 FIX_ATTESTATION = "fix_attestation"
+LATER_TASK_RUNS = "later_task_runs"
 
-MARKER_RE = re.compile(r"^(?:\[[^\]]*\]\s*)*(?:[A-Z]+\s+-\s+)?\[triage\]((?:\s+[a-z_]+=[a-z_]+)+)\s*$", re.MULTILINE)
+# Failure categories whose cause a person fixes outside the system (spec L1 manual rows). Fresh evidence
+# of the same task succeeding later can show such a fix worked; an attestation alone never does.
+MANUAL_FIX_CATEGORIES = frozenset({"SOURCE_SCHEMA_DRIFT", "CODE_LOGIC_BUG", "CONFIGURATION",
+                                   "SECURITY_AUTHORIZATION", "VOLUME_ANOMALY"})
+
+# Line prefix: optional [timestamp] groups, an optional logger source tag such as Airflow's
+# "{logging_mixin.py:190}", and an optional "LEVEL - ". Nothing else may precede the marker.
+MARKER_RE = re.compile(
+    r"^(?:\[[^\]\n]*\]\s*)*(?:\{[\w.\-]+:\d+\}\s*)?(?:[A-Z]+\s+-\s+)?\[triage\]((?:\s+[a-z_]+=[a-z_]+)+)\s*$",
+    re.MULTILINE)
 _PAIR_RE = re.compile(r"([a-z_]+)=([a-z_]+)")
 
 MARKER_VALUES: dict[str, frozenset[str]] = {

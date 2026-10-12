@@ -11,6 +11,9 @@ Role checks happen here and again inside the healing services (defence in depth)
   approve / reject                       HUMAN APPROVER or ADMIN, listed as pipeline approver (or ADMIN)
   cancel                                 HUMAN ENGINEER, APPROVER or ADMIN
   POST /admin/healing/halt               HUMAN ADMIN
+  POST /airflow-connections, /test, onboarding  ENGINEER or ADMIN; write credentials: HUMAN ADMIN only
+  POST /incidents/{id}/recheck           HUMAN ENGINEER or ADMIN (read-only re-check of an attested fix)
+  POST /remediation/{id}/request-approval  any HUMAN (notifies approvers; changes nothing)
 
 An approved plan executes in a background task after the approval response is returned; the
 approval call itself never dispatches anything synchronously.
@@ -21,14 +24,18 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import BackgroundTasks, Body, Depends, FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, ValidationError
+from fastapi import BackgroundTasks, Body, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from actions.approval.service import ApprovalError
 from actions.store import StoreError
+from adapters.base.interfaces import AdapterError
 from adapters.generic.adapter import GenericAdapter, ManualEvidence
+from api.connections import ConnectionRequestError
 from api.container import AppContainer
+from api.metrics import CONTENT_TYPE, render_metrics
 from api.webhooks import SIGNATURE_HEADER, verify_webhook
 from core.incidents.dedup import DedupOutcome
 from core.logging_setup import get_logger
@@ -41,11 +48,18 @@ from core.models.enums import (
     RemediationClass,
     Role,
 )
+from core.models.base import RUN_ID_PATTERN, TASK_ID_PATTERN
+from core.models.guided import TaskAnswers
 from core.models.pipeline import PipelineRegistration
+from core.onboarding import QUESTION_HELP, OnboardingError, registration_from_answers
 from core.models.remediation import RemediationPlan, compute_plan_hash
 from core.models.report import UniversalTriageReport
 from core.remediation.audit import verify_audit_chain
-from security.auth import AuthProviderUnavailableError
+from core.remediation.progress import build_progress
+from core.remediation.solution_card import primary_action_for
+from evaluation.feedback import feedback_accuracy, similar_incidents
+from security.auth import AuthProviderUnavailableError, LoginError, PasswordPolicyError, TokenAuthProvider
+from security.secret_store import SecretStoreError
 from tools.invoker import tool_availability
 
 _log = get_logger(__name__)
@@ -56,10 +70,48 @@ ENGINEERS = frozenset({Role.ENGINEER, Role.ADMIN})
 # ----------------------------------------------------------------------------- request bodies
 
 
+class AirflowRef(BaseModel):
+    """Diagnose: point at a failed task; the server builds the failure from Airflow's own records."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dag_run_id: str = Field(pattern=RUN_ID_PATTERN)
+    task_id: str = Field(pattern=TASK_ID_PATTERN)
+
+
 class TriageRequest(BaseModel):
     pipeline_id: str
-    failure: dict[str, Any] = Field(description="platform failure payload (e.g. Airflow callback context)")
+    failure: dict[str, Any] | None = Field(default=None,
+                                           description="platform failure payload (e.g. Airflow callback context)")
+    airflow_ref: AirflowRef | None = Field(default=None, description="Diagnose: built server-side, read-only")
     manual_evidence: list[ManualEvidence] = Field(default_factory=list, description="generic platform only")
+
+
+class Credentials(BaseModel):
+    """Credential fields. Each value is a literal (encrypted at rest) or an env:VARIABLE_NAME reference.
+    Never echoed back: responses carry only a connection view."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    username: str | None = Field(default=None, max_length=256)
+    password: str | None = Field(default=None, max_length=1024)
+    token: str | None = Field(default=None, max_length=4096)
+
+
+class ConnectionRequest(Credentials):
+    name: str = Field(min_length=1, max_length=128)
+    base_url: str = Field(min_length=1, max_length=2048)
+    api_version: str = Field(default="v1", max_length=8)
+    environment: str = Field(min_length=1, max_length=64)
+
+
+class OnboardRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pipeline_id: str
+    pipeline_name: str | None = Field(default=None, max_length=250)
+    environment: str | None = Field(default=None, max_length=64)
+    answers: dict[str, TaskAnswers]
 
 
 class FeedbackRequest(BaseModel):
@@ -77,6 +129,25 @@ class NoteRequest(BaseModel):
     note: str = Field(min_length=1, max_length=2000)
 
 
+class LoginRequest(BaseModel):
+    """Credentials for password sign-in. Identity is proven by the password, then carried only by the
+    issued session token; no other endpoint accepts an identity from a request body."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    principal_id: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=1024)
+
+
+class PasswordChangeRequest(BaseModel):
+    """Self-service password change for the authenticated principal (never names another principal)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str = Field(min_length=1, max_length=1024)
+    new_password: str = Field(min_length=1, max_length=1024)
+
+
 # ----------------------------------------------------------------------------- app factory
 
 
@@ -85,7 +156,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
     async def lifespan(app: FastAPI):
         container.rebuild_index()
         with container.lock:
-            for orchestrator in container.orchestrators.values():
+            for orchestrator in container.all_orchestrators():
                 orchestrator.startup()  # reconcile QUEUED / RUNNING / UNCERTAIN plans; never re-dispatch
         poller = None
         if start_background and container.env.get("POLLER_ENABLED", "").lower() == "true":
@@ -104,6 +175,21 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
     @app.exception_handler(ApprovalError)
     async def approval_error(request: Request, exc: ApprovalError) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=exc.status)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        # Never echo request input back: a body may hold credentials (e.g. Connect Airflow).
+        errors = [{"loc": list(e.get("loc", ())), "msg": e.get("msg", ""), "type": e.get("type", "")}
+                  for e in exc.errors()]
+        return JSONResponse({"detail": errors}, status_code=422)
+
+    @app.exception_handler(ConnectionRequestError)
+    async def connection_error(request: Request, exc: ConnectionRequestError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=exc.status)
+
+    @app.exception_handler(SecretStoreError)
+    async def secret_error(request: Request, exc: SecretStoreError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=503)
 
     @app.exception_handler(StoreError)
     async def store_error(request: Request, exc: StoreError) -> JSONResponse:
@@ -143,7 +229,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         return reg
 
     def orchestrator_for(reg: PipelineRegistration):
-        orch = c.orchestrator(reg.platform)
+        orch = c.orchestrator_for_registration(reg)
         if orch is None:
             raise HTTPException(503, f"platform {reg.platform!r} is not configured")
         return orch
@@ -175,12 +261,15 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
             data["verification_depth"] = plan.verification_depth.value
         return data
 
+    def all_live_reports() -> list[dict[str, Any]]:
+        return [live_report(r) for r in c.repo.latest_reports()]
+
     # ------------------------------------------------------------------ intake (triage + webhook + poller)
 
     def intake(reg: PipelineRegistration, failure: dict[str, Any], manual: list[ManualEvidence],
                source: str) -> dict[str, Any]:
         orch = orchestrator_for(reg)
-        adapter = c.adapters[reg.platform]
+        adapter = orch.adapter
         payload = {**failure, "environment": reg.environment}
         if reg.platform == "generic":
             payload.setdefault("pipeline_id", reg.pipeline_id)
@@ -212,13 +301,77 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
     def health() -> dict[str, Any]:
         return {"status": "ok" if c.db.ping() else "degraded", "database": c.db.ping(),
                 "banners": c.banners().model_dump(mode="json"),
-                "platforms": sorted(c.orchestrators)}
+                "platforms": sorted(c.orchestrators),
+                "server_time": c.clock().isoformat()}  # the clock expiry is enforced against (DEMO CLOCK in demo)
 
     @app.get("/me")
     def me(principal: Principal = reader) -> dict[str, Any]:
         return {"principal_id": principal.principal_id, "principal_type": principal.principal_type.value,
                 "roles": sorted(r.value for r in principal.roles), "auth_method": principal.auth_method,
                 "can_approve": principal.can_approve}
+
+    @app.post("/auth/login")
+    def login(body: LoginRequest) -> dict[str, Any]:
+        """Password sign-in (token auth provider only). Returns a short-lived session bearer token."""
+        if c.login is None:
+            raise HTTPException(404, "password sign-in is available only with AUTH_PROVIDER=token")
+        try:
+            with c.lock:
+                result = c.login.login(body.principal_id, body.password)
+        except LoginError as exc:
+            if exc.principal_known:
+                c.audit.record(incident_id=f"auth:{body.principal_id}", actor="SYSTEM",
+                               event_type=AuditEventType.AUTH_FAILURE,
+                               payload={"action": "login", "locked": exc.locked, "reason": str(exc)})
+            _log.warning("login_refused", extra={"locked": exc.locked})
+            if exc.locked:
+                raise HTTPException(429, "too many failed sign-ins; try again later") from exc
+            raise HTTPException(401, "invalid credentials") from exc
+        except AuthProviderUnavailableError as exc:
+            raise HTTPException(503, "authentication provider unavailable") from exc
+        principal = result.principal
+        c.audit.record(incident_id=f"auth:{principal.principal_id}", actor=principal.audit_actor,
+                       event_type=AuditEventType.LOGIN_SUCCEEDED,
+                       payload={"expires_at": result.expires_at.isoformat()})
+        return {"token": result.token, "token_type": "bearer", "expires_at": result.expires_at.isoformat(),
+                "principal": {"principal_id": principal.principal_id,
+                              "principal_type": principal.principal_type.value,
+                              "roles": sorted(r.value for r in principal.roles), "can_approve": principal.can_approve}}
+
+    @app.post("/auth/logout")
+    def logout(request: Request, principal: Principal = any_principal) -> dict[str, Any]:
+        """Revokes the presented sign-in session. API tokens are not affected (disable the principal instead)."""
+        token = TokenAuthProvider.bearer(request)
+        revoked = bool(c.login and token and principal.auth_method == "password" and c.login.logout(token))
+        if revoked:
+            c.audit.record(incident_id=f"auth:{principal.principal_id}", actor=principal.audit_actor,
+                           event_type=AuditEventType.LOGOUT, payload={})
+        return {"signed_out": revoked}
+
+    @app.post("/auth/password")
+    def change_password(body: PasswordChangeRequest, principal: Principal = any_principal) -> dict[str, Any]:
+        """Change the caller's own password. All of the caller's sign-in sessions end, including this one."""
+        if c.login is None:
+            raise HTTPException(404, "password sign-in is available only with AUTH_PROVIDER=token")
+        if principal.principal_type is not PrincipalType.HUMAN:
+            raise HTTPException(403, "SERVICE principals authenticate with API tokens only")
+        actor_key = f"auth:{principal.principal_id}"
+        try:
+            with c.lock:
+                c.login.change_password(principal.principal_id, body.current_password, body.new_password)
+        except LoginError as exc:
+            c.audit.record(incident_id=actor_key, actor=principal.audit_actor, event_type=AuditEventType.AUTH_FAILURE,
+                           payload={"action": "change_password", "locked": exc.locked, "reason": str(exc)})
+            if exc.locked:
+                raise HTTPException(429, "too many failed attempts; try again later") from exc
+            raise HTTPException(401, "current password is incorrect") from exc
+        except PasswordPolicyError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except AuthProviderUnavailableError as exc:
+            raise HTTPException(503, "authentication provider unavailable") from exc
+        c.audit.record(incident_id=actor_key, actor=principal.audit_actor, event_type=AuditEventType.PASSWORD_CHANGED,
+                       payload={"sessions_revoked": True})
+        return {"changed": True, "signed_out": True}
 
     @app.get("/settings")
     def settings_view(principal: Principal = reader) -> dict[str, Any]:
@@ -263,11 +416,9 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
     @app.get("/capabilities/{pipeline_id}")
     def capabilities(pipeline_id: str, principal: Principal = reader) -> dict[str, Any]:
         reg = registration(pipeline_id)
-        adapter = c.adapters.get(reg.platform)
-        if adapter is None:
-            raise HTTPException(503, f"platform {reg.platform!r} is not configured")
-        backend = c.backends.get(reg.platform)
-        actions = sorted(a.value for a in backend.action_capabilities()) if backend else []
+        orch = orchestrator_for(reg)
+        adapter = orch.adapter
+        actions = sorted(a.value for a in orch.action_capabilities)
         return {"pipeline_id": pipeline_id, "platform": reg.platform,
                 "read_capabilities": sorted(r.value for r in adapter.read_capabilities()),
                 "tools": {k: v.value for k, v in tool_availability(adapter.read_capabilities()).items()},
@@ -280,7 +431,21 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
     @app.post("/triage", status_code=201)
     def triage(body: TriageRequest, principal: Principal = engineer) -> dict[str, Any]:
         reg = registration(body.pipeline_id)
-        return intake(reg, body.failure, body.manual_evidence, source=f"api:{principal.principal_id}")
+        if (body.failure is None) == (body.airflow_ref is None):
+            raise HTTPException(422, "send exactly one of 'failure' or 'airflow_ref'")
+        if body.airflow_ref is None:
+            return intake(reg, body.failure or {}, body.manual_evidence, source=f"api:{principal.principal_id}")
+        ref = body.airflow_ref
+        try:
+            failure = orchestrator_for(reg).adapter.failure_payload(reg.pipeline_id, ref.dag_run_id, ref.task_id)
+        except AdapterError as exc:
+            raise HTTPException(409, f"cannot diagnose: {exc}") from exc
+        result = intake(reg, failure, [], source=f"diagnose:{principal.principal_id}")
+        c.audit.record(incident_id=result["incident_id"] or f"pipeline:{reg.pipeline_id}", actor=principal.audit_actor,
+                       event_type=AuditEventType.DIAGNOSE_REQUESTED,
+                       payload={"dag_run_id": ref.dag_run_id, "task_id": ref.task_id,
+                                "deduplicated": result.get("deduplicated"), "read_only": True})
+        return result
 
     @app.get("/triage/{incident_id}")
     def get_triage(incident_id: str, principal: Principal = reader) -> dict[str, Any]:
@@ -302,6 +467,21 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                 "status", "llm_mode", "created_at", "approval_status", "healing_status", "verification_status",
                 "feedback_status")})
         return out
+
+    @app.get("/incidents/{incident_id}/similar")
+    def similar(incident_id: str, principal: Principal = reader) -> dict[str, Any]:
+        """Past incidents that look alike, for the engineer's reference. Never used as evidence."""
+        report = c.repo.latest_report(incident_id)
+        if report is None:
+            raise HTTPException(404, f"no report for incident {incident_id}")
+        matches = similar_incidents(live_report(report), all_live_reports())
+        return {"incident_id": incident_id, "similar": [m.model_dump(mode="json") for m in matches],
+                "note": "Reference only: past incidents are not evidence for this diagnosis."}
+
+    @app.get("/evaluation/feedback")
+    def evaluation_feedback(principal: Principal = reader) -> dict[str, Any]:
+        """Diagnostic accuracy measured from engineer feedback on real incidents, split by llm_mode."""
+        return feedback_accuracy(all_live_reports()).model_dump(mode="json")
 
     @app.get("/incidents/{incident_id}/reports")
     def incident_reports(incident_id: str, principal: Principal = reader) -> list[dict[str, Any]]:
@@ -347,16 +527,13 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
 
     # ------------------------------------------------------------------ remediation / approvals
 
-    def execute_in_background(remediation_id: str, platform: str) -> None:
+    def execute_in_background(remediation_id: str, incident_id: str) -> None:
         with c.lock:
             try:
-                c.orchestrators[platform].execute(remediation_id)
+                c.orchestrator_for_incident(incident_id).execute(remediation_id)
             except Exception as exc:  # the executor already failed closed; never crash the server
                 _log.error("background_execution_error", extra={"remediation_id": remediation_id,
                                                                 "error": type(exc).__name__})
-
-    def platform_of(plan: RemediationPlan) -> str:
-        return c.store.get_incident(plan.incident_id).registration.platform
 
     @app.get("/incidents/{incident_id}/remediation")
     def incident_remediation(incident_id: str, principal: Principal = reader) -> dict[str, Any]:
@@ -373,11 +550,11 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
     def approve(remediation_id: str, background: BackgroundTasks, body: dict[str, Any] = Body(...),
                 principal: Principal = any_principal) -> dict[str, Any]:
         plan = c.store.get_plan(remediation_id)
-        platform = platform_of(plan)
         with c.lock:
-            outcome = c.orchestrators[platform].approve(remediation_id, principal, body, execute=False)
+            outcome = c.orchestrator_for_incident(plan.incident_id).approve(remediation_id, principal, body,
+                                                                            execute=False)
         if outcome.approval and outcome.approval.complete:
-            background.add_task(execute_in_background, remediation_id, platform)
+            background.add_task(execute_in_background, remediation_id, plan.incident_id)
         approval = outcome.approval
         return {"remediation_id": remediation_id, "complete": bool(approval and approval.complete),
                 "approvals": approval.approvals if approval else 0, "required": approval.required if approval else 1,
@@ -394,14 +571,14 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
             raise HTTPException(422, "a rejection reason is required") from exc
         plan = c.store.get_plan(remediation_id)
         with c.lock:
-            state = c.orchestrators[platform_of(plan)].reject(remediation_id, principal, reason, body)
+            state = c.orchestrator_for_incident(plan.incident_id).reject(remediation_id, principal, reason, body)
         return {"remediation_id": remediation_id, "incident_state": state.value}
 
     @app.post("/remediation/{remediation_id}/cancel")
     def cancel(remediation_id: str, body: ReasonRequest, principal: Principal = any_principal) -> dict[str, Any]:
         plan = c.store.get_plan(remediation_id)
         with c.lock:
-            state = c.orchestrators[platform_of(plan)].cancel(remediation_id, principal, body.reason)
+            state = c.orchestrator_for_incident(plan.incident_id).cancel(remediation_id, principal, body.reason)
         return {"remediation_id": remediation_id, "incident_state": state.value}
 
     @app.get("/remediation/{remediation_id}/verification")
@@ -429,17 +606,64 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
 
     @app.post("/incidents/{incident_id}/fix-applied")
     def fix_applied(incident_id: str, body: NoteRequest, principal: Principal = human_engineer) -> dict[str, Any]:
-        record = c.store.get_incident(incident_id)
         with c.lock:
-            result = c.orchestrators[record.registration.platform].fix_applied(incident_id, principal, body.note)
-        return {"incident_id": incident_id, "report": live_report(result.report),
-                "plan_id": result.plan.remediation_id if result.plan else None}
+            outcome = c.orchestrator_for_incident(incident_id).fix_applied(incident_id, principal, body.note)
+        return recheck_view(incident_id, outcome)
+
+    def recheck_view(incident_id: str, outcome) -> dict[str, Any]:
+        result = outcome.reinvestigation
+        return {"incident_id": incident_id, "incident_state": outcome.incident_state.value,
+                "check": outcome.check.model_dump(mode="json"),
+                "report": live_report(result.report) if result else None,
+                "plan_id": result.plan.remediation_id if result and result.plan else None}
+
+    @app.post("/incidents/{incident_id}/recheck")
+    def recheck(incident_id: str, principal: Principal = human_engineer) -> dict[str, Any]:
+        with c.lock:
+            outcome = c.orchestrator_for_incident(incident_id).recheck(incident_id, principal)
+        return recheck_view(incident_id, outcome)
+
+    @app.post("/remediation/{remediation_id}/request-approval")
+    def request_approval(remediation_id: str, principal: Principal = any_principal) -> dict[str, Any]:
+        plan = c.store.get_plan(remediation_id)
+        with c.lock:
+            approvers = c.orchestrator_for_incident(plan.incident_id).request_approval(remediation_id, principal)
+        return {"remediation_id": remediation_id, "notified": approvers, "approved": False}
+
+    @app.get("/incidents/{incident_id}/solution")
+    def solution(incident_id: str, principal: Principal = reader) -> dict[str, Any]:
+        """The Solution card, with the primary action derived from the live state and the caller's rights."""
+        record = c.store.get_incident(incident_id)
+        card = c.cards.latest(incident_id)
+        if card is None:
+            raise HTTPException(404, f"no solution card for incident {incident_id}")
+        plan = c.store.get_plan(card.remediation_id) if card.remediation_id else None
+        action = primary_action_for(card.fix_type, record.state, incident_id, plan)
+        reg = record.registration
+        may_approve = principal.can_approve and (principal.principal_id in reg.approver_ids
+                                                 or principal.has_role(Role.ADMIN))
+        pending = (plan is not None and plan.approval_status is ApprovalStatus.PENDING
+                   and plan.execution_status is ExecutionStatus.NOT_EXECUTED)
+        if action is not None and action.label == "Accept & fix" and not may_approve:
+            action = action.model_copy(update={"label": "Request approval",
+                                               "endpoint": f"/remediation/{plan.remediation_id}/request-approval"})
+        return {"card": card.model_copy(update={"primary_action": action}).model_dump(mode="json"),
+                "incident_state": record.state.value, "caller_may_approve": bool(may_approve),
+                "plan": plan_view(plan) if plan is not None and pending else None,
+                "dry_run": c.settings.healing_execution_mode.value == "DRY_RUN"}
+
+    @app.get("/incidents/{incident_id}/progress")
+    def progress(incident_id: str, principal: Principal = reader) -> dict[str, Any]:
+        record = c.store.get_incident(incident_id)
+        plans = c.store.plans_for_incident(incident_id)
+        plan = max(plans, key=lambda p: (p.investigation_cycle, p.plan_version)) if plans else None
+        return build_progress(incident_id, record.state, c.audit_store.for_incident(incident_id),
+                              plan).model_dump(mode="json")
 
     @app.post("/incidents/{incident_id}/manual-close")
     def manual_close(incident_id: str, body: NoteRequest, principal: Principal = human_engineer) -> dict[str, Any]:
-        record = c.store.get_incident(incident_id)
         with c.lock:
-            state = c.orchestrators[record.registration.platform].manual_close(incident_id, principal, body.note)
+            state = c.orchestrator_for_incident(incident_id).manual_close(incident_id, principal, body.note)
         return {"incident_id": incident_id, "incident_state": state.value}
 
     @app.get("/incidents")
@@ -461,6 +685,98 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
     @app.get("/audit/verify")
     def audit_verify(principal: Principal = reader) -> dict[str, Any]:
         return verify_audit_chain(c.audit_store.all()).model_dump()
+
+    # ------------------------------------------------------------------ connect Airflow (Phase 7)
+
+    @app.post("/airflow-connections", status_code=201)
+    def create_connection(body: ConnectionRequest, principal: Principal = engineer) -> dict[str, Any]:
+        creds = body.model_dump(include={"username", "password", "token"})
+        with c.lock:
+            view = c.connections.create(name=body.name, base_url=body.base_url, api_version=body.api_version,
+                                        environment=body.environment, credentials=creds, principal=principal)
+        return view.model_dump(mode="json")
+
+    @app.get("/airflow-connections")
+    def list_connections(principal: Principal = reader) -> list[dict[str, Any]]:
+        return [v.model_dump(mode="json") for v in c.connections.views()]
+
+    @app.post("/airflow-connections/{connection_id}/test")
+    def test_connection(connection_id: str, principal: Principal = engineer) -> dict[str, Any]:
+        return c.connections.test(connection_id)
+
+    @app.put("/airflow-connections/{connection_id}/write-credentials")
+    def set_write_credentials(connection_id: str, body: Credentials, principal: Principal = human_admin) -> dict[str, Any]:
+        with c.lock:
+            view = c.connections.set_write_credentials(connection_id, body.model_dump(), principal)
+        return {**view.model_dump(mode="json"),
+                "note": "Write credentials stored. Healing still needs HEALING_ENABLED, the pipeline's healing switch "
+                        "(HUMAN ADMIN) and an approval for every plan."}
+
+    @app.get("/airflow-connections/{connection_id}/dags")
+    def connection_dags(connection_id: str, principal: Principal = reader) -> dict[str, Any]:
+        try:
+            dags = c.connections.dags(connection_id)
+        except AdapterError as exc:
+            raise HTTPException(502, f"Airflow could not be read: {exc}") from exc
+        return {"connection": c.connections.view(connection_id).model_dump(mode="json"), "dags": dags,
+                "questions": QUESTION_HELP}
+
+    @app.post("/airflow-connections/{connection_id}/pipelines", status_code=201)
+    def onboard_pipeline(connection_id: str, body: OnboardRequest, principal: Principal = engineer) -> dict[str, Any]:
+        view = c.connections.view(connection_id)
+        try:
+            dag = next((d for d in c.connections.runtime(connection_id).adapter.list_pipelines()
+                        if d["pipeline_id"] == body.pipeline_id), None)
+        except AdapterError as exc:
+            raise HTTPException(502, f"Airflow could not be read: {exc}") from exc
+        if dag is None:
+            raise HTTPException(404, f"DAG {body.pipeline_id} is not visible through this connection")
+        try:
+            reg = registration_from_answers(pipeline_id=body.pipeline_id, platform="airflow",
+                                            environment=body.environment or view.environment,
+                                            connection_id=connection_id, task_ids=dag["task_ids"],
+                                            answers=body.answers, pipeline_name=body.pipeline_name)
+        except (OnboardingError, ValidationError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        existing = c.repo.get_pipeline(body.pipeline_id)
+        if existing is not None:  # keep who may approve and what is allowed; healing is switched off again
+            reg = reg.model_copy(update={"approver_ids": existing.approver_ids,
+                                         "allowed_actions": existing.allowed_actions})
+        c.repo.save_pipeline(reg, principal.principal_id)
+        c.audit.record(incident_id=f"pipeline:{reg.pipeline_id}", actor=principal.audit_actor,
+                       event_type=AuditEventType.PIPELINE_REGISTERED,
+                       payload={"healing_enabled": False, "connection_id": connection_id, "onboarding": True,
+                                "unknown_answers": sorted(t for t, a in body.answers.items()
+                                                          if "dont_know" in a.model_dump().values())})
+        return {"pipeline_id": reg.pipeline_id, "healing_enabled": False, "connection_id": connection_id,
+                "registration": reg.model_dump(mode="json")}
+
+    @app.get("/airflow-connections/{connection_id}/failed-runs")
+    def failed_runs(connection_id: str, limit: int = Query(20, ge=1, le=50), offset: int = Query(0, ge=0, le=10_000),
+                    principal: Principal = reader) -> dict[str, Any]:
+        c.connections.view(connection_id)
+        if not c.connections.failed_runs_limiter.allow(f"{connection_id}:{principal.principal_id}"):
+            raise HTTPException(429, "too many failed-run listings; wait a minute")
+        return c.connections.failed_runs(connection_id, limit=limit, offset=offset)
+
+    # ------------------------------------------------------------------ metrics
+
+    @app.get("/metrics")
+    def metrics(principal: Principal = reader) -> Response:
+        """Prometheus text format (counts and durations only; no incident text or identities)."""
+        reports = all_live_reports()
+        plans = c.store.all_plans()
+        events = c.audit_store.all()
+        pending_count = sum(1 for p in plans if p.remediation_class is RemediationClass.AUTOMATABLE
+                            and p.approval_status is ApprovalStatus.PENDING
+                            and p.execution_status is ExecutionStatus.NOT_EXECUTED)
+        body = render_metrics(
+            incident_states=[r.state.value for r in c.store.list_incidents()],
+            remediation_classes=[r["remediation_class"] for r in reports],
+            plan_statuses=[(p.execution_status.value, p.executed) for p in plans],
+            pending_approvals=pending_count, halted=c.store.is_halted(), events=events,
+            audit_chain_valid=verify_audit_chain(events).valid, accuracy=feedback_accuracy(reports))
+        return Response(body, media_type=CONTENT_TYPE)
 
     # ------------------------------------------------------------------ admin
 

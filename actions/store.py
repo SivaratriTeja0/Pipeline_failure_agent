@@ -38,6 +38,8 @@ class IncidentRecord(BaseModel):
     plan_ids: list[str] = Field(default_factory=list)
     failed_signatures: list[str] = Field(default_factory=list)
     evidence: list[EvidenceItem] = Field(default_factory=list)
+    # Human fix attestations (user-provided evidence, MEDIUM; never proof), kept for later re-checks.
+    attestations: list[EvidenceItem] = Field(default_factory=list)
 
 
 class ExecutionRecord(BaseModel):

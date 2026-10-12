@@ -1,0 +1,262 @@
+"""Solution card builder (Phase 7, X3): deterministic, from the validated report and plan.
+
+The LLM writes prose only (``SolutionDraft``). Everything that describes what the agent would *do* is
+rendered here by code from the RemediationPlan: ``what_happens_if_accepted``, the risks of the plan, the
+primary action. LLM text is untrusted output:
+
+- every string passes the secrets scrubber and the PII masker and is shown as plain text only;
+- steps must cite evidence ids that exist in the report, otherwise they are dropped;
+- steps that ask the reader to hand over a secret are dropped (credentials are rotated or granted in the
+  owner's own secrets manager / IAM system; the agent never asks for one);
+- the suggested change is withheld when prompt injection is suspected, the evidence is insufficient, the
+  problem is about credentials or access, or screening finds destructive or secret-handling content.
+
+The card carries no executable field. Nothing on it is ever applied by the agent.
+"""
+
+from datetime import datetime
+
+from pydantic import BaseModel
+
+from core.models.enums import (
+    ClaimKind,
+    EvidenceCategory,
+    ExecutionMode,
+    IncidentState,
+    RemediationClass,
+    ReportStatus,
+)
+from core.models.guided import (
+    DraftClaim,
+    FixType,
+    PrimaryAction,
+    SolutionCard,
+    SolutionDraft,
+    SuggestedChange,
+)
+from core.models.reasoning import Claim
+from core.models.remediation import RemediationPlan
+from core.models.report import UniversalTriageReport
+from core.remediation.progress import STATE_ONLY_CAVEAT
+from core.taxonomy.categories import FailureCategory
+from security.change_screening import asks_for_secret, screen_suggested_change
+from security.pii import mask_pii
+from security.secrets import scrub_secrets
+
+FC = FailureCategory
+MAX_STEPS = 8
+
+WILL_NOT_DO = [
+    "Change your code, SQL, data, DAG files or Git repository.",
+    "Change Airflow Variables, Connections or Pools, or anyone's permissions.",
+    "Trigger a new DAG run, pause or unpause a DAG, or mark tasks as success or failed.",
+    "Touch any DAG or run other than the one in this incident.",
+    "Re-run anything without an approval from an authorised person, given for this exact plan.",
+    "Ask for, store or use your passwords or keys to fix this.",
+]
+
+_CREDENTIAL_STEP = ("Rotate or renew the expired or wrong credential, or grant the missing access, in the system "
+                    "that owns it (your secrets manager, vault or IAM). Then update the Airflow Connection there. "
+                    "Never paste a password or key into this agent.")
+
+_TEMPLATES: dict[FixType, list[str]] = {
+    FixType.AUTO_RETRY: [
+        "Read the cause below and the evidence it cites.",
+        "Check the exact plan: which task instances in which run will be cleared.",
+        "If it looks right, click Accept & fix (approvers only), or Request approval.",
+    ],
+    FixType.GUIDED_MANUAL: [
+        "Read the cause below and open the cited log lines in the Evidence trail.",
+        "Make the change that removes the cause, in your own code, data, configuration or access system.",
+        "Trigger a test run of the DAG in Airflow (or wait for the next scheduled run).",
+        "Click I applied the fix and describe what you changed. The agent then re-checks Airflow.",
+    ],
+    FixType.NO_ACTION: ["Nothing needs fixing. Review the evidence, then close the incident."],
+    FixType.BLOCKED: [
+        "A rerun is not safe or cannot be proven safe, so the agent will not retry.",
+        "Check the target data for partial or duplicate writes before re-running anything yourself.",
+    ],
+    FixType.UNKNOWN: [
+        "The evidence was not enough to name a cause. Open the task log in the Evidence trail.",
+        "Fix what the log shows, or ask the pipeline owner. The agent will not guess or retry.",
+    ],
+}
+
+_HEADLINES: dict[FixType, str] = {
+    FixType.AUTO_RETRY: "A temporary problem stopped the task; a retry should fix it.",
+    FixType.GUIDED_MANUAL: "The task needs a fix only a person can make.",
+    FixType.NO_ACTION: "Nothing is broken; no action is needed.",
+    FixType.BLOCKED: "A retry could damage data, so it is blocked.",
+    FixType.UNKNOWN: "The cause could not be determined from the evidence.",
+}
+
+
+class CardBuild(BaseModel):
+    card: SolutionCard
+    suppressed_reason: str | None = None
+
+
+def clean_text(text: str, limit: int = 1000) -> str:
+    """Untrusted text for display: secrets redacted, PII masked, control characters removed."""
+    scrubbed = mask_pii(scrub_secrets(text).text).text
+    printable = "".join(ch for ch in scrubbed if ch == "\n" or ch >= " ")
+    return printable.strip()[:limit]
+
+
+def fix_type_for(report: UniversalTriageReport) -> FixType:
+    rc = report.remediation_class
+    if rc is RemediationClass.NO_ACTION_REQUIRED:
+        return FixType.NO_ACTION
+    if rc is RemediationClass.AUTOMATABLE:
+        return FixType.AUTO_RETRY
+    if rc is RemediationClass.BLOCKED:
+        return FixType.BLOCKED
+    if report.status is not ReportStatus.COMPLETE or report.failure_category is FC.OTHER_UNKNOWN:
+        return FixType.UNKNOWN
+    return FixType.GUIDED_MANUAL
+
+
+def render_plan_effect(plan: RemediationPlan | None, fix_type: FixType, execution_mode: ExecutionMode) -> str:
+    """What the agent will do if the person accepts. Rendered from the plan only, never LLM-written."""
+    if plan is None or plan.target is None or plan.action_type is None:
+        if fix_type is FixType.GUIDED_MANUAL:
+            return ("Nothing yet. After you make the fix and click I applied the fix, I will read Airflow again "
+                    "(read-only). If a later run shows the fix worked and a rerun is safe, I will propose clearing the "
+                    "failed task instances of this run; that proposal needs its own approval.")
+        return {FixType.NO_ACTION: "Nothing: no change is needed.",
+                FixType.BLOCKED: "Nothing: a rerun is not safe or cannot be proven safe, so no plan exists.",
+                FixType.UNKNOWN: "Nothing: the evidence is insufficient, so no plan exists."}.get(
+                    fix_type, "Nothing: there is no executable plan.")
+    items = ", ".join(
+        f"{t.task_id}{'' if t.map_index is None else f'[{t.map_index}]'} (try {t.try_number}, {t.observed_state})"
+        for t in plan.task_instances_to_clear)
+    count = len(plan.task_instances_to_clear)
+    verb = "I would only record that I would clear" if execution_mode is ExecutionMode.DRY_RUN else "I will clear"
+    text = (f"{verb} these {count} task instance(s) in run {plan.target.dag_run_id} of DAG {plan.target.dag_id}: "
+            f"{items}; nothing else. No new DAG run, no other DAG, no code or configuration change. Before acting I "
+            "re-check Airflow; if anything changed, I stop.")
+    if execution_mode is ExecutionMode.DRY_RUN:
+        text += " DRY_RUN: nothing in Airflow will change."
+    return text
+
+
+def primary_action_for(fix_type: FixType, state: IncidentState, incident_id: str,
+                       plan: RemediationPlan | None) -> PrimaryAction | None:
+    """The one next step, as a label and an existing authenticated endpoint. Derived from the live state."""
+    if state is IncidentState.AWAITING_FIX_CONFIRMATION:
+        return PrimaryAction(label="Re-check", endpoint=f"/incidents/{incident_id}/recheck")
+    if state in (IncidentState.AWAITING_APPROVAL, IncidentState.PLAN_PROPOSED) and plan is not None:
+        return PrimaryAction(label="Accept & fix", endpoint=f"/remediation/{plan.remediation_id}/approve")
+    if state is IncidentState.MANUAL_FIX_REQUIRED and fix_type is FixType.GUIDED_MANUAL:
+        return PrimaryAction(label="I applied the fix", endpoint=f"/incidents/{incident_id}/fix-applied")
+    return None
+
+
+def _cited(draft: DraftClaim, known: set[str]) -> list[str]:
+    return [i for i in dict.fromkeys(draft.evidence_ids) if i in known]
+
+
+def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan | None, draft: SolutionDraft | None,
+                        injection_suspected: bool, execution_mode: ExecutionMode, now: datetime) -> CardBuild:
+    fix_type = fix_type_for(report)
+    known = {e.evidence_id for e in report.evidence}
+    root_ids = [i for i in report.root_cause.evidence_ids if i in known]
+    log_ids = [e.evidence_id for e in report.evidence if e.category in (EvidenceCategory.LOG, EvidenceCategory.STACK_TRACE)]
+    anchor_ids = root_ids or [i for i in report.primary_failure.evidence_ids if i in known] or log_ids[:1]
+    llm_written: list[str] = []
+    limitations: list[str] = []
+
+    # headline + plain cause
+    headline = _HEADLINES[fix_type]
+    if draft is not None and fix_type is not FixType.UNKNOWN:
+        cleaned = clean_text(draft.headline, 160)
+        if cleaned:
+            headline = cleaned
+            llm_written.append("headline")
+    plain_cause = report.root_cause
+    if draft is not None and fix_type is not FixType.UNKNOWN:
+        ids = _cited(draft.plain_cause, known)
+        text = clean_text(draft.plain_cause.text)
+        if ids and text:
+            plain_cause = Claim(claim_id="c-card-cause", text=text, kind=ClaimKind.INFERENCE, evidence_ids=ids,
+                                evidence_categories=sorted({e.category for e in report.evidence if e.evidence_id in ids},
+                                                           key=lambda c: c.value))
+            llm_written.append("plain_cause")
+        else:
+            limitations.append("AI-written cause dropped: it cited no evidence from this incident")
+
+    # steps
+    steps: list[Claim] = []
+    credential_problem = report.failure_category is FC.SECURITY_AUTHORIZATION
+    if credential_problem and anchor_ids:
+        steps.append(Claim(claim_id="c-step-credential", text=_CREDENTIAL_STEP, kind=ClaimKind.RECOMMENDATION,
+                           evidence_ids=anchor_ids))
+    if draft is not None and fix_type in (FixType.GUIDED_MANUAL, FixType.AUTO_RETRY, FixType.BLOCKED):
+        for n, step in enumerate(draft.steps, start=1):
+            ids = _cited(step, known)
+            text = clean_text(step.text, 600)
+            if not text:
+                continue
+            if asks_for_secret(text):
+                limitations.append(f"AI-written step {n} dropped: it asked for a secret")
+                continue
+            if not ids:
+                limitations.append(f"AI-written step {n} dropped: it cited no evidence from this incident")
+                continue
+            steps.append(Claim(claim_id=f"c-step-{n}", text=text, kind=ClaimKind.RECOMMENDATION, evidence_ids=ids))
+        if any(s.claim_id.startswith("c-step-") and s.claim_id != "c-step-credential" for s in steps):
+            llm_written.append("steps")
+    if not any(s.claim_id != "c-step-credential" for s in steps) and anchor_ids:
+        steps += [Claim(claim_id=f"c-step-t{n}", text=text, kind=ClaimKind.RECOMMENDATION, evidence_ids=anchor_ids)
+                  for n, text in enumerate(_TEMPLATES[fix_type], start=1)]
+    steps = steps[:MAX_STEPS]
+
+    # suggested change
+    suggested: SuggestedChange | None = None
+    suppressed: str | None = None
+    proposed = draft.suggested_change if draft is not None else None
+    if proposed is not None:
+        if fix_type is not FixType.GUIDED_MANUAL:
+            suppressed = f"no change is suggested for a {fix_type.value} fix"
+        elif injection_suspected:
+            suppressed = "instruction-like text was found in the evidence (possible prompt injection)"
+        elif report.status is not ReportStatus.COMPLETE:
+            suppressed = f"evidence is insufficient (report {report.status.value})"
+        elif credential_problem and proposed.kind != "instruction":
+            suppressed = "credentials and access are changed in the owner's own system, not by pasted code"
+        else:
+            screen = screen_suggested_change(proposed.text)
+            if not screen.ok:
+                suppressed = "screening failed: " + "; ".join(screen.reasons)
+            else:
+                suggested = SuggestedChange(kind=proposed.kind, language=clean_text(proposed.language or "", 32) or None,
+                                            text=clean_text(proposed.text, 4000))
+                llm_written.append("suggested_change")
+
+    # risks: from the plan (code), then AI-written ones (labelled)
+    risks: list[str] = []
+    if plan is not None:
+        risks.append(f"Risk level {plan.risk_level.value} (computed by code from the environment and scope).")
+        risks.append(plan.rollback_description)
+        risks += [f"Condition to confirm: {c.text}" for c in plan.conditions]
+    risks.append(STATE_ONLY_CAVEAT)
+    if draft is not None:
+        for risk in draft.risks:
+            cleaned = clean_text(risk, 300)
+            if cleaned and not asks_for_secret(cleaned):
+                risks.append(f"(AI-written) {cleaned}")
+    if report.llm_mode.value == "MOCK":
+        limitations.append("llm_mode=MOCK: the card's prose is scripted, not written by a real model")
+
+    card = SolutionCard(
+        incident_id=report.incident_id,
+        investigation_cycle=report.investigation_cycles[-1].cycle if report.investigation_cycles else 1,
+        remediation_id=plan.remediation_id if plan else None, headline=headline, plain_cause=plain_cause,
+        fix_type=fix_type, steps=steps, suggested_change=suggested, suggested_change_suppressed=suppressed,
+        what_happens_if_accepted=render_plan_effect(plan, fix_type, execution_mode),
+        what_the_agent_will_not_do=list(WILL_NOT_DO), risks=risks, root_cause_confidence=report.confidence,
+        remediation_confidence=report.remediation_confidence, rerun_safety=report.rerun_safety,
+        remediation_class=report.remediation_class, verification_caveat=STATE_ONLY_CAVEAT,
+        primary_action=primary_action_for(fix_type, report.incident_state, report.incident_id, plan),
+        llm_written=llm_written, limitations=limitations, created_at=now)
+    return CardBuild(card=card, suppressed_reason=suppressed)

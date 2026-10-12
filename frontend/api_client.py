@@ -39,5 +39,13 @@ class TriageApi:
     def post(self, path: str, body: Any) -> Any:
         return self._check(self._http.post(path, headers=self._headers, json=body))
 
+    def put(self, path: str, body: Any) -> Any:
+        return self._check(self._http.put(path, headers=self._headers, json=body))
+
     def health(self) -> dict[str, Any]:
         return self._check(self._http.get("/health"))
+
+    def login(self, principal_id: str, password: str) -> dict[str, Any]:
+        """Password sign-in; returns {token, expires_at, principal}. Sent without any existing credential."""
+        return self._check(self._http.post("/auth/login", headers={"Accept": "application/json"},
+                                           json={"principal_id": principal_id, "password": password}))

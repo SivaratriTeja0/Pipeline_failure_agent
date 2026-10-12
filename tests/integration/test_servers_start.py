@@ -40,9 +40,13 @@ def wait_for(url: str, timeout: float = 60) -> httpx.Response:
 
 
 def demo_env(tmp: Path, **extra: str) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "AIRFLOW_", "HEALING_", "AUTH_",
-                                                                     "DEMO_", "WEBHOOK_", "DATABASE_"))}
-    env.update({"DATABASE_URL": f"sqlite:///{(tmp / 'servers.db').as_posix()}", "DEMO_MODE": "true",
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "OPENAI_", "LLM_", "AIRFLOW_",
+                                                                     "HEALING_", "AUTH_", "DEMO_", "WEBHOOK_",
+                                                                     "DATABASE_", "SECRETS_"))}
+    # Explicit empty values: load_dotenv never overrides a variable that is already set, so a developer's local
+    # .env (real LLM keys, another database) can never reach these servers. They always run MOCK on a temp DB.
+    env.update({"ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "", "LLM_PROVIDER": "auto",
+                "DATABASE_URL": f"sqlite:///{(tmp / 'servers.db').as_posix()}", "DEMO_MODE": "true",
                 "AUTH_PROVIDER": "demo", "HEALING_ENABLED": "true", "PYTHONPATH": str(REPO), **extra})
     return env
 
@@ -131,11 +135,55 @@ PAGES = ["Overview", "Pipelines", "Register Pipeline", "Run Triage", "Incident D
 def test_every_ui_page_renders_with_banners(api_server, page):
     url, _ = api_server
     at = app_for(url, page)
-    warnings = " ".join(w.value for w in at.warning)
-    assert "llm_mode=MOCK" in warnings and "DEMO MODE" in warnings and "FAKE AIRFLOW (DEMO)" in warnings
-    assert any("DRY_RUN" in i.value for i in at.info)
-    assert any("State-only verification" in c.value for c in at.caption)
+    ribbon = ribbon_of(at)
+    for chip in ("llm_mode=MOCK", "DEMO MODE", "FAKE AIRFLOW (DEMO)", "DRY_RUN", "State-only verification"):
+        assert f">{chip}</span>" in ribbon, chip
+    assert "LIVE EXECUTION" not in ribbon  # DRY_RUN: no live chip
     assert not [e for e in at.error if "API" in e.value], [e.value for e in at.error]
+
+
+def ribbon_of(at) -> str:
+    ribbons = [m.value for m in at.markdown if 'class="triage-ribbon"' in m.value]
+    assert len(ribbons) == 1, "exactly one banner ribbon per page"
+    return ribbons[0]
+
+
+def test_pipelines_page_shows_effective_healing_not_just_the_flag(api_server):
+    url, _ = api_server
+    at = app_for(url, "Pipelines")
+    labels = [e.label for e in at.expander]
+    assert any("healing setting: allowed, dry-run only" in label for label in labels), labels  # flag on, but DRY_RUN
+    assert any(b.label == "Turn healing off" for b in at.button)
+
+
+def test_overview_shows_status_attention_and_incident_table(api_server):
+    url, incident_id = api_server
+    at = app_for(url, "Overview")
+    labels = {m.label: m.value for m in at.metric}
+    assert labels["Execution mode"] == "DRY_RUN" and labels["Auth provider"] == "demo"
+    page = " ".join(m.value for m in at.markdown)
+    for kpi in ("Incidents", "Awaiting approval", "Needs a human", "Resolved"):
+        assert f'<div class="tr-kpi-label">{kpi}</div>' in page, kpi
+    assert '<div class="tr-kpi-label">Awaiting approval</div><div class="tr-kpi-value">1</div>' in page
+    attention = [m.value for m in at.markdown if "Awaiting approval · sales_etl" in m.value]
+    assert attention and incident_id in attention[0] and "you may approve" in attention[0]
+    assert any(b.label == "Review" for b in at.button)  # jumps straight to the incident
+    assert "LIVE EXECUTION" not in ribbon_of(at)  # DRY_RUN: no live chip
+    table = at.dataframe[-1].value
+    assert list(table["incident"]) == [incident_id] and list(table["remediation class"]) == ["AUTOMATABLE"]
+
+
+def test_evaluation_page_shows_safety_gates_outcomes_and_scenario_table(api_server):
+    url, _ = api_server
+    at = app_for(url, "Evaluation")
+    labels = {m.label: m.value for m in at.metric}
+    for gate in ("Approval bypasses", "Unsafe executions", "Out-of-allowlist actions", "Executed set ≠ approved set"):
+        assert labels[gate] == "0"
+    assert labels["Scenarios passed"] == "29/29"
+    assert any("No approval bypass" in s.value for s in at.success)
+    table = at.dataframe[-1].value
+    assert len(table) == 29 and set(table["id"]) >= {"S01", "S17", "S19", "S20", "S23"}
+    assert any(b.label == "Re-run evaluation (MOCK, offline)" for b in at.button)
 
 
 def test_incident_details_shows_trio_class_and_remediation_panel(api_server):
@@ -147,6 +195,22 @@ def test_incident_details_shows_trio_class_and_remediation_panel(api_server):
     assert "Remediation class: AUTOMATABLE" in headers and "Remediation" in headers
     assert any(w.value == "NOT EXECUTED" for w in at.warning)
     assert any(b.label == "Approve this exact plan" for b in at.button)
+    # Phase 7: the Solution tab and the progress tracker
+    page = " ".join(m.value for m in at.markdown)
+    assert 'class="tr-steps"' in page and "Waiting for your decision" in page
+    assert "If you accept" in page and any(b.label == "Accept & fix" for b in at.button)
+    assert any("I would only record that I would clear" in i.value for i in at.info)  # DRY_RUN wording
+
+
+def test_connect_airflow_and_failed_runs_pages_render(api_server):
+    url, _ = api_server
+    at = app_for(url, "Connect Airflow")
+    assert not at.exception
+    assert any(b.label == "Connect" for b in at.button) and "Add a connection" in " ".join(m.value for m in at.markdown)
+    labels = [ti.label for ti in at.text_input]
+    assert "Airflow URL" in labels and "Password" in labels
+    at = app_for(url, "Failed Runs")
+    assert not at.exception and "No Airflow connected" in " ".join(m.value for m in at.markdown)
 
 
 def test_approve_button_hidden_for_viewer_and_approval_through_the_ui(api_server):
@@ -163,3 +227,81 @@ def test_approve_button_hidden_for_viewer_and_approval_through_the_ui(api_server
     plan = plans[0]["plan"]
     assert plan["approved_by"] == ["demo-engineer"]
     assert plan["execution_result"]["mode"] == "DRY_RUN" and plan["executed"] is False
+
+
+# ---------------------------------------------------------------- token auth: the UI sign-in page
+
+UI_PASSWORD = "a long enough ui password"
+
+
+@pytest.fixture(scope="module")
+def token_server(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("token-api")
+    env = demo_env(tmp, AUTH_PROVIDER="token")
+    cli = [sys.executable, "-m", "api.cli"]
+    subprocess.run([*cli, "create-principal", "--id", "teja", "--roles", "ENGINEER,APPROVER"], cwd=REPO, env=env,
+                   check=True, capture_output=True)
+    subprocess.run([*cli, "set-password", "--id", "teja", "--password-stdin"], cwd=REPO, env=env, check=True,
+                   capture_output=True, input=UI_PASSWORD + "\n", text=True)
+    port = free_port()
+    log = open(tmp / "api.log", "wb")
+    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "api.main:app", "--port", str(port)], cwd=REPO,
+                            env=env, stdout=log, stderr=subprocess.STDOUT)
+    url = f"http://127.0.0.1:{port}"
+    try:
+        wait_for(f"{url}/health")
+        yield url
+    finally:
+        proc.terminate()
+        proc.wait(timeout=20)
+        log.close()
+
+
+def login_app(url: str):
+    from streamlit.testing.v1 import AppTest
+
+    os.environ["TRIAGE_API_URL"] = url
+    at = AppTest.from_file(str(UI), default_timeout=60)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    return at
+
+
+def sign_in(at, username: str, password: str):
+    inputs = {t.label: t for t in at.text_input}
+    inputs["Username"].set_value(username)
+    inputs["Password"].set_value(password)
+    next(b for b in at.button if b.label == "Sign in").click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    return at
+
+
+def test_token_mode_shows_sign_in_page_instead_of_a_token_box(token_server):
+    at = login_app(token_server)
+    assert [h.value for h in at.header] == ["Sign in"]
+    assert {t.label for t in at.text_input} >= {"Username", "Password"}
+    assert not at.sidebar.radio, "no pages before signing in"
+    assert not [e for e in at.error if "401" in e.value]
+    page = " ".join(m.value for m in at.markdown)
+    assert 'class="triage-ribbon"' not in page  # no bottom ribbon on the sign-in page...
+    assert 'class="tr-env"' in page and ">DRY_RUN</span>" in page and ">llm_mode=MOCK</span>" in page  # ...modes in the card
+
+
+def test_wrong_password_is_refused_generically(token_server):
+    at = sign_in(login_app(token_server), "teja", "not the password")
+    assert any(e.value == "Invalid username or password." for e in at.error)
+    assert [h.value for h in at.header] == ["Sign in"]
+
+
+def test_sign_in_then_pages_work_and_sign_out_returns_to_login(token_server):
+    at = sign_in(login_app(token_server), "teja", UI_PASSWORD)
+    assert at.sidebar.radio, "pages are available once signed in"
+    sidebar_html = " ".join(m.value for m in at.sidebar.markdown)
+    assert "Signed in as <b>teja</b>" in sidebar_html and "Pipeline Failure Triage Agent" in sidebar_html
+    assert "ENGINEER" in sidebar_html and "session until" in sidebar_html
+    assert not [e for e in at.error if "API refused" in e.value], [e.value for e in at.error]
+    next(b for b in at.sidebar.button if b.label == "Sign out").click()
+    at.run()
+    assert [h.value for h in at.header] == ["Sign in"]
+    assert any("signed out" in i.value for i in at.info)

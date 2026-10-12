@@ -33,7 +33,7 @@ def seeded():
 
 
 READ_PATHS = ["/me", "/settings", "/pipelines", "/pipelines/sales_etl", "/capabilities/sales_etl", "/reports",
-              "/incidents", "/approvals/pending", "/audit/verify"]
+              "/incidents", "/approvals/pending", "/audit/verify", "/evaluation/feedback", "/metrics"]
 
 
 @pytest.mark.parametrize("path", READ_PATHS)
@@ -48,7 +48,8 @@ def test_incident_scoped_read_endpoints(seeded):
     api, incident_id, view = seeded
     rid = view["plan"]["remediation_id"]
     for path in (f"/triage/{incident_id}", f"/incidents/{incident_id}/remediation", f"/remediation/{rid}",
-                 f"/remediation/{rid}/verification", f"/incidents/{incident_id}/audit"):
+                 f"/remediation/{rid}/verification", f"/incidents/{incident_id}/audit",
+                 f"/incidents/{incident_id}/similar"):
         assert api.get(path, who=None).status_code == 401
         assert all(api.get(path, who=n).status_code == 200 for n in NAMES), path
 

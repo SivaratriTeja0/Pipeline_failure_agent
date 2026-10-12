@@ -204,7 +204,7 @@
       "task_id": "load",
       "map_index": -1,
       "try_number": 1,
-      "content": "[2026-10-09T00:02:35+00:00] INFO - Starting attempt 1 of 1\n[2026-10-09T00:02:36+00:00] INFO - Reading source crm.orders\n[2026-10-09T00:02:38+00:00] INFO - [triage] target_write=none_confirmed failure_stage=pre_write\n[2026-10-09T00:04:09+00:00] ERROR - Task failed with exception\nTraceback (most recent call last):\n  File \"/opt/airflow/dags/sales_etl.py\", line 37, in load\n    frame = select_columns(source, REQUIRED_COLUMNS)\nKeyError: Column not found: amount_usd in source crm.orders\n[2026-10-09T00:04:10+00:00] INFO - Marking task as FAILED. dag_id=sales_etl, task_id=load\n"
+      "content": "[2026-10-09T00:02:35+00:00] INFO - Starting attempt 1 of 1\n[2026-10-09T00:02:36+00:00] INFO - Reading source crm.orders\n[2026-10-09T00:02:38+00:00] {logging_mixin.py:190} INFO - [triage] target_write=none_confirmed failure_stage=pre_write\n[2026-10-09T00:04:09+00:00] ERROR - Task failed with exception\nTraceback (most recent call last):\n  File \"/opt/airflow/dags/sales_etl.py\", line 37, in load\n    frame = select_columns(source, REQUIRED_COLUMNS)\nKeyError: Column not found: amount_usd in source crm.orders\n[2026-10-09T00:04:10+00:00] INFO - Marking task as FAILED. dag_id=sales_etl, task_id=load\n"
     }
   ]
 }

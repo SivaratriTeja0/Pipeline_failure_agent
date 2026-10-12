@@ -28,10 +28,15 @@ class FailurePoller:
         """One sweep. Returns what happened to each failure seen (new incident or deduplicated)."""
         outcomes: list[dict[str, Any]] = []
         for registration in self._c.repo.list_pipelines():
-            adapter = self._c.adapters.get(registration.platform)
-            orchestrator = self._c.orchestrator(registration.platform)
-            if adapter is None or orchestrator is None:
+            try:
+                orchestrator = self._c.orchestrator_for_registration(registration)
+            except Exception as exc:  # an unusable connection must not stop the sweep
+                _log.warning("poll_connection_unavailable", extra={"pipeline_id": registration.pipeline_id,
+                                                                   "error": type(exc).__name__})
                 continue
+            if orchestrator is None:
+                continue
+            adapter = orchestrator.adapter
             try:
                 failures = adapter.recent_failures(registration.pipeline_id, self._limit)
             except AdapterError as exc:

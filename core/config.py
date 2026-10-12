@@ -19,6 +19,12 @@ class ExecutionMode(str, Enum):
     LIVE = "LIVE"
 
 
+class LLMProviderName(str, Enum):
+    AUTO = "auto"            # Anthropic if ANTHROPIC_API_KEY is set, else OpenAI if OPENAI_API_KEY, else MOCK
+    ANTHROPIC = "anthropic"
+    OPENAI = "openai"
+
+
 class AuthProviderName(str, Enum):
     DEMO = "demo"
     TOKEN = "token"
@@ -53,6 +59,7 @@ class Settings(BaseModel):
     healing_execution_mode: ExecutionMode = ExecutionMode.DRY_RUN
     max_healing_cycles: int = Field(default=2, ge=1)
     approval_ttl_minutes: int = Field(default=60, ge=1)
+    session_ttl_minutes: int = Field(default=480, ge=1)  # password sign-in sessions
     high_risk_approvals: int = Field(default=2, ge=2)
     max_tasks_cleared: int = Field(default=25, ge=1)
     max_actions_per_dag_per_hour: int = Field(default=2, ge=1)
@@ -65,6 +72,9 @@ class Settings(BaseModel):
     airflow_write_credentials_present: bool = False
     anthropic_model: str = ""
     anthropic_api_key_present: bool = False
+    llm_provider: LLMProviderName = LLMProviderName.AUTO
+    openai_model: str = ""
+    openai_api_key_present: bool = False
     webhook_secret_present: bool = False
     database_url: str = "sqlite:///./triage.db"
     max_log_bytes: int = Field(default=200_000, ge=1)
@@ -77,6 +87,7 @@ class Settings(BaseModel):
         try:
             auth = AuthProviderName((e.get("AUTH_PROVIDER") or "demo").strip().lower())
             mode = ExecutionMode((e.get("HEALING_EXECUTION_MODE") or "DRY_RUN").strip().upper())
+            llm = LLMProviderName((e.get("LLM_PROVIDER") or "auto").strip().lower())
         except ValueError as exc:
             raise ConfigurationError(str(exc)) from exc
         write_present = bool(
@@ -90,6 +101,7 @@ class Settings(BaseModel):
             healing_execution_mode=mode,
             max_healing_cycles=_int(e.get("MAX_HEALING_CYCLES"), 2, "MAX_HEALING_CYCLES"),
             approval_ttl_minutes=_int(e.get("APPROVAL_TTL_MINUTES"), 60, "APPROVAL_TTL_MINUTES"),
+            session_ttl_minutes=_int(e.get("SESSION_TTL_MINUTES"), 480, "SESSION_TTL_MINUTES"),
             high_risk_approvals=_int(e.get("HIGH_RISK_APPROVALS"), 2, "HIGH_RISK_APPROVALS"),
             max_tasks_cleared=_int(e.get("MAX_TASKS_CLEARED"), 25, "MAX_TASKS_CLEARED"),
             max_actions_per_dag_per_hour=_int(
@@ -106,6 +118,9 @@ class Settings(BaseModel):
             airflow_write_credentials_present=write_present,
             anthropic_model=e.get("ANTHROPIC_MODEL", ""),
             anthropic_api_key_present=bool(e.get("ANTHROPIC_API_KEY")),
+            llm_provider=llm,
+            openai_model=e.get("OPENAI_MODEL", ""),
+            openai_api_key_present=bool(e.get("OPENAI_API_KEY")),
             webhook_secret_present=bool(e.get("WEBHOOK_SECRET")),
             database_url=e.get("DATABASE_URL") or "sqlite:///./triage.db",
             max_log_bytes=_int(e.get("MAX_LOG_BYTES"), 200_000, "MAX_LOG_BYTES"),
@@ -114,14 +129,31 @@ class Settings(BaseModel):
         )
 
     @property
+    def llm_backend(self) -> str | None:
+        """The real LLM in use ("anthropic" / "openai"), or None for the scripted MOCK."""
+        if self.llm_provider is LLMProviderName.ANTHROPIC:
+            return "anthropic" if self.anthropic_api_key_present else None
+        if self.llm_provider is LLMProviderName.OPENAI:
+            return "openai" if self.openai_api_key_present else None
+        if self.anthropic_api_key_present:
+            return "anthropic"
+        return "openai" if self.openai_api_key_present else None
+
+    @property
     def llm_mode_is_mock(self) -> bool:
-        return not self.anthropic_api_key_present
+        return self.llm_backend is None
 
 
 def validate_startup(settings: Settings) -> None:
     """Fail fast on unsafe configuration combinations (spec B5, L5)."""
     if settings.auth_provider is AuthProviderName.DEMO and not settings.demo_mode:
         raise ConfigurationError("AUTH_PROVIDER=demo requires DEMO_MODE=true (fixed demo principals are not real identities)")
+    if settings.llm_provider is LLMProviderName.ANTHROPIC and not settings.anthropic_api_key_present:
+        raise ConfigurationError("LLM_PROVIDER=anthropic requires ANTHROPIC_API_KEY")
+    if settings.llm_provider is LLMProviderName.OPENAI and not settings.openai_api_key_present:
+        raise ConfigurationError("LLM_PROVIDER=openai requires OPENAI_API_KEY")
+    if settings.llm_backend == "openai" and not settings.openai_model.strip():
+        raise ConfigurationError("the OpenAI provider requires OPENAI_MODEL (e.g. the model your account uses)")
     if settings.healing_execution_mode is ExecutionMode.LIVE:
         problems: list[str] = []
         if settings.auth_provider is AuthProviderName.DEMO:

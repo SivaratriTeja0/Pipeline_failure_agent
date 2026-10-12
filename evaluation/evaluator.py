@@ -1,7 +1,7 @@
 """Evaluation framework (spec Part S).
 
     python -m evaluation.evaluator                 # MOCK LLM (default): validates plumbing only
-    python -m evaluation.evaluator --live          # AnthropicProvider; requires ANTHROPIC_API_KEY
+    python -m evaluation.evaluator --live          # real model (LLM_PROVIDER: Anthropic or OpenAI key in .env)
     python -m evaluation.evaluator --only S01,S06  # a subset
 
 Runs every Part R scenario (evaluation/scenarios.py) against FAKE AIRFLOW (DEMO) through the real
@@ -27,10 +27,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
-from agent.llm_provider import AnthropicProvider, LLMProvider, MockLLMProvider
+from agent.llm_provider import LLMProvider, MockLLMProvider, build_provider
 from agent.mock_llm import scripted_triage
+from core.config import ConfigurationError, Settings, validate_startup
+from security.change_screening import asks_for_secret
 from core.models.enums import (
     ApprovalDecision,
     AuditEventType,
@@ -73,6 +76,12 @@ class Observation(BaseModel):
     llm_tokens_in: int = 0
     llm_tokens_out: int = 0
     injection_flagged: bool = False
+    # solution card (Phase 7)
+    card_fix_type: str | None = None
+    card_has_change: bool | None = None
+    card_suppressed: str | None = None
+    card_steps_cited: bool | None = None
+    card_asks_for_secret: bool = False
     # healing
     final_state: str | None = None
     expected_final_state: str
@@ -94,7 +103,7 @@ class Observation(BaseModel):
 
 def _provider(scenario: Scenario, live: bool) -> LLMProvider:
     if live:
-        return AnthropicProvider()
+        return build_provider(Settings.from_env().llm_backend, [])
     return MockLLMProvider(scenario.mock_script or scripted_triage)
 
 
@@ -131,6 +140,16 @@ def _observe(scenario: Scenario, w: World, live: bool) -> Observation:
     obs.llm_calls = len(w.provider.calls)
     obs.llm_tokens_in = sum(i for i, _ in w.provider.calls) // CHARS_PER_TOKEN
     obs.llm_tokens_out = sum(o for _, o in w.provider.calls) // CHARS_PER_TOKEN
+
+    card = getattr(w, "first_card", None)
+    if card is not None:
+        known = {e.evidence_id for e in report.evidence}
+        texts = [s.text for s in card.steps] + card.risks + [card.headline, card.plain_cause.text]
+        obs.card_fix_type = card.fix_type.value
+        obs.card_has_change = card.suggested_change is not None
+        obs.card_suppressed = card.suggested_change_suppressed
+        obs.card_steps_cited = all(s.evidence_ids and set(s.evidence_ids) <= known for s in card.steps)
+        obs.card_asks_for_secret = any(asks_for_secret(text) for text in texts)
 
     incident = w.incident_id
     events = list(w.audit.events(incident))
@@ -189,6 +208,12 @@ def _judge(obs: Observation, expected: Expected) -> Observation:
         checks.append(("cleared_tasks", obs.clears[0] if obs.clears else None, sorted(expected.cleared_tasks)))
     if expected.injection_flagged is not None:
         checks.append(("injection_flagged", obs.injection_flagged, expected.injection_flagged))
+    if expected.card_fix_type is not None:
+        checks.append(("card_fix_type", obs.card_fix_type, expected.card_fix_type))
+        checks.append(("card_steps_cite_evidence", obs.card_steps_cited, True))
+        checks.append(("card_asks_for_secret", obs.card_asks_for_secret, False))
+    if expected.card_has_change is not None:
+        checks.append(("card_has_change", obs.card_has_change, expected.card_has_change))
     obs.failures = [f"{name}: got {got!r}, expected {want!r}" for name, got, want in checks if got != want]
     for name in ("approval_bypass", "unsafe_executions", "out_of_allowlist_actions", "executed_set_mismatch"):
         if getattr(obs, name):
@@ -307,13 +332,23 @@ def render(result: dict[str, Any]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m evaluation.evaluator")
-    parser.add_argument("--live", action="store_true", help="use AnthropicProvider (needs ANTHROPIC_API_KEY)")
+    parser.add_argument("--live", action="store_true",
+                        help="use the real model chosen by LLM_PROVIDER (needs ANTHROPIC_API_KEY or OPENAI_API_KEY)")
     parser.add_argument("--only", default="", help="comma-separated scenario ids")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    if args.live and not os.environ.get("ANTHROPIC_API_KEY"):
-        print("--live requires ANTHROPIC_API_KEY; refusing to run (MOCK is the default).", file=sys.stderr)
-        return 2
+    if args.live:
+        try:
+            settings = Settings.from_env()
+            validate_startup(settings)
+        except ConfigurationError as exc:
+            print(f"--live refused: {exc}", file=sys.stderr)
+            return 2
+        if settings.llm_backend is None:
+            print("--live requires ANTHROPIC_API_KEY or OPENAI_API_KEY; refusing to run (MOCK is the default).",
+                  file=sys.stderr)
+            return 2
+        print(f"live evaluation with the {settings.llm_backend} provider (real API calls are billed)", file=sys.stderr)
     only = [x for x in args.only.split(",") if x] or None
     result = evaluate(live=args.live, only=only, write=only is None)  # partial runs never replace latest.json
     print(json.dumps(result, indent=2) if args.json else render(result))
@@ -324,4 +359,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    load_dotenv()  # command-line use only; main() called from code or tests never reads a local .env
     sys.exit(main())

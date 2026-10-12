@@ -99,7 +99,64 @@ def _plan(ctx: dict[str, Any]) -> dict[str, Any]:
             "recommend_manual": False, "manual_reason": None}
 
 
+_MANUAL_STEPS: dict[str, tuple[str, ...]] = {
+    "SOURCE_SCHEMA_DRIFT": ("[MOCK] Compare the columns the task reads with the source table; one it needs is missing "
+                            "or renamed.", "[MOCK] Restore the column in the source, or update the task to the new "
+                            "name, in your repository.", "[MOCK] Trigger a test run of the DAG in Airflow, then click "
+                            "I applied the fix."),
+    "CODE_LOGIC_BUG": ("[MOCK] Open the stack trace: the task code does not handle a value it received.",
+                       "[MOCK] Change the task code in your repository to handle it, and deploy as usual.",
+                       "[MOCK] Trigger a test run of the DAG in Airflow, then click I applied the fix."),
+    "SECURITY_AUTHORIZATION": ("[MOCK] The task's login was refused: its credential expired or lacks access.",
+                               "[MOCK] Rotate the credential in your secrets manager, or grant the access in IAM, then "
+                               "update the Airflow Connection there.", "[MOCK] Trigger a test run, then click I applied "
+                               "the fix."),
+    "CONFIGURATION": ("[MOCK] A setting or object the task needs is missing or wrong.",
+                      "[MOCK] Correct it where it is managed (Airflow UI or your deployment config).",
+                      "[MOCK] Trigger a test run, then click I applied the fix."),
+}
+_MOCK_CHANGE: dict[str, dict[str, Any]] = {
+    "CODE_LOGIC_BUG": {"kind": "code", "language": "python",
+                       "text": "# [MOCK] example only - guard against a missing value before using it\n"
+                               "amount = row.get(\"amount\") or 0\ntotal = amount + fee"},
+    "SOURCE_SCHEMA_DRIFT": {"kind": "instruction", "language": None,
+                            "text": "[MOCK] Add the missing column back to the source view, or map the task to the "
+                                    "column's new name."},
+}
+
+
+def _mock_label(text: str) -> str:
+    return text if text.startswith("[MOCK") else f"[MOCK] {text}"
+
+
+def _solution(ctx: dict[str, Any]) -> dict[str, Any]:
+    root = ctx.get("root_cause") or {}
+    ids = [i for i in root.get("evidence_ids", []) if i in set(ctx.get("evidence_ids", []))][:3]
+    category = ctx.get("failure_category", "OTHER_UNKNOWN")
+    fix_type = ctx.get("fix_type")
+    if fix_type == "AUTO_RETRY" and ctx.get("fix_attested"):
+        steps: tuple[str, ...] = ("[MOCK] Your fix was confirmed: the task succeeded in a later run in Airflow.",
+                                  "[MOCK] Re-running the original failed run fills in the data it missed.",
+                                  "[MOCK] Check the exact plan below, then accept it if it looks right.")
+    elif fix_type == "AUTO_RETRY":
+        steps = ("[MOCK] The failure looks temporary and the evidence shows it has cleared.",
+                 "[MOCK] Check the exact plan below, then accept it if it looks right.")
+    elif fix_type == "GUIDED_MANUAL":
+        steps = _MANUAL_STEPS.get(category, ("[MOCK] Fix the cause shown in the cited log lines.",
+                                             "[MOCK] Trigger a test run, then click I applied the fix."))
+    else:
+        steps = ("[MOCK] Review the cited evidence.",)
+    return {"headline": f"[MOCK] {category.replace('_', ' ').capitalize()} stopped task {ctx.get('task_id')}",
+            "plain_cause": {"text": _mock_label(root.get("text") or "The cause is described in the evidence."),
+                            "evidence_ids": ids},
+            "steps": [{"text": s, "evidence_ids": ids} for s in steps],
+            "suggested_change": _MOCK_CHANGE.get(category) if fix_type == "GUIDED_MANUAL" else None,
+            "risks": ["[MOCK] Re-running before the cause is fixed will fail again."]}
+
+
 def scripted_triage(request: LLMRequest) -> str:
     if request.role == "planner":
         return json.dumps(_plan(request.context))
+    if request.role == "solution":
+        return json.dumps(_solution(request.context))
     return json.dumps(_investigate(request.context))

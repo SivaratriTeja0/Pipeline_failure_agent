@@ -87,7 +87,7 @@ def test_sdk_errors_become_llm_unavailable(error):
 
 
 def test_no_api_key_means_labeled_mock():
-    provider = build_provider(api_key_present=False, mock_script=["{}"])
+    provider = build_provider(None, mock_script=["{}"])
     assert isinstance(provider, MockLLMProvider) and provider.mode is LLMMode.MOCK
 
 

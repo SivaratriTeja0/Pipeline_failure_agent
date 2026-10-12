@@ -1,0 +1,66 @@
+"""Onboarding: turn a person's answers about each task into a TaskExecutionPolicy (spec C5).
+
+Only facts the agent cannot read from the orchestrator are asked. Nothing is assumed: "dont_know" maps
+to the unknown value of each field. Unknown idempotency or state mechanism makes rerun safety UNKNOWN
+(rules R5/R9/R10/R13), so such a task is never re-run automatically until someone answers. Healing stays
+disabled on every registration built here.
+"""
+
+from collections.abc import Mapping
+
+from core.models.enums import StateMechanism, TaskType, WriteMode
+from core.models.guided import TaskAnswers
+from core.models.pipeline import PipelineRegistration
+from core.models.policy import TaskExecutionPolicy
+
+# Why each question matters, shown next to it in the UI.
+QUESTION_HELP: dict[str, str] = {
+    "writes": "How the task changes its target decides whether running it twice could duplicate or lose "
+              "rows. 'Don't know' is fine: the agent will then refuse automatic re-runs for this task.",
+    "repeat_safe": "Safe to repeat (idempotent) means running it again gives the same result as running it "
+                   "once. Only you can know this; the agent never assumes it.",
+    "state": "Some tasks remember where they stopped (a watermark or checkpoint). A rerun after a partial "
+             "run could skip or repeat data, so the agent needs to know.",
+    "overlap": "Whether two runs of this task may run at the same time. If not, the agent blocks a rerun "
+               "while another run is active.",
+}
+
+_WRITES: dict[str, tuple[TaskType, WriteMode]] = {
+    "append": (TaskType.APPEND, WriteMode.APPEND),
+    "overwrite": (TaskType.OVERWRITE, WriteMode.OVERWRITE),
+    "upsert": (TaskType.UPSERT, WriteMode.UPSERT),
+    "merge": (TaskType.INCREMENTAL_MERGE, WriteMode.MERGE),
+    "none": (TaskType.VALIDATION_ONLY, WriteMode.NONE),
+    # task_type is required by the model; APPEND is the most conservative shape, and write_mode stays UNKNOWN
+    "dont_know": (TaskType.APPEND, WriteMode.UNKNOWN),
+}
+_REPEAT: dict[str, bool | None] = {"yes": True, "no": False, "dont_know": None}
+_STATE: dict[str, StateMechanism] = {"watermark": StateMechanism.WATERMARK, "checkpoint": StateMechanism.CHECKPOINT,
+                                     "none": StateMechanism.NONE, "dont_know": StateMechanism.UNKNOWN}
+_OVERLAP: dict[str, str] = {"allowed": "allow_overlap", "not_allowed": "forbid_overlap", "dont_know": "unknown"}
+
+
+class OnboardingError(ValueError):
+    """The answers do not cover the DAG's tasks exactly."""
+
+
+def policy_from_answers(answers: TaskAnswers) -> TaskExecutionPolicy:
+    task_type, write_mode = _WRITES[answers.writes]
+    return TaskExecutionPolicy(task_type=task_type, write_mode=write_mode, idempotent=_REPEAT[answers.repeat_safe],
+                               state_mechanism=_STATE[answers.state],
+                               concurrency_behavior=_OVERLAP[answers.overlap])
+
+
+def registration_from_answers(*, pipeline_id: str, platform: str, environment: str, connection_id: str | None,
+                              task_ids: list[str], answers: Mapping[str, TaskAnswers],
+                              pipeline_name: str | None = None) -> PipelineRegistration:
+    """One policy per task read from the orchestrator. Every task needs an answer (which may be "dont_know");
+    answers for tasks the DAG does not have are refused. healing_enabled is always False here."""
+    missing = sorted(set(task_ids) - set(answers))
+    unknown = sorted(set(answers) - set(task_ids))
+    if missing or unknown:
+        raise OnboardingError(f"answers must cover exactly the DAG's tasks (missing {missing}, unknown {unknown})")
+    return PipelineRegistration(
+        pipeline_id=pipeline_id, pipeline_name=pipeline_name or pipeline_id, platform=platform,
+        environment=environment, healing_enabled=False, connection_id=connection_id,
+        task_policies={task: policy_from_answers(answers[task]) for task in task_ids})

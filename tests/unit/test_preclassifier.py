@@ -76,3 +76,61 @@ def test_unrecognized_text_is_other_unknown_never_a_root_cause():
 def test_multiple_signals_in_one_text():
     signals = {r.normalized_signal for r in preclassify("connection reset ... then timed out")}
     assert {N.NETWORK_CONNECTIVITY_FAILURE, N.TIMEOUT} <= signals
+
+
+@pytest.mark.parametrize(
+    "text,signal",
+    [
+        # vendor / framework spellings seen in real task logs
+        ("pyspark.errors.exceptions.captured.AnalysisException: [UNRESOLVED_COLUMN.WITH_SUGGESTION] `amt`",
+         N.SCHEMA_COLUMN_MISMATCH),
+        ('psycopg2.errors.UndefinedColumn: column "amount" does not exist', N.SCHEMA_COLUMN_MISMATCH),
+        ("sqlite3.OperationalError: no such column: amount", N.SCHEMA_COLUMN_MISMATCH),
+        ("pymysql.err.OperationalError: (1054, \"Unknown column 'amt' in 'field list'\")", N.SCHEMA_COLUMN_MISMATCH),
+        ("Invalid column name 'amount'.", N.SCHEMA_COLUMN_MISMATCH),
+        ("botocore.exceptions.ClientError: An error occurred (AccessDenied) when calling GetObject",
+         N.AUTHORIZATION_FAILURE),
+        ("HTTP 401 Unauthorized", N.AUTHORIZATION_FAILURE),
+        ("snowflake: Insufficient privileges to operate on schema RAW", N.AUTHORIZATION_FAILURE),
+        ("The security token included in the request is expired (ExpiredToken)", N.AUTHORIZATION_FAILURE),
+        ("java.lang.OutOfMemoryError: Java heap space", N.RESOURCE_MEMORY_FAILURE),
+        ("MemoryError", N.RESOURCE_MEMORY_FAILURE),
+        ("OSError: [Errno 12] Cannot allocate memory", N.RESOURCE_MEMORY_FAILURE),
+        ("ConnectionResetError: [Errno 104] Connection reset by peer", N.NETWORK_CONNECTIVITY_FAILURE),
+        ("requests.exceptions.ConnectionError: ('Connection aborted.', RemoteDisconnected('Remote end closed "
+         "connection without response'))", N.NETWORK_CONNECTIVITY_FAILURE),
+        ("socket.gaierror: [Errno -2] Name or service not known", N.NETWORK_CONNECTIVITY_FAILURE),
+        ("Temporary failure in name resolution", N.NETWORK_CONNECTIVITY_FAILURE),
+        ("psycopg2.OperationalError: server closed the connection unexpectedly", N.NETWORK_CONNECTIVITY_FAILURE),
+        ("BrokenPipeError: [Errno 32] Broken pipe", N.NETWORK_CONNECTIVITY_FAILURE),
+        ("airflow.exceptions.AirflowTaskTimeout: Timeout, PID: 4242", N.TIMEOUT),
+        ("TimeoutError: [Errno 110]", N.TIMEOUT),
+        ("grpc: DEADLINE_EXCEEDED: Deadline Exceeded", N.TIMEOUT),
+        ("connect ETIMEDOUT 10.0.0.5:5432", N.TIMEOUT),
+        ('psycopg2.errors.UndefinedTable: relation "sales.orders" does not exist', N.MISSING_OBJECT),
+        ("pymysql.err.ProgrammingError: (1146, \"Table 'dw.orders' doesn't exist\")", N.MISSING_OBJECT),
+        ("sqlite3.OperationalError: no such table: orders", N.MISSING_OBJECT),
+        ("botocore.errorfactory.NoSuchKey: The specified key does not exist.", N.MISSING_OBJECT),
+        ("[TABLE_OR_VIEW_NOT_FOUND] The table or view `raw`.`orders` cannot be found", N.MISSING_OBJECT),
+        ("Invalid object name 'dbo.orders'.", N.MISSING_OBJECT),
+        ("HTTP 429 Too Many Requests", N.QUOTA_EXCEEDED),
+        ("google.api_core.exceptions.ResourceExhausted: 429 RESOURCE_EXHAUSTED", N.QUOTA_EXCEEDED),
+        ("botocore.exceptions.ClientError: An error occurred (ThrottlingException)", N.QUOTA_EXCEEDED),
+        ("Data quality check failed: orders.null_rate=0.12", N.DQ_GATE_FAILURE),
+        ("Failure in test not_null_orders_order_id (models/schema.yml)", N.DQ_GATE_FAILURE),
+        ("Dependencies not met: 1 upstream task has failed", N.UPSTREAM_FAILED),
+        ("pymysql.err.IntegrityError: (1062, \"Duplicate entry '42' for key 'PRIMARY'\")", N.DUPLICATE_KEY),
+        ("Violation of PRIMARY KEY constraint 'PK_orders'.", N.DUPLICATE_KEY),
+    ],
+)
+def test_real_world_spellings(text, signal):
+    assert signal in {r.normalized_signal for r in preclassify(text)}
+
+
+@pytest.mark.parametrize("text", [
+    "INFO - Task exited with return code 0",
+    "Marking task as SUCCESS. dag_id=sales_etl, task_id=load",
+    "Starting attempt 1 of 3",
+])
+def test_benign_lines_stay_unrecognized(text):
+    assert [r.normalized_signal for r in preclassify(text)] == [N.UNRECOGNIZED]

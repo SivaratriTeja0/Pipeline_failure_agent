@@ -1,0 +1,171 @@
+"""Progress tracker (Phase 7, X5): Diagnosed -> Solution ready -> Accepted / Fix applied -> Fixing ->
+Verifying -> Healthy, built deterministically from the incident state, the audit trail and the plan.
+
+"Healthy" is shown only when verification is VERIFIED and the incident is RESOLVED by that verification:
+never for INCONCLUSIVE, a DRY_RUN, an uncertain dispatch, or a manual close. Verification is state-only:
+the tasks and the run reached success; that does not prove the data is correct.
+"""
+
+from collections.abc import Sequence
+from datetime import datetime
+
+from core.models.audit import AuditEvent
+from core.models.enums import AuditEventType, ExecutionMode, IncidentState, VerificationStatus
+from core.models.guided import Progress, ProgressOutcome, ProgressStage, StageStatus
+from core.models.remediation import RemediationPlan
+
+S = IncidentState
+E = AuditEventType
+STATE_ONLY_CAVEAT = ("Healthy means the cleared tasks and the run reached success in Airflow (state-only "
+                     "verification). It does not prove the data is correct.")
+
+# Where every incident state sits on the tracker, and what to tell the person. (stage reached, outcome)
+_OUTCOMES: dict[IncidentState, tuple[str, ProgressOutcome]] = {
+    S.DETECTED: ("diagnosed", ProgressOutcome(
+        title="Failure received", what_happened="The failure was received and is about to be investigated.",
+        what_you_can_do="Wait a moment; the diagnosis appears here.", tone="info")),
+    S.INVESTIGATING: ("diagnosed", ProgressOutcome(
+        title="Investigating", what_happened="The agent is reading logs and run history (read-only).",
+        what_you_can_do="Wait; nothing is changed in Airflow while investigating.", tone="info")),
+    S.DIAGNOSED: ("diagnosed", ProgressOutcome(
+        title="Diagnosed", what_happened="A diagnosis is ready; the solution is being prepared.",
+        what_you_can_do="Wait for the Solution card.", tone="info")),
+    S.PLAN_PROPOSED: ("solution_ready", ProgressOutcome(
+        title="Solution ready", what_happened="A retry plan was prepared from Airflow's own records.",
+        what_you_can_do="Review the Solution card and the exact plan.", tone="info")),
+    S.AWAITING_APPROVAL: ("solution_ready", ProgressOutcome(
+        title="Waiting for your decision", what_happened="A retry plan is ready. Nothing runs without approval.",
+        what_you_can_do="Click Accept & fix if you are an approver, or Request approval.", tone="info")),
+    S.APPROVED: ("accepted", ProgressOutcome(
+        title="Accepted", what_happened="The plan was approved by an authenticated person.",
+        what_you_can_do="Wait: the agent re-checks Airflow, then clears exactly the approved tasks.", tone="info")),
+    S.POLICY_VALIDATING: ("fixing", ProgressOutcome(
+        title="Checking policy", what_happened="Kill switches, limits and approvals are being checked.",
+        what_you_can_do="Wait.", tone="info")),
+    S.REVALIDATING: ("fixing", ProgressOutcome(
+        title="Re-checking Airflow", what_happened="Live state is read again to make sure nothing changed.",
+        what_you_can_do="Wait.", tone="info")),
+    S.EXECUTING: ("fixing", ProgressOutcome(
+        title="Fixing", what_happened="Clearing exactly the approved task instances in the failed run.",
+        what_you_can_do="Wait.", tone="info")),
+    S.VERIFYING: ("verifying", ProgressOutcome(
+        title="Verifying", what_happened="Watching the cleared tasks and the run in Airflow.",
+        what_you_can_do="Wait; this ends at Healthy, or explains what went wrong.", tone="info")),
+    S.EXECUTION_UNCERTAIN: ("fixing", ProgressOutcome(
+        title="Outcome uncertain", what_happened="Airflow may or may not have received the clear (e.g. a timeout). "
+        "It is never sent twice.", what_you_can_do="Wait while the agent reads Airflow to find out.", tone="warn")),
+    S.RECONCILING: ("fixing", ProgressOutcome(
+        title="Finding out what happened", what_happened="Reading Airflow to see whether the clear took effect.",
+        what_you_can_do="Wait; if it cannot be determined, the incident is escalated to a person.", tone="warn")),
+    S.RESOLVED: ("healthy", ProgressOutcome(
+        title="Resolved", what_happened="The incident is closed.", what_you_can_do="Nothing.", tone="ok")),
+    S.RE_INVESTIGATING: ("verifying", ProgressOutcome(
+        title="Investigating again", what_happened="The rerun did not succeed, or a fix is being re-checked; fresh "
+        "evidence is being collected (bounded number of cycles).", what_you_can_do="Wait for the new diagnosis.",
+        tone="warn")),
+    S.ESCALATED: ("verifying", ProgressOutcome(
+        title="Needs a person", what_happened="The agent stopped and handed over (for example, recovery failed twice, "
+        "the outcome could not be verified, or this was a DRY_RUN).",
+        what_you_can_do="Read the timeline and evidence, fix what is needed in Airflow yourself, then close the "
+        "incident manually.", tone="bad")),
+    S.BLOCKED: ("fixing", ProgressOutcome(
+        title="Blocked (nothing was changed)", what_happened="A safety check failed (for example Airflow changed "
+        "since approval, Airflow was unavailable, or a rerun is not provably safe). Nothing ran.",
+        what_you_can_do="Read the block reason. Re-run triage once the situation is clear.", tone="bad")),
+    S.REJECTED: ("accepted", ProgressOutcome(
+        title="Rejected", what_happened="An approver rejected the plan. It will never run.",
+        what_you_can_do="Fix the issue yourself or re-run triage later.", tone="warn")),
+    S.EXPIRED: ("accepted", ProgressOutcome(
+        title="Approval window expired", what_happened="No decision was made in time. The plan will never run.",
+        what_you_can_do="Re-run triage to get a fresh plan if a retry is still wanted.", tone="warn")),
+    S.CANCELLED: ("accepted", ProgressOutcome(
+        title="Cancelled", what_happened="The plan was cancelled. It will never run.",
+        what_you_can_do="Re-run triage later if needed.", tone="warn")),
+    S.NO_ACTION_REQUIRED: ("solution_ready", ProgressOutcome(
+        title="Nothing to fix", what_happened="Nothing is broken (for example a later attempt already succeeded, or a "
+        "data-quality gate worked as designed).", what_you_can_do="Close the incident.", tone="ok")),
+    S.MANUAL_FIX_REQUIRED: ("solution_ready", ProgressOutcome(
+        title="Your fix is needed", what_happened="The cause needs a change only a person can make (code, data, "
+        "configuration or access).", what_you_can_do="Follow the steps on the Solution card, then click "
+        "I applied the fix.", tone="info")),
+    S.AWAITING_FIX_CONFIRMATION: ("accepted", ProgressOutcome(
+        title="Waiting to confirm your fix", what_happened="You said a fix was applied. Airflow does not show yet "
+        "that it worked.", what_you_can_do="Trigger a test run in Airflow (or wait for the next scheduled run), "
+        "then click Re-check. Nothing is re-run until the fix is confirmed and you approve.", tone="info")),
+}
+
+_ORDER = ("diagnosed", "solution_ready", "accepted", "fixing", "verifying", "healthy")
+_LABELS = {"diagnosed": "Diagnosed", "solution_ready": "Solution ready", "accepted": "Accepted / fix applied",
+           "fixing": "Fixing", "verifying": "Verifying", "healthy": "Healthy"}
+_STAGE_EVENTS: dict[str, tuple[AuditEventType, ...]] = {
+    "diagnosed": (E.ROOT_CAUSE_DETERMINED,),
+    "solution_ready": (E.SOLUTION_CARD_GENERATED,),
+    "accepted": (E.APPROVAL_GRANTED, E.FIX_APPLIED_ATTESTED),
+    "fixing": (E.POLICY_VALIDATED, E.LIVE_STATE_REVALIDATED, E.EXECUTION_QUEUED, E.EXECUTION_DISPATCHED),
+    "verifying": (E.VERIFICATION_STARTED,),
+    "healthy": (E.INCIDENT_RESOLVED,),
+}
+_FAILED_STATES = frozenset({S.BLOCKED, S.REJECTED, S.EXPIRED, S.CANCELLED, S.ESCALATED})
+_TERMINAL = frozenset({S.RESOLVED, S.ESCALATED, S.BLOCKED, S.REJECTED, S.EXPIRED, S.CANCELLED,
+                       S.NO_ACTION_REQUIRED, S.MANUAL_FIX_REQUIRED})
+
+
+def stage_of(state: IncidentState) -> str:
+    return _OUTCOMES[state][0]
+
+
+def _last(events: Sequence[AuditEvent], kinds: tuple[AuditEventType, ...]) -> datetime | None:
+    stamps = [e.timestamp for e in events if e.event_type in kinds]
+    return max(stamps) if stamps else None
+
+
+def build_progress(incident_id: str, state: IncidentState, events: Sequence[AuditEvent],
+                   plan: RemediationPlan | None) -> Progress:
+    reached, outcome = _OUTCOMES[state]
+    verified = plan is not None and plan.verification_status is VerificationStatus.VERIFIED
+    resolved_by_verification = state is S.RESOLVED and verified and plan is not None and plan.executed
+    healthy = resolved_by_verification and any(e.event_type is E.INCIDENT_RESOLVED for e in events)
+    dry_run = plan is not None and plan.execution_mode is ExecutionMode.DRY_RUN and any(
+        e.event_type is E.EXECUTION_DRY_RUN for e in events if e.remediation_id == plan.remediation_id)
+
+    if state is S.RESOLVED and not healthy:
+        reached = "verifying"
+        outcome = ProgressOutcome(
+            title="Closed manually" if any(e.event_type is E.MANUAL_CLOSE for e in events) else "Resolved",
+            what_happened="The incident was closed without a verified automatic recovery.",
+            what_you_can_do="Nothing, unless the pipeline fails again.", tone="ok")
+    if dry_run and state is not S.RESOLVED:
+        outcome = ProgressOutcome(
+            title="Dry run complete: nothing was changed",
+            what_happened="HEALING_EXECUTION_MODE is DRY_RUN, so the agent only recorded which task instances it "
+            "would have cleared.", what_you_can_do="Re-run the tasks yourself in Airflow, or ask an admin to enable "
+            "LIVE mode for this environment.", tone="warn")
+    if state is S.EXECUTION_UNCERTAIN or (plan is not None and plan.execution_status.value == "UNCERTAIN"):
+        healthy = False
+
+    reached_index = _ORDER.index(reached)
+    failed = state in _FAILED_STATES or dry_run
+    stages: list[ProgressStage] = []
+    for index, key in enumerate(_ORDER):
+        at = _last(events, _STAGE_EVENTS[key])
+        if key == "healthy":
+            status = StageStatus.DONE if healthy else (StageStatus.FAILED if failed and index == reached_index + 1
+                                                       else StageStatus.PENDING)
+            at = at if healthy else None
+        elif index < reached_index:
+            status = StageStatus.DONE if at is not None or index == 0 else StageStatus.SKIPPED
+        elif index == reached_index:
+            status = StageStatus.FAILED if failed else (StageStatus.DONE if state in _TERMINAL else StageStatus.CURRENT)
+        else:
+            status = StageStatus.PENDING
+        detail = ""
+        if key == "accepted" and any(e.event_type is E.FIX_APPLIED_ATTESTED for e in events):
+            detail = "fix applied by an engineer (attestation)"
+        stages.append(ProgressStage(key=key, label=_LABELS[key], status=status, at=at, detail=detail))
+    if healthy:
+        outcome = ProgressOutcome(title="Healthy", what_happened="The approved tasks were cleared, ran again and "
+                                  "succeeded; the run succeeded.", what_you_can_do="Nothing. " + STATE_ONLY_CAVEAT,
+                                  tone="ok")
+    return Progress(incident_id=incident_id, incident_state=state, stages=stages, outcome=outcome, healthy=healthy,
+                    active=state not in _TERMINAL and state is not S.AWAITING_APPROVAL
+                    and state is not S.AWAITING_FIX_CONFIRMATION, verification_caveat=STATE_ONLY_CAVEAT)

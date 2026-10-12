@@ -1,5 +1,6 @@
 # Phase 1 (core, security)
 pydantic>=2.7,<3
+cryptography>=43,<47   # Fernet encryption of stored connection credentials (Phase 7)
 sqlparse>=0.5
 python-dotenv>=1.0
 pytest>=8
@@ -9,6 +10,8 @@ fastapi>=0.110
 uvicorn>=0.29
 # Phase 3 (LLM provider)
 anthropic>=1.12,<2
+openai>=3.26,<4
 # Phase 5 (persistence, UI)
 sqlalchemy>=2.0,<3
-streamlit>=1.35
+psycopg[binary]>=3.2,<4   # PostgreSQL driver (DATABASE_URL=postgresql://...)
+streamlit>=1.65,<1.66   # the UI styling targets this release's DOM (data-testid hooks); re-check visuals before bumping

@@ -8,15 +8,21 @@ authenticated request (headers), never from a request body.
 - ``TokenAuthProvider``: opaque bearer tokens stored only as SHA-256 hashes in a
   ``PrincipalStore``. ``create_principal`` mints a token (shown once). An OIDC provider can be
   added later as another ``AuthProvider`` without touching approval code.
+- ``PasswordLogin``: optional sign-in for HUMAN token principals. Passwords are stored only as
+  salted scrypt hashes; a successful sign-in returns a short-lived session token (stored only as a
+  SHA-256 hash) that ``TokenAuthProvider`` accepts as a bearer token. Repeated failures lock the
+  account for a while. SERVICE principals never get passwords.
 
 A provider failure raises ``AuthProviderUnavailableError`` so callers fail closed (Rule 7).
 """
 
+import base64
 import hashlib
 import hmac
 import secrets
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from datetime import datetime, timedelta
 from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict
@@ -24,11 +30,22 @@ from pydantic import BaseModel, ConfigDict
 from core.config import ExecutionMode, Settings
 from core.logging_setup import get_logger
 from core.models.auth import Principal
+from core.models.base import utcnow
 from core.models.enums import PrincipalType, Role
 
 __all__ = [
     "AuthProvider",
     "AuthProviderUnavailableError",
+    "CredentialStore",
+    "InMemoryCredentialStore",
+    "LoginError",
+    "LoginResult",
+    "PasswordLogin",
+    "PasswordPolicyError",
+    "StoredCredential",
+    "StoredSession",
+    "hash_password",
+    "verify_password",
     "DemoAuthNotAllowedError",
     "DemoAuthProvider",
     "InMemoryPrincipalStore",
@@ -203,21 +220,241 @@ def create_principal(
     return principal, token
 
 
+# ----------------------------------------------------------------------------- password sign-in
+
+
+MIN_PASSWORD_LENGTH = 12
+_SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2**14, 8, 1
+
+
+def hash_password(password: str, *, salt: bytes | None = None) -> str:
+    """Salted scrypt hash, self-describing: ``scrypt$n$r$p$salt$hash`` (base64)."""
+    salt = salt or secrets.token_bytes(16)
+    digest = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=32)
+    b64 = base64.b64encode
+    return f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${b64(salt).decode()}${b64(digest).decode()}"
+
+
+def verify_password(password: str, encoded: str) -> bool:
+    try:
+        scheme, n, r, p, salt, digest = encoded.split("$")
+        if scheme != "scrypt":
+            return False
+        expected = base64.b64decode(digest)
+        actual = hashlib.scrypt(password.encode("utf-8"), salt=base64.b64decode(salt), n=int(n), r=int(r),
+                                p=int(p), dklen=len(expected))
+    except (ValueError, TypeError):
+        return False
+    return hmac.compare_digest(actual, expected)
+
+
+# Verified for unknown principals, so a missing account costs the same time as a wrong password.
+_DUMMY_HASH = hash_password("dummy-password-for-timing", salt=bytes(16))
+
+
+class StoredCredential(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    principal_id: str
+    password_hash: str
+    failed_attempts: int = 0
+    locked_until: datetime | None = None
+
+
+class StoredSession(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    session_hash: str
+    principal_id: str
+    created_at: datetime
+    expires_at: datetime
+    revoked: bool = False
+
+
+class CredentialStore(ABC):
+    """Persistence for password hashes and sign-in sessions (hashes only, never raw secrets)."""
+
+    @abstractmethod
+    def get_credential(self, principal_id: str) -> StoredCredential | None: ...
+
+    @abstractmethod
+    def save_credential(self, credential: StoredCredential) -> None: ...
+
+    @abstractmethod
+    def add_session(self, session: StoredSession) -> None: ...
+
+    @abstractmethod
+    def find_session(self, session_hash: str) -> StoredSession | None: ...
+
+    @abstractmethod
+    def revoke_session(self, session_hash: str) -> None: ...
+
+    @abstractmethod
+    def revoke_sessions_for(self, principal_id: str) -> None: ...
+
+
+class InMemoryCredentialStore(CredentialStore):
+    def __init__(self) -> None:
+        self.credentials: dict[str, StoredCredential] = {}
+        self.sessions: dict[str, StoredSession] = {}
+
+    def get_credential(self, principal_id: str) -> StoredCredential | None:
+        return self.credentials.get(principal_id)
+
+    def save_credential(self, credential: StoredCredential) -> None:
+        self.credentials[credential.principal_id] = credential
+
+    def add_session(self, session: StoredSession) -> None:
+        self.sessions[session.session_hash] = session
+
+    def find_session(self, session_hash: str) -> StoredSession | None:
+        return next((s for h, s in self.sessions.items() if hmac.compare_digest(h, session_hash)), None)
+
+    def revoke_session(self, session_hash: str) -> None:
+        if session_hash in self.sessions:
+            self.sessions[session_hash] = self.sessions[session_hash].model_copy(update={"revoked": True})
+
+    def revoke_sessions_for(self, principal_id: str) -> None:
+        for key, session in list(self.sessions.items()):
+            if session.principal_id == principal_id:
+                self.sessions[key] = session.model_copy(update={"revoked": True})
+
+
+class PasswordPolicyError(ValueError):
+    """The password cannot be set (policy, unknown principal, or a SERVICE principal)."""
+
+
+class LoginError(Exception):
+    """Sign-in refused. ``locked`` is True while the account is temporarily locked."""
+
+    def __init__(self, message: str, *, locked: bool = False, principal_known: bool = False) -> None:
+        super().__init__(message)
+        self.locked = locked
+        self.principal_known = principal_known
+
+
+class LoginResult(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    token: str
+    expires_at: datetime
+    principal: Principal
+
+
+class PasswordLogin:
+    """Password sign-in that yields short-lived session bearer tokens for HUMAN principals."""
+
+    def __init__(
+        self,
+        principals: PrincipalStore,
+        credentials: CredentialStore,
+        *,
+        session_ttl_minutes: int = 480,
+        max_failures: int = 5,
+        lockout_minutes: int = 15,
+        clock: Callable[[], datetime] = utcnow,
+    ) -> None:
+        self._principals = principals
+        self._credentials = credentials
+        self._ttl = timedelta(minutes=session_ttl_minutes)
+        self._max_failures = max_failures
+        self._lockout = timedelta(minutes=lockout_minutes)
+        self._clock = clock
+
+    def set_password(self, principal_id: str, password: str) -> None:
+        stored = self._principals.find_by_id(principal_id)
+        if stored is None:
+            raise PasswordPolicyError(f"unknown principal {principal_id!r}")
+        if stored.principal.principal_type is not PrincipalType.HUMAN:
+            raise PasswordPolicyError("SERVICE principals authenticate with API tokens only, never passwords")
+        if len(password) < MIN_PASSWORD_LENGTH:
+            raise PasswordPolicyError(f"password must be at least {MIN_PASSWORD_LENGTH} characters")
+        self._credentials.save_credential(StoredCredential(principal_id=principal_id,
+                                                           password_hash=hash_password(password)))
+        self._credentials.revoke_sessions_for(principal_id)  # a password change ends existing sessions
+
+    def login(self, principal_id: str, password: str) -> LoginResult:
+        stored = self._verify(principal_id, password)
+        now = self._clock()
+        token = secrets.token_urlsafe(32)
+        expires_at = now + self._ttl
+        self._credentials.add_session(StoredSession(session_hash=hash_token(token), principal_id=principal_id,
+                                                    created_at=now, expires_at=expires_at))
+        return LoginResult(token=token, expires_at=expires_at,
+                           principal=stored.principal.model_copy(update={"auth_method": "password"}))
+
+    def change_password(self, principal_id: str, current_password: str, new_password: str) -> None:
+        """Self-service change. The current password is checked under the same lockout rules as sign-in;
+        on success every session of the principal (including the caller's) is revoked."""
+        self._verify(principal_id, current_password)
+        if hmac.compare_digest(current_password.encode("utf-8"), new_password.encode("utf-8")):
+            raise PasswordPolicyError("the new password must differ from the current one")
+        self.set_password(principal_id, new_password)
+
+    def _verify(self, principal_id: str, password: str) -> StoredPrincipal:
+        """Check a password, counting failures towards the lockout. Raises LoginError when refused."""
+        now = self._clock()
+        stored = self._principals.find_by_id(principal_id)
+        credential = self._credentials.get_credential(principal_id)
+        if (stored is None or credential is None or stored.disabled
+                or stored.principal.principal_type is not PrincipalType.HUMAN):
+            verify_password(password, _DUMMY_HASH)
+            raise LoginError("invalid credentials", principal_known=stored is not None)
+        if credential.locked_until is not None and now < credential.locked_until:
+            raise LoginError("account temporarily locked after repeated failed sign-ins", locked=True,
+                             principal_known=True)
+        if not verify_password(password, credential.password_hash):
+            failures = credential.failed_attempts + 1
+            locked = failures >= self._max_failures
+            self._credentials.save_credential(credential.model_copy(update={
+                "failed_attempts": 0 if locked else failures,
+                "locked_until": now + self._lockout if locked else None}))
+            raise LoginError("invalid credentials", locked=locked, principal_known=True)
+        self._credentials.save_credential(credential.model_copy(update={"failed_attempts": 0, "locked_until": None}))
+        return stored
+
+    def logout(self, token: str) -> bool:
+        session_hash = hash_token(token)
+        if self._credentials.find_session(session_hash) is None:
+            return False
+        self._credentials.revoke_session(session_hash)
+        return True
+
+    def authenticate_session(self, token: str) -> Principal | None:
+        session = self._credentials.find_session(hash_token(token))
+        if session is None or session.revoked or self._clock() >= session.expires_at:
+            return None
+        stored = self._principals.find_by_id(session.principal_id)
+        if stored is None or stored.disabled or stored.principal.principal_type is not PrincipalType.HUMAN:
+            return None
+        return stored.principal.model_copy(update={"auth_method": "password"})
+
+
 class TokenAuthProvider(AuthProvider):
     name = "token"
 
-    def __init__(self, store: PrincipalStore) -> None:
+    def __init__(self, store: PrincipalStore, sessions: PasswordLogin | None = None) -> None:
         self._store = store
+        self._sessions = sessions
 
-    def authenticate(self, request: RequestLike) -> Principal | None:
+    @staticmethod
+    def bearer(request: RequestLike) -> str | None:
         header = _header(request, "authorization")
         if not header:
             return None
         scheme, _, token = header.partition(" ")
         if scheme.lower() != "bearer" or not token.strip():
             return None
+        return token.strip()
+
+    def authenticate(self, request: RequestLike) -> Principal | None:
+        token = self.bearer(request)
+        if token is None:
+            return None
         try:
-            stored = self._store.find_by_token_hash(hash_token(token.strip()))
+            stored = self._store.find_by_token_hash(hash_token(token))
+            if stored is None and self._sessions is not None:
+                return self._sessions.authenticate_session(token)  # a password sign-in session
         except Exception as exc:  # backend failure must fail closed, never authenticate
             _log.error("auth_store_unavailable", extra={"error": type(exc).__name__})
             raise AuthProviderUnavailableError("principal store unavailable") from exc

@@ -1,0 +1,108 @@
+"""SecretStore: how connection credentials are kept (Phase 7, X1).
+
+A credential field is stored in exactly one of two forms, never as plaintext:
+
+- an environment-variable reference, written ``env:VARIABLE_NAME`` by the person connecting. Only the
+  variable name is stored; the value is read from the server environment when a client is built.
+- Fernet ciphertext (AES-128-CBC + HMAC-SHA256, from the ``cryptography`` package), encrypted with the key
+  in SECRETS_ENCRYPTION_KEY. Without that key, literal credentials are refused.
+
+The sealed form is an opaque JSON string. Nothing in this module logs, prints or returns a credential
+except ``unseal``, which is called only when an HTTP client is constructed.
+"""
+
+import json
+import re
+from collections.abc import Mapping
+
+from cryptography.fernet import Fernet, InvalidToken
+
+ENV_PREFIX = "env:"
+_ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,127}$")
+FIELDS = ("username", "password", "token")
+
+
+class SecretStoreError(ValueError):
+    """A credential cannot be stored or recovered (message never contains the credential)."""
+
+
+class SecretStore:
+    def __init__(self, encryption_key: str | None, env: Mapping[str, str]) -> None:
+        self._env = env
+        self._fernet: Fernet | None = None
+        if encryption_key:
+            try:
+                self._fernet = Fernet(encryption_key.encode("ascii"))
+            except (ValueError, TypeError) as exc:
+                raise SecretStoreError("SECRETS_ENCRYPTION_KEY is not a valid Fernet key "
+                                       "(generate one with: python -m api.cli generate-secrets-key)") from exc
+
+    @property
+    def can_encrypt(self) -> bool:
+        return self._fernet is not None
+
+    @staticmethod
+    def generate_key() -> str:
+        return Fernet.generate_key().decode("ascii")
+
+    def seal(self, values: Mapping[str, str | None]) -> str:
+        """Seal username/password/token. Each non-empty value is an ``env:`` reference or a literal
+        that is encrypted. Returns the opaque string to persist."""
+        sealed: dict[str, dict[str, str]] = {}
+        for field in FIELDS:
+            value = values.get(field)
+            if not value:
+                continue
+            if value.startswith(ENV_PREFIX):
+                name = value[len(ENV_PREFIX):]
+                if not _ENV_NAME.match(name):
+                    raise SecretStoreError(f"{field}: environment reference must look like env:VARIABLE_NAME")
+                sealed[field] = {"env": name}
+            elif self._fernet is None:
+                raise SecretStoreError(f"{field}: set SECRETS_ENCRYPTION_KEY to store credentials, or use an "
+                                       "env:VARIABLE_NAME reference")
+            else:
+                sealed[field] = {"enc": self._fernet.encrypt(value.encode("utf-8")).decode("ascii")}
+        unknown = set(values) - set(FIELDS)
+        if unknown:
+            raise SecretStoreError(f"unknown credential fields {sorted(unknown)}")
+        return json.dumps(sealed, sort_keys=True)
+
+    def unseal(self, sealed: str) -> dict[str, str | None]:
+        """Recover the credentials for building an HTTP client. Missing env variables raise."""
+        try:
+            data = json.loads(sealed or "{}")
+        except ValueError as exc:
+            raise SecretStoreError("stored credentials are unreadable") from exc
+        out: dict[str, str | None] = dict.fromkeys(FIELDS)
+        for field, entry in data.items():
+            if field not in FIELDS or not isinstance(entry, dict):
+                raise SecretStoreError("stored credentials are malformed")
+            if "env" in entry:
+                value = self._env.get(entry["env"])
+                if not value:
+                    raise SecretStoreError(f"{field}: environment variable {entry['env']} is not set on the server")
+                out[field] = value
+            elif "enc" in entry:
+                if self._fernet is None:
+                    raise SecretStoreError("SECRETS_ENCRYPTION_KEY is not configured; encrypted credentials "
+                                           "cannot be used")
+                try:
+                    out[field] = self._fernet.decrypt(entry["enc"].encode("ascii")).decode("utf-8")
+                except InvalidToken as exc:
+                    raise SecretStoreError(f"{field}: cannot decrypt (wrong SECRETS_ENCRYPTION_KEY?)") from exc
+            else:
+                raise SecretStoreError("stored credentials are malformed")
+        return out
+
+    @staticmethod
+    def describe(sealed: str) -> str:
+        """'env_reference' when every stored field is an env reference, else 'encrypted' / 'none'."""
+        data = json.loads(sealed or "{}")
+        if not data:
+            return "none"
+        return "env_reference" if all("env" in entry for entry in data.values()) else "encrypted"
+
+    @staticmethod
+    def auth_kind(values: Mapping[str, str | None]) -> str:
+        return "token" if values.get("token") else "basic"

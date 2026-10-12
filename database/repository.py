@@ -6,6 +6,7 @@
   idempotency key is UNIQUE. If any part does not apply, the whole transaction rolls back.
 - ``SqlAuditStore`` implements ``AuditStore``: append and read only.
 - ``SqlPrincipalStore`` implements ``PrincipalStore``: token hashes only, never raw tokens.
+- ``SqlCredentialStore`` implements ``CredentialStore``: password hashes and session-token hashes only.
 - ``Repository`` holds pipelines, reports, evidence and feedback.
 """
 
@@ -14,7 +15,8 @@ from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import create_engine, func, select, update
+from pydantic import BaseModel
+from sqlalchemy import create_engine, func, make_url, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
@@ -26,14 +28,17 @@ from core.models.auth import Principal
 from core.models.base import utcnow
 from core.models.enums import ExecutionStatus, IncidentState, PrincipalType, Role
 from core.models.evidence import EvidenceItem
+from core.models.guided import AirflowConnectionView, SolutionCard
 from core.models.pipeline import PipelineRegistration
 from core.models.remediation import ApprovalRecord, RemediationPlan, compute_plan_hash
 from core.models.report import UniversalTriageReport
 from core.remediation.audit import AuditStore
 from database.models import (
+    AirflowConnectionRow,
     ApprovalRow,
     AuditRow,
     Base,
+    CredentialRow,
     EvidenceRow,
     ExecutionRow,
     FeedbackRow,
@@ -44,20 +49,46 @@ from database.models import (
     PlanRow,
     PrincipalRow,
     ReportRow,
+    SessionRow,
+    SolutionCardRow,
 )
-from security.auth import PrincipalStore, StoredPrincipal
+from security.auth import (
+    CredentialStore,
+    PrincipalStore,
+    StoredCredential,
+    StoredPrincipal,
+    StoredSession,
+)
 
 HALTED_FLAG = "healing_halted"
 
 
+def engine_url(url: str) -> str:
+    """Plain ``postgresql://`` / ``postgres://`` URLs use the installed psycopg 3 driver
+    (SQLAlchemy would otherwise look for psycopg2). Explicit ``+driver`` URLs are left alone."""
+    for prefix in ("postgresql://", "postgres://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url[len(prefix):]
+    return url
+
+
+def redacted(url: str) -> str:
+    """The URL with any password masked, safe for logs and CLI output."""
+    return make_url(engine_url(url)).render_as_string(hide_password=True)
+
+
 class Database:
     def __init__(self, url: str) -> None:
+        url = engine_url(url)
         kwargs: dict[str, Any] = {}
         if url.startswith("sqlite"):
             kwargs["connect_args"] = {"check_same_thread": False}
             if url in ("sqlite://", "sqlite:///:memory:"):
                 kwargs["poolclass"] = StaticPool
+        else:
+            kwargs["pool_pre_ping"] = True  # drop connections the server closed (restart, idle timeout)
         self.engine: Engine = create_engine(url, **kwargs)
+        self.dialect = self.engine.dialect.name
         self._sessions = sessionmaker(self.engine, expire_on_commit=False)
         Base.metadata.create_all(self.engine)
 
@@ -348,6 +379,53 @@ class SqlPrincipalStore(PrincipalStore):
             return [_stored(r).principal for r in s.scalars(select(PrincipalRow).order_by(PrincipalRow.principal_id))]
 
 
+class SqlCredentialStore(CredentialStore):
+    """Password hashes and sign-in sessions. Only hashes are stored; never a password or session token."""
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def get_credential(self, principal_id: str) -> StoredCredential | None:
+        with self._db.session() as s:
+            row = s.get(CredentialRow, principal_id)
+            if row is None:
+                return None
+            return StoredCredential(principal_id=row.principal_id, password_hash=row.password_hash,
+                                    failed_attempts=row.failed_attempts,
+                                    locked_until=datetime.fromisoformat(row.locked_until) if row.locked_until else None)
+
+    def save_credential(self, credential: StoredCredential) -> None:
+        with self._db.session() as s:
+            row = s.get(CredentialRow, credential.principal_id) or CredentialRow(principal_id=credential.principal_id)
+            row.password_hash = credential.password_hash
+            row.failed_attempts = credential.failed_attempts
+            row.locked_until = _iso(credential.locked_until) if credential.locked_until else None
+            s.add(row)
+
+    def add_session(self, session: StoredSession) -> None:
+        with self._db.session() as s:
+            s.add(SessionRow(session_hash=session.session_hash, principal_id=session.principal_id,
+                             created_at=_iso(session.created_at), expires_at=_iso(session.expires_at),
+                             revoked=session.revoked))
+
+    def find_session(self, session_hash: str) -> StoredSession | None:
+        with self._db.session() as s:
+            row = s.get(SessionRow, session_hash)
+            if row is None:
+                return None
+            return StoredSession(session_hash=row.session_hash, principal_id=row.principal_id,
+                                 created_at=datetime.fromisoformat(row.created_at),
+                                 expires_at=datetime.fromisoformat(row.expires_at), revoked=row.revoked)
+
+    def revoke_session(self, session_hash: str) -> None:
+        with self._db.session() as s:
+            s.execute(update(SessionRow).where(SessionRow.session_hash == session_hash).values(revoked=True))
+
+    def revoke_sessions_for(self, principal_id: str) -> None:
+        with self._db.session() as s:
+            s.execute(update(SessionRow).where(SessionRow.principal_id == principal_id).values(revoked=True))
+
+
 # ----------------------------------------------------------------------------- pipelines, reports, feedback
 
 
@@ -421,3 +499,67 @@ class Repository:
         with self._db.session() as s:
             rows = s.scalars(select(FeedbackRow).where(FeedbackRow.incident_id == incident_id).order_by(FeedbackRow.id))
             return [{"principal_id": r.principal_id, "created_at": r.created_at, **r.data} for r in rows]
+
+
+# ----------------------------------------------------------------------------- Phase 7: connections + cards
+
+
+class StoredConnection(BaseModel):
+    """A connection as persisted: the public view plus the sealed credential blobs (never plaintext)."""
+
+    view: AirflowConnectionView
+    read_secret: str
+    write_secret: str | None = None
+
+
+class ConnectionRepository:
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    @staticmethod
+    def _stored(row: AirflowConnectionRow) -> StoredConnection:
+        view = AirflowConnectionView(connection_id=row.connection_id, name=row.name, base_url=row.base_url,
+                                     api_version=row.api_version, environment=row.environment,
+                                     read_auth=row.read_auth, write_configured=bool(row.write_secret),
+                                     created_by=row.created_by, created_at=datetime.fromisoformat(row.created_at))
+        return StoredConnection(view=view, read_secret=row.read_secret, write_secret=row.write_secret)
+
+    def save(self, view: AirflowConnectionView, read_secret: str) -> None:
+        with self._db.session() as s:
+            s.add(AirflowConnectionRow(connection_id=view.connection_id, name=view.name, base_url=view.base_url,
+                                       api_version=view.api_version, environment=view.environment,
+                                       read_auth=view.read_auth, read_secret=read_secret, write_secret=None,
+                                       created_by=view.created_by, created_at=_iso(view.created_at)))
+
+    def get(self, connection_id: str) -> StoredConnection | None:
+        with self._db.session() as s:
+            row = s.get(AirflowConnectionRow, connection_id)
+            return None if row is None else self._stored(row)
+
+    def list(self) -> list[StoredConnection]:
+        with self._db.session() as s:
+            rows = s.scalars(select(AirflowConnectionRow).order_by(AirflowConnectionRow.created_at))
+            return [self._stored(r) for r in rows]
+
+    def set_write_secret(self, connection_id: str, sealed: str | None) -> None:
+        with self._db.session() as s:
+            row = s.get(AirflowConnectionRow, connection_id)
+            if row is None:
+                raise StoreError(f"unknown connection {connection_id}")
+            row.write_secret = sealed
+
+
+class CardRepository:
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def save(self, card: SolutionCard) -> None:
+        with self._db.session() as s:
+            s.add(SolutionCardRow(incident_id=card.incident_id, investigation_cycle=card.investigation_cycle,
+                                  created_at=_iso(card.created_at), data=card.model_dump(mode="json")))
+
+    def latest(self, incident_id: str) -> SolutionCard | None:
+        with self._db.session() as s:
+            row = s.scalars(select(SolutionCardRow).where(SolutionCardRow.incident_id == incident_id)
+                            .order_by(SolutionCardRow.id.desc()).limit(1)).first()
+            return None if row is None else SolutionCard.model_validate(row.data)

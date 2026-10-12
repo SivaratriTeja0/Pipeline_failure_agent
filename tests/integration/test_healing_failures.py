@@ -22,6 +22,7 @@ from core.models import (
 )
 from core.models.enums import StateMechanism
 from core.taxonomy import FailureCategory
+from demo.fake_airflow.state import simulate_test_run
 from demo.scenarios.registrations import SALES_ETL
 from tests.healing_helpers import HERO_RUN, build
 from tests.triage_helpers import default_conclusion_turn
@@ -211,15 +212,28 @@ def test_schema_drift_manual_fix_attested_then_rerun_after_approval():
     with pytest.raises(ForbiddenError):
         h.orch.fix_applied(h.incident_id, h.who("triage-bot"), "service cannot attest")
     h.clock.advance(600)
-    result = h.orch.fix_applied(h.incident_id, h.who("erin"), "Added amount_usd back to crm.orders view")
-    attestation = next(e for e in result.report.evidence if e.provenance.tool == "fix_applied")
-    assert attestation.reliability is Reliability.MEDIUM and attestation.temporal_label is TemporalLabel.CURRENT
-    assert result.plan is not None and result.plan.cause_cleared_evidence_ids == [attestation.evidence_id]
-    assert result.report.remediation_confidence.value == "MEDIUM"      # an attestation is not proof
-    assert h.state_of() == "AWAITING_APPROVAL" and h.clears() == []    # still needs explicit approval
-    assert "FIX_APPLIED" in h.audit_types()
+    # The attestation alone is not proof: the re-check finds no fresh evidence and nothing is planned or run.
+    first = h.orch.fix_applied(h.incident_id, h.who("erin"), "Added amount_usd back to crm.orders view")
+    assert first.check.verdict.value == "UNCONFIRMED" and first.reinvestigation is None
+    assert h.state_of() == "AWAITING_FIX_CONFIRMATION" and h.clears() == []
+    attestation = h.store.get_incident(h.incident_id).attestations[0]
+    assert attestation.reliability is Reliability.MEDIUM and attestation.provenance.tool == "fix_applied"
+    assert {"FIX_APPLIED_ATTESTED", "RECHECK_COMPLETED"} <= set(h.audit_types())
 
-    out = h.approve("alice", plan=h.store.get_plan(result.plan.remediation_id))
+    # Fresh evidence: the engineer's test run of the task succeeds in Airflow. Re-check confirms the fix.
+    simulate_test_run(h.state, "sales_etl", "load", succeeded=True, at=h.clock().isoformat())
+    h.clock.advance(60)
+    result = h.orch.recheck(h.incident_id, h.who("erin"))
+    assert result.check.verdict.value == "CONFIRMED"
+    plan = result.reinvestigation.plan
+    assert plan is not None and attestation.evidence_id not in plan.cause_cleared_evidence_ids
+    cleared_by = result.reinvestigation.report.evidence
+    assert all(next(e for e in cleared_by if e.evidence_id == i).category.value == "RUN_HISTORY"
+               for i in plan.cause_cleared_evidence_ids)
+    assert plan.remediation_confidence.value == "MEDIUM"                 # capped after a human fix
+    assert h.state_of() == "AWAITING_APPROVAL" and h.clears() == []     # still needs explicit approval
+
+    out = h.approve("alice", plan=h.store.get_plan(plan.remediation_id))
     assert out.incident_state is IncidentState.RESOLVED and len(h.clears()) == 1
 
 

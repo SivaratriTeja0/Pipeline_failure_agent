@@ -4,20 +4,33 @@
     python -m api.cli list-principals
     python -m api.cli disable-principal --id alice
     python -m api.cli set-roles --id alice --roles VIEWER
+    python -m api.cli set-password --id alice          (prompts; HUMAN principals only, for UI sign-in)
+    python -m api.cli export-labelled --out labelled.jsonl  (incidents engineers gave feedback on)
+    python -m api.cli generate-secrets-key               (a Fernet key for SECRETS_ENCRYPTION_KEY)
+    python -m api.cli db-check                             (which database DATABASE_URL points to, row counts)
+    python -m api.cli copy-db --from sqlite:///./triage.db (copy everything into an EMPTY DATABASE_URL)
 
-The bearer token is printed exactly once at creation; only its SHA-256 hash is stored. Uses
+The bearer token is printed exactly once at creation; only its SHA-256 hash is stored. Passwords are
+stored only as salted scrypt hashes; setting one ends that principal's existing sign-in sessions. Uses
 DATABASE_URL (default sqlite:///./triage.db).
 """
 
 import argparse
+import getpass
+import json
 import sys
+from pathlib import Path
 
 from dotenv import load_dotenv
 
 from core.config import Settings
 from core.models.enums import PrincipalType, Role
-from database.repository import Database, SqlPrincipalStore
-from security.auth import create_principal
+from core.models.report import UniversalTriageReport
+from database.repository import Database, Repository, SqlCredentialStore, SqlPrincipalStore, redacted
+from database.transfer import TransferError, copy_database, table_counts
+from evaluation.feedback import LABELS
+from security.secret_store import SecretStore
+from security.auth import PasswordLogin, PasswordPolicyError, create_principal
 
 
 def _roles(raw: str) -> frozenset[Role]:
@@ -25,6 +38,38 @@ def _roles(raw: str) -> frozenset[Role]:
         return frozenset(Role(r.strip().upper()) for r in raw.split(",") if r.strip())
     except ValueError as exc:
         raise SystemExit(f"invalid role in {raw!r}; valid: {[r.value for r in Role]}") from exc
+
+
+def labelled_case(report: UniversalTriageReport) -> dict:
+    """One evaluation case: what the agent concluded, and what the engineer said was true.
+
+    Evidence is summarised by category, signal and description only; raw log values stay in the database.
+    """
+    return {
+        "incident_id": report.incident_id, "pipeline_id": report.pipeline_id, "platform": report.platform,
+        "task_id": report.task_id, "execution_id": report.execution_id, "llm_mode": report.llm_mode.value,
+        "predicted": {"failure_category": report.failure_category.value,
+                      "failure_subcategory": report.failure_subcategory, "confidence": report.confidence.value,
+                      "root_cause": report.root_cause.text, "remediation_class": report.remediation_class.value,
+                      "rerun_safety": report.rerun_safety.value},
+        "label": {"feedback_status": report.feedback_status, "actual_root_cause": report.actual_root_cause,
+                  "human_note": report.human_note},
+        "evidence": [{"category": e.category.value, "normalized_signal": e.normalized_signal,
+                      "description": e.description, "reliability": e.reliability.value} for e in report.evidence],
+    }
+
+
+def _open(url: str, label: str) -> Database | None:
+    """Connect, or explain briefly. Driver errors are not printed: a mis-parsed URL can put part of the
+    password into the error text (e.g. as the 'host')."""
+    try:
+        return Database(url)
+    except Exception as exc:
+        print(f"cannot connect to the {label} database ({type(exc).__name__}).", file=sys.stderr)
+        if url.split("://", 1)[-1].count("@") > 1:
+            print("hint: the URL contains more than one '@'. Special characters in the user name or password must "
+                  "be percent-encoded: @ -> %40, : -> %3A, / -> %2F, # -> %23, ? -> %3F, % -> %25.", file=sys.stderr)
+        return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -41,9 +86,58 @@ def main(argv: list[str] | None = None) -> int:
     roles = sub.add_parser("set-roles")
     roles.add_argument("--id", required=True)
     roles.add_argument("--roles", required=True)
+    password = sub.add_parser("set-password")
+    password.add_argument("--id", required=True)
+    password.add_argument("--password-stdin", action="store_true", help="read the password from stdin")
+    export = sub.add_parser("export-labelled", help="write human-labelled incidents as JSONL evaluation cases")
+    export.add_argument("--out", required=True, type=Path)
+    sub.add_parser("generate-secrets-key", help="print a new Fernet key for SECRETS_ENCRYPTION_KEY")
+    sub.add_parser("db-check", help="connect to DATABASE_URL, create missing tables, print row counts")
+    copy = sub.add_parser("copy-db", help="copy all tables from another database into an empty DATABASE_URL")
+    copy.add_argument("--from", dest="source", required=True, help="source URL, e.g. sqlite:///./triage.db")
     args = parser.parse_args(argv)
 
-    store = SqlPrincipalStore(Database(Settings.from_env().database_url))
+    if args.command == "generate-secrets-key":
+        print(SecretStore.generate_key())
+        print("put it in .env as SECRETS_ENCRYPTION_KEY=...; losing it makes stored credentials unreadable",
+              file=sys.stderr)
+        return 0
+    url = Settings.from_env().database_url
+    if args.command == "copy-db":
+        if redacted(args.source) == redacted(url):
+            print("refused: source and DATABASE_URL are the same database", file=sys.stderr)
+            return 1
+        source, target = _open(args.source, "source"), _open(url, "DATABASE_URL")
+        if source is None or target is None:
+            return 1
+        try:
+            result = copy_database(source, target)
+        except TransferError as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 1
+        for name, n in result.rows.items():
+            print(f"  {name:<14} {n}")
+        print(f"copied {result.total} row(s) from {redacted(args.source)} to {redacted(url)}")
+        return 0
+    db = _open(url, "DATABASE_URL")
+    if db is None:
+        return 1
+    if args.command == "db-check":
+        if not db.ping():
+            print(f"cannot reach {redacted(url)}", file=sys.stderr)
+            return 1
+        print(f"connected: {redacted(url)} ({db.dialect})")
+        for name, n in table_counts(db).items():
+            print(f"  {name:<14} {n}")
+        return 0
+    if args.command == "export-labelled":
+        cases = [labelled_case(r) for r in Repository(db).latest_reports() if r.feedback_status in LABELS]
+        with args.out.open("w", encoding="utf-8") as fh:
+            for case in cases:
+                fh.write(json.dumps(case, sort_keys=True) + "\n")
+        print(f"wrote {len(cases)} labelled incident(s) to {args.out}")
+        return 0
+    store = SqlPrincipalStore(db)
     if args.command == "create-principal":
         principal, token = create_principal(store, args.id, PrincipalType(args.type), _roles(args.roles))
         print(f"created {principal.principal_id} ({principal.principal_type.value}, "
@@ -55,6 +149,20 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "disable-principal":
         store.update(args.id, disabled=True)
         print(f"disabled {args.id}")
+    elif args.command == "set-password":
+        if args.password_stdin:
+            secret = sys.stdin.readline().rstrip("\r\n")
+        else:
+            secret = getpass.getpass(f"New password for {args.id}: ")
+            if getpass.getpass("Repeat password: ") != secret:
+                print("passwords do not match", file=sys.stderr)
+                return 1
+        try:
+            PasswordLogin(store, SqlCredentialStore(db)).set_password(args.id, secret)
+        except PasswordPolicyError as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 1
+        print(f"password set for {args.id}; existing sign-in sessions were ended")
     else:
         store.update(args.id, roles=_roles(args.roles))
         print(f"updated roles for {args.id}")

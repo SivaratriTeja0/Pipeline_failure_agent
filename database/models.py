@@ -1,4 +1,4 @@
-"""SQLAlchemy models (SQLite by default, DATABASE_URL).
+"""SQLAlchemy models (SQLite by default; PostgreSQL via DATABASE_URL).
 
 Domain objects are stored as validated Pydantic JSON (``data``) next to the columns that queries and
 compare-and-set conditions need. Rows are re-validated through the Pydantic models when read, so a
@@ -104,7 +104,8 @@ class AuditRow(Base):
     __tablename__ = "audit_events"
 
     seq: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
-    incident_id: Mapped[str] = mapped_column(String(64), index=True)
+    # also holds non-incident keys such as "pipeline:<pipeline_id>" and "auth:<principal_id>"
+    incident_id: Mapped[str] = mapped_column(String(400), index=True)
     event_type: Mapped[str] = mapped_column(String(64))
     hash: Mapped[str] = mapped_column(String(64), unique=True)
     data: Mapped[dict] = mapped_column(JSON)
@@ -131,6 +132,29 @@ class PrincipalRow(Base):
     created_at: Mapped[str] = mapped_column(String(40))
 
 
+class CredentialRow(Base):
+    """Password sign-in for HUMAN principals: a salted scrypt hash only, never the password."""
+
+    __tablename__ = "credentials"
+
+    principal_id: Mapped[str] = mapped_column(ForeignKey("principals.principal_id"), primary_key=True)
+    password_hash: Mapped[str] = mapped_column(String(200))
+    failed_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+
+class SessionRow(Base):
+    """Sign-in sessions: the SHA-256 hash of the session token only, never the token."""
+
+    __tablename__ = "sessions"
+
+    session_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    principal_id: Mapped[str] = mapped_column(ForeignKey("principals.principal_id"), index=True)
+    created_at: Mapped[str] = mapped_column(String(40))
+    expires_at: Mapped[str] = mapped_column(String(40))
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
 class FlagRow(Base):
     """Operational switches persisted across restarts (e.g. the admin healing halt)."""
 
@@ -138,3 +162,33 @@ class FlagRow(Base):
 
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[str] = mapped_column(Text)
+
+
+class AirflowConnectionRow(Base):
+    """A connected Airflow (Phase 7, X1). Credentials are stored only sealed by security.secret_store:
+    env-variable references or Fernet ciphertext, never plaintext. Write credentials are separate and optional."""
+
+    __tablename__ = "airflow_connections"
+
+    connection_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    base_url: Mapped[str] = mapped_column(String(2048))
+    api_version: Mapped[str] = mapped_column(String(8))
+    environment: Mapped[str] = mapped_column(String(64))
+    read_auth: Mapped[str] = mapped_column(String(16))
+    read_secret: Mapped[str] = mapped_column(Text)
+    write_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[str] = mapped_column(String(40))
+
+
+class SolutionCardRow(Base):
+    """Solution cards (Phase 7, X3), one per investigation cycle. Read models only."""
+
+    __tablename__ = "solution_cards"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    incident_id: Mapped[str] = mapped_column(String(64), index=True)
+    investigation_cycle: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[str] = mapped_column(String(40))
+    data: Mapped[dict] = mapped_column(JSON)
