@@ -53,3 +53,12 @@ def test_image_ships_the_streamlit_config_but_never_its_secrets():
     dockerfile = (REPO / "Dockerfile").read_text(encoding="utf-8")
     assert "COPY .streamlit/config.toml ./.streamlit/config.toml" in dockerfile
     assert ".streamlit/secrets.toml" in (REPO / ".dockerignore").read_text(encoding="utf-8").split()
+
+
+def test_line_endings_are_normalized_and_shell_scripts_stay_lf():
+    """A-17: text files are LF in the repository; scripts run inside Linux containers are always LF."""
+    rules = (REPO / ".gitattributes").read_text(encoding="utf-8").splitlines()
+    assert "* text=auto" in rules and "*.sh text eol=lf" in rules
+    for script in REPO.rglob("*.sh"):
+        if ".venv" not in script.parts:
+            assert b"\r\n" not in script.read_bytes(), script

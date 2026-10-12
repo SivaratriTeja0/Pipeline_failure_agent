@@ -1,2 +1,5 @@
+# Normalize text files to LF in the repository, whatever core.autocrlf says on the machine.
+* text=auto
 # Shell scripts run inside Linux containers: always LF, whatever core.autocrlf says.
 *.sh text eol=lf
+*.png binary
