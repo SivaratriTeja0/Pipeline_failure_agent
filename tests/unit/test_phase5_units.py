@@ -47,10 +47,12 @@ def test_the_api_container_refuses_to_start_with_unsafe_configuration(env, messa
 
 
 def test_safe_defaults_start():
-    validate_startup(Settings.from_env({}))
+    defaults = Settings.from_env({})
+    assert validate_startup(defaults) is None  # does not raise
+    assert not defaults.healing_enabled and defaults.healing_execution_mode.value == "DRY_RUN" and defaults.demo_mode
     live = {"AUTH_PROVIDER": "token", "HEALING_EXECUTION_MODE": "LIVE", "DEMO_MODE": "false",
             "HEALING_ENABLED": "true", "AIRFLOW_WRITE_TOKEN": "x"}
-    validate_startup(Settings.from_env(live))
+    assert validate_startup(Settings.from_env(live)) is None
 
 
 # ---------------------------------------------------------------- notifications (Part Q)

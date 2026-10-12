@@ -53,7 +53,8 @@ def test_manifest_labels_fixture_provenance_honestly():
     ],
 )
 def test_fixtures_match_schema_models(name, model):
-    model.model_validate(fixture(name))
+    parsed = model.model_validate(fixture(name))
+    assert isinstance(parsed, model) and parsed.model_dump()
 
 
 def test_fixture_task_states_are_valid_enum_values():

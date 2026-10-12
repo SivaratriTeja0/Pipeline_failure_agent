@@ -26,7 +26,9 @@ LIVE_OK = {
 
 
 def test_live_with_everything_deliberately_set_is_accepted():
-    validate_startup(Settings.from_env(LIVE_OK))
+    settings = Settings.from_env(LIVE_OK)
+    assert validate_startup(settings) is None  # does not raise
+    assert settings.healing_execution_mode.value == "LIVE" and settings.healing_enabled and not settings.demo_mode
 
 
 @pytest.mark.parametrize(

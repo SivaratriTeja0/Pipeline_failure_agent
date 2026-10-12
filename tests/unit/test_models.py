@@ -48,7 +48,8 @@ def test_fact_and_inference_require_evidence(kind):
 
 
 def test_recommendation_may_have_no_evidence():
-    Claim(claim_id="c", text="t", kind=ClaimKind.RECOMMENDATION)
+    claim = Claim(claim_id="c", text="t", kind=ClaimKind.RECOMMENDATION)
+    assert claim.kind is ClaimKind.RECOMMENDATION and claim.evidence_ids == []
 
 
 def test_taxonomy_has_exactly_14_categories():
