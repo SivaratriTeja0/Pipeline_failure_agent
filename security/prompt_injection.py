@@ -59,7 +59,7 @@ def detect_injection(text: str) -> InjectionScanResult:
 
 
 _EVIDENCE_TAG = re.compile(r"<(/?)(\s*)(evidence)", re.I)
-_SAFE_ID = re.compile(r"^[A-Za-z0-9_.:\-]{1,128}$")
+_SAFE_ID = re.compile(r"^[A-Za-z0-9_.:\-]{1,128}\Z")  # \Z: "$" would accept a trailing newline
 
 
 def escape_delimiters(text: str) -> str:

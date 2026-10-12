@@ -11,9 +11,17 @@ PIPELINE_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,249}$"
 TASK_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,249}$"
 RUN_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:+\-]{0,249}$"
 
-PIPELINE_ID_RE = re.compile(PIPELINE_ID_PATTERN)
-TASK_ID_RE = re.compile(TASK_ID_PATTERN)
-RUN_ID_RE = re.compile(RUN_ID_PATTERN)
+
+def _python_re(pattern: str) -> re.Pattern[str]:
+    r"""Compile for Python's ``re``, where ``$`` also matches before a trailing newline (so "id\n" would
+    pass): the anchor becomes ``\Z``. The ``*_PATTERN`` strings keep ``$`` for Pydantic, whose regex engine has
+    no ``\Z`` and already treats ``$`` as the end of the text."""
+    return re.compile(pattern.removesuffix("$") + r"\Z")
+
+
+PIPELINE_ID_RE = _python_re(PIPELINE_ID_PATTERN)
+TASK_ID_RE = _python_re(TASK_ID_PATTERN)
+RUN_ID_RE = _python_re(RUN_ID_PATTERN)
 
 
 def utcnow() -> datetime:
