@@ -79,7 +79,7 @@ class PlanParameters(StrictModel):
     """Derived by code. ``only_failed`` is fixed to True."""
 
     only_failed: Literal[True] = True
-    include_downstream: bool = False
+    include_downstream: Literal[False] = False  # cascade symptoms are enumerated explicitly instead
     include_upstream: Literal[False] = False
     dry_run: bool = True
 

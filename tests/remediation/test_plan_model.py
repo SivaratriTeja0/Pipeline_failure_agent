@@ -87,7 +87,7 @@ HASH_MUTATIONS = {
     "target": {"target": PlanTarget(dag_id="sales_etl", dag_run_id="manual__2", task_id="load")},
     "task_instances_to_clear": {"task_instances_to_clear": [
         TaskInstanceRef(task_id="load", try_number=1, observed_state="failed")]},
-    "parameters": {"parameters": PlanParameters(include_downstream=True)},
+    "parameters": {"parameters": PlanParameters(dry_run=False)},  # include_downstream can no longer be True (A-09)
     "preconditions": {"preconditions": [Precondition(check="other", description="d")]},
     "conditions": {"conditions": [condition()]},
     "risk_level": {"risk_level": RiskLevel.HIGH},
@@ -97,6 +97,14 @@ HASH_MUTATIONS = {
     "remediation_confidence": {"remediation_confidence": ConfidenceLevel.MEDIUM},
     "execution_mode": {"execution_mode": ExecutionMode.LIVE},
 }
+
+
+def test_plan_parameters_can_never_expand_the_clear():
+    for flag in ("include_downstream", "include_upstream"):
+        with pytest.raises(ValidationError):
+            PlanParameters(**{flag: True})
+    with pytest.raises(ValidationError):
+        PlanParameters(only_failed=False)
 
 
 def test_every_hashed_field_has_a_mutation_case():
