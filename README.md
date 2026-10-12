@@ -721,7 +721,7 @@ Every demo runs in **DEMO MODE**: FAKE AIRFLOW (DEMO) in-process, the MOCK LLM, 
 | `python -m demo.scenarios.run_healing --live` | The hero in **LIVE mode against the in-process fake only**: dry-run listing, one clear, verification, RESOLVED |
 | `python -m demo.scenarios.run_all [S01 …]` | All 29 scenarios (Part R + guided fix) with what happened in each |
 | `python -m demo.scenarios.run_guided_fix [--live]` | The five guided-fix scenarios through the HTTP API (see [Guided fix for Ravi](#guided-fix-for-ravi)) |
-| `docker compose up --build` | API and UI in DEMO MODE on :8000 and :8501 |
+| `docker compose up --build` | API and UI in DEMO MODE on 127.0.0.1:8000 and 127.0.0.1:8501 (MOCK LLM, DRY_RUN; `.env` is not read) |
 
 ### Hero demo, step by step
 
@@ -850,6 +850,15 @@ python -m api.cli create-principal --id alice --type HUMAN --roles ENGINEER,APPR
 python -m api.cli set-password --id alice                                 # then sign in to the UI
 docker compose up --build                                                 # or both, in containers
 ```
+
+**Docker.** `docker compose up --build` publishes the API and UI on `127.0.0.1:8000` and `127.0.0.1:8501` only:
+with `AUTH_PROVIDER=demo` identity is a plain header, so the demo must never be reachable from the network. The
+containers do **not** read `.env` (which may hold real LLM keys); they always start in DEMO MODE with the MOCK LLM,
+DRY_RUN and SQLite in a volume. To change settings in the containers deliberately, put them in `.env.compose`
+(gitignored). `docker compose --profile demo up --build` also starts FAKE AIRFLOW (DEMO) as its own service; on
+Connect Airflow use the URL `http://fake-airflow:8081`, username `env:DEMO_AIRFLOW_USERNAME` and password
+`env:DEMO_AIRFLOW_PASSWORD` (placeholder values set in the compose file; `fake-airflow` is the only host on the
+SSRF allowlist). The plain URL `http://fake-airflow` (no port) is the API's built-in in-process fake.
 
 **DEMO CLOCK.** With the in-process fake Airflow, the API runs on a labeled DEMO CLOCK so the fixture timestamps line up. It starts at the demo scenario's "now" and advances in real time.
 
