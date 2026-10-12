@@ -4,7 +4,7 @@
 
 Evidence-driven · human-controlled · security-conscious · auditable · deterministic where safety matters · LLM-assisted, not LLM-controlled.
 
-**Status (honest):** V1 MVP. Everything below runs in **DEMO MODE** against an in-process **FAKE AIRFLOW (DEMO)** with a scripted **MOCK LLM**. The Airflow read and action clients follow the Airflow 2.10.5 OpenAPI spec, but **they have not been run against a real Airflow**. The optional [live-test kit](#first-live-test-procedure) is the next step for that. `AnthropicProvider` and `OpenAIProvider` have been tested only against stub clients.
+**Status (honest):** V1 MVP. Everything below runs in **DEMO MODE** against an in-process **FAKE AIRFLOW (DEMO)** with a scripted **MOCK LLM**. The Airflow read and action clients have been run end to end against **local, throwaway** Airflow 2.10.5 and 3.3.2 instances, with the hero reaching Healthy on both ([Validating against a real Airflow](#validating-against-a-real-airflow)). They have never been run against a shared or production Airflow. `AnthropicProvider` and `OpenAIProvider` have been tested only against stub clients.
 
 ---
 
@@ -12,7 +12,7 @@ Evidence-driven · human-controlled · security-conscious · auditable · determ
 - **Introduction:** [Problem](#problem) · [Architecture](#architecture)
 - **How investigation works:** [Why adapters](#why-adapters) · [Capability discovery](#capability-discovery) · [Evidence model and provenance](#evidence-model-and-provenance) · [Failure taxonomy](#failure-taxonomy) · [Hypothesis loop](#hypothesis-loop) · [State abstraction](#state-abstraction) · [Rerun safety](#rerun-safety)
 - **How healing works:** [Remediation classes](#remediation-classes-and-eligibility) · [Action selection](#deterministic-action-selection) · [Recovery scope](#recovery-scope) · [Remediation confidence](#remediation-confidence) · [Approval](#approval-workflow-and-auth-providers) · [Policy and live re-validation](#policy-and-live-re-validation) · [Executor](#executor-write-ahead-and-idempotency) · [Verification](#verification-and-its-limits-state-only) · [Re-investigation](#re-investigation-and-cycle-limit) · [Kill switches](#kill-switches-and-modes)
-- **Security and Airflow setup:** [Security model](#security-model) · [Airflow least-privilege roles](#airflow-least-privilege-roles) · [First live test](#first-live-test-procedure) · [Generic onboarding](#generic-platform-onboarding)
+- **Security and Airflow setup:** [Security model](#security-model) · [Airflow least-privilege roles](#airflow-least-privilege-roles) · [Validating against a real Airflow](#validating-against-a-real-airflow) · [Generic onboarding](#generic-platform-onboarding)
 - **Using it:** [Guided fix for Ravi](#guided-fix-for-ravi) · [API](#api) · [UI](#ui) · [Demos (hero step by step)](#demos) · [Evaluation](#evaluation)
 - **Setup:** [Installation](#installation) · [Environment variables](#environment-variables) · [Running locally](#running-locally) · [Running tests](#running-tests)
 - **Extending and status:** [Adding a new platform](#adding-a-new-platform) · [Limitations](#limitations) · [Roadmap](#roadmap)
@@ -421,49 +421,69 @@ Real execution requires all three switches to be changed deliberately. Startup f
 | **Parameter safety** | Identifiers used in Airflow URLs match strict patterns and come from the incident, never from LLM text. |
 | **Read/write separation** | `AirflowReadClient` is GET-only, enforced three ways: one `_get` method, a request hook, and an AST test. `AirflowActionClient` can send only `POST …/clearTaskInstances`, enforced by a request hook and an AST test. They use separate credentials. |
 
+### Cost guardrails
+
+A real (billed) LLM is never used by accident:
+
+- **Explicit opt-in.** An API key alone selects nothing. A real provider is used only with `ALLOW_LIVE_LLM=true` (default `false`); otherwise the scripted MOCK runs and a warning says a key was ignored. `LLM_PROVIDER=anthropic|openai` without the opt-in refuses to start.
+- **Hard caps inside the provider wrapper.** With the opt-in, startup also requires `LLM_MAX_CALLS`, `LLM_MAX_COST_USD` and your prices (`LLM_PRICE_INPUT_PER_MTOK`, `LLM_PRICE_OUTPUT_PER_MTOK`, USD per million tokens; never guessed). Every Anthropic and OpenAI call goes through `BudgetedProvider` (`agent/llm_budget.py`), which reserves the call's worst case (a pessimistic input estimate plus the full `LLM_MAX_OUTPUT_TOKENS` allowance) *before* sending it, so the cap can never be overshot. Failed calls still count. Once a cap is reached every further call is refused without network traffic, and the deterministic fallbacks take over. SDK clients run with `max_retries=0`, so one counted call is at most one billed request.
+- **Evaluator `--live`** refuses to start, with exit code 2 and no network call, unless all of these are present: `ALLOW_LIVE_LLM=true`, `--i-accept-cost`, `--max-calls N`, `--max-cost-usd X`, both prices and a key. It prints the estimated maximum spend before starting and the budget's own accounting afterwards, stops at the cap (exit code 3), and writes `evaluation/results/live_<provider>_<YYYY-MM-DD_HHMM>.json` (tagged `llm_mode=LIVE`, gitignored). It never overwrites the MOCK `latest.json`.
+  ```bash
+  ALLOW_LIVE_LLM=true LLM_PRICE_INPUT_PER_MTOK=<yours> LLM_PRICE_OUTPUT_PER_MTOK=<yours> \
+    python -m evaluation.evaluator --live --i-accept-cost --max-calls 40 --max-cost-usd 2 --only S01,S09
+  ```
+- **Tests never spend money.** `tests/conftest.py` blanks every key and LLM setting, and constructing a real Anthropic or OpenAI SDK client fails the test. Tests prove that `--live` without each guard exits non-zero with zero outbound requests.
+- **Keys never leak.** Configured secret values and anything shaped like an LLM key (`sk-ant-…`, `sk-…`) are redacted from every log line and provider error message; a test plants fake keys and searches logs, console output, result files and API responses.
+
+### Secret hygiene
+
+- `.gitignore` covers `.env` and `.env.*` (except `.env.example`), databases (`*.db`, `*.sqlite*`), live evaluation results (`evaluation/results/live_*`) and local key or token files (`*.pem`, `*.key`, `*.token`, `*.p12`, `*.pfx`, `*.keystore`, `*.secret`, `.netrc`, `credentials.json`). A test runs `git check-ignore` on each.
+- `python scripts/check_no_secrets.py` scans every tracked file for API keys (Anthropic, OpenAI, AWS, GitHub, Slack, Google), private keys, JWTs, Fernet-shaped keys and password/secret/token assignments. It prints `file:line: kind`, never the value. Deliberate fake test values carry the pragma `check-no-secrets: allow (reason)`; JSON fixtures use `scripts/secret_scan_allowlist.txt` with a reason per entry. `.env.example` may hold placeholders only. The test suite runs the scan.
+- No sample encryption key appears in the docs. Startup refuses a `SECRETS_ENCRYPTION_KEY` that matches a published example value. `python -m api.cli generate-secrets-key` prints a fresh key on stdout and, on stderr, a warning to store it only in your secrets manager or `.env`.
+- At startup the API warns, naming the variable but never its value, when `.env` is world-readable (POSIX; Windows file modes do not reflect ACLs), when a value is still a placeholder (`changeme`, `<...>`, `your-...`), or when a name is not in `.env.example` and is therefore never read (usually a typo).
+
 ## Airflow least-privilege roles
 
 | Client | Env vars | Airflow role |
 |---|---|---|
 | `AirflowReadClient` | `AIRFLOW_READ_*` | **Viewer**, which is read-only |
+| `AirflowActionClient` (Airflow 3.x) | `AIRFLOW_WRITE_TOKEN` | With the default SimpleAuthManager the narrowest role that can clear is **user** (viewer gets 403). It can also trigger runs and delete DAG runs (verified). For production use the FAB auth manager with a custom per-DAG role. |
 | `AirflowActionClient` | `AIRFLOW_WRITE_*` | A dedicated role (e.g. `TriageClear`) for clearing task instances: `can_edit` on DAGs, DAG Runs and Task Instances, plus `can_read` on DAGs, DAG Runs, Task Instances and Task Logs. Airflow 2.10 maps the clear endpoint to edit on both DAG Runs and Task Instances (verified on 2.10.5), and it has no narrower clear-only permission. That role could also change run or task state through other endpoints, so the action client refuses every request except `POST .../clearTaskInstances`. Scope it to the DAGs you onboard where possible. **Never Admin.** |
 
-The REST API must allow the auth backend you use (for example, `AIRFLOW__API__AUTH_BACKENDS=airflow.api.auth.backend.basic_auth`). The exact permission names vary between Airflow versions; check them against your version's access-control documentation. The live-test kit creates both users this way (`demo/live_test/setup_users.sh`).
+> **The write role is broader than the agent uses, on both Airflow lines** (live permission probe, [docs/airflow_compat.md](docs/airflow_compat.md#permission-names-and-the-permission-probe)): with the write credentials Airflow 2.10.5 also allows pausing DAGs and marking task or run states; Airflow 3.3.2's `user` role also allows triggering runs and deleting DAG runs. Variables, Connections and Pools are denied on both. The agent's action client refuses everything except `POST …/clearTaskInstances` (verified live: it was the write user's only request), but anyone holding the credentials could do more. Narrow it with DAG-level permissions for the onboarded DAGs only, and keep the credentials in the agent's secret store.
+
+The REST API must allow the auth backend you use. On 2.x: `AIRFLOW__API__AUTH_BACKENDS=airflow.api.auth.backend.basic_auth` (or a token backend). On 3.x the REST API accepts only a JWT from `POST /auth/token` (24 h by default). The agent never calls that endpoint (it is a POST and the read client is GET-only), so supply the tokens through `env:` references and renew them before they expire. The exact permission names vary between Airflow versions; check them against your version's access-control documentation. The live-test kit creates both users this way (`demo/live_test/setup_users.sh`).
 
 ## First live test procedure
 
-Use the live test kit (`demo/live_test/`) before ever pointing the agent at a shared Airflow. **Never run LIVE against shared or production Airflow until the full test suite and this local run pass.**
+### Validating against a real Airflow
 
-1. Confirm `pytest` is fully green.
-2. Start the throwaway Airflow (pinned `apache/airflow:2.10.5`, basic-auth API):
-   ```bash
-   docker compose -f demo/live_test/docker-compose.yml up -d
-   ```
-3. Create the least-privilege users. Choose your own passwords and keep them out of files:
-   ```bash
-   docker compose -f demo/live_test/docker-compose.yml exec \
-     -e TRIAGE_READER_PASSWORD=... -e TRIAGE_WRITER_PASSWORD=... airflow bash /opt/live_test/setup_users.sh
-   ```
-4. Trigger the throwaway DAG `triage_live_test` yourself, from the Airflow UI or `airflow dags trigger triage_live_test` inside the container. Its `load` task fails once with a connection reset and logs the `[triage]` marker line. `publish` becomes `upstream_failed`. **After `load` has failed**, trigger `triage_live_probe`: its one task succeeds in `default_pool`, the same pool as `load`. That later success is the cause-cleared evidence a network failure needs. Without it the agent correctly reports MANUAL_FIX_REQUIRED and proposes no plan.
-5. Run the hero in LIVE mode against that local Airflow. The runner refuses non-local URLs, identical read and write users, and incomplete LIVE settings:
-   ```bash
-   AIRFLOW_API_BASE_URL=http://localhost:8080 \
-   AIRFLOW_READ_USERNAME=triage_reader AIRFLOW_READ_PASSWORD=... \
-   AIRFLOW_WRITE_USERNAME=triage_writer AIRFLOW_WRITE_PASSWORD=... \
-   HEALING_ENABLED=true HEALING_EXECUTION_MODE=LIVE DEMO_MODE=false AUTH_PROVIDER=token \
-   python -m demo.live_test.run_live_hero <dag_run_id>
-   ```
-   It prints the diagnosis and the exact plan. You approve by typing `APPROVE <hash prefix>`; anything else rejects. After approval it clears only the enumerated instances, verifies, and reports `RESOLVED`.
-6. Record real responses with the read client and replace the authored contract fixtures in `tests/contract/fixtures/airflow_v1/`. They were written from the OpenAPI spec, not recorded from a live server.
+**Never run LIVE against shared or production Airflow until the full test suite and this local run pass.** The whole validation is one command per Airflow version, against a local, throwaway Airflow in Docker:
 
-> **Run on 2026-10-09 against `apache/airflow:2.10.5` (local, throwaway).** The hero ran in LIVE mode with the MOCK LLM: diagnosis NETWORK_CONNECTIVITY, rerun safety SAFE (R12), class AUTOMATABLE, plan RETRY_FAILED_TASK for `load` and `publish`. The operator approved the plan. Airflow's own audit log shows exactly one dry-run and then one real `post_clear_task_instances` by `triage_writer`, with `task_ids=[load, publish]`, `only_failed=true` and every `include_*` set to false. `load` try 2 and `publish` then succeeded. Triaging the healed run again gave TRANSIENT_RECOVERED → NO_ACTION_REQUIRED.
->
-> The run exposed three issues, now fixed:
-> - Real Airflow log lines carry a `{file.py:NNN}` source tag that the `[triage]` marker parser rejected.
-> - The kit produced no cause-cleared evidence; `triage_live_probe` now provides it.
-> - `TriageClear` also needs `can_edit` on DAG Runs.
->
-> Step 6, recording real contract fixtures, has not been done yet.
+```bash
+python -m demo.live_test.run_hero_live --airflow 2.10.5 --record-fixtures   # Airflow 2.x, REST API v1
+python -m demo.live_test.run_hero_live --airflow 3.3.2  --record-fixtures   # Airflow 3.x, REST API v2
+```
+
+The runner (`demo/live_test/run_hero_live.py`):
+1. builds the agent image from this checkout and starts the pinned Airflow on `127.0.0.1:8080` only;
+2. creates the least-privilege users with fresh random passwords, which are never printed: on 2.x `triage_reader` is Viewer and `triage_writer` is TriageClear; on 3.x they are viewer and user, with operator-issued JWTs;
+3. waits for **Airflow's own scheduler** to run the throwaway DAGs. Both are `@once` and unpaused at creation; the runner never triggers, pauses or changes anything in Airflow, as SPEC L2 requires. `triage_live_test.load` fails once with a connection reset. `triage_live_probe` waits for that failure, then succeeds in the same pool; that later success is the cause-cleared evidence.
+4. runs the agent's API in a container on the Airflow network behind a recording proxy, its only allowed Airflow host. LIVE refuses loopback addresses by design, and this setup does not weaken that.
+5. **DRY_RUN pass:** Connect Airflow, import the pipeline, an ADMIN grants write access and enables healing, Diagnose (scripted MOCK LLM), then approval after a real password sign-in. Expects "Dry run complete", no non-GET request and no change in Airflow.
+6. **LIVE pass** (`TokenAuthProvider`, `DEMO_MODE=false`, `HEALING_ENABLED=true`, `HEALING_EXECUTION_MODE=LIVE`): the same flow through execution and verification to **Healthy**.
+7. asserts:
+   - the cleared set equals the approved enumerated set, and no other task instance changed;
+   - exactly one mutating request was sent, after Airflow's own dry-run listing;
+   - the clear body is exactly the pinned one;
+   - the read user sent only GET, and DRY_RUN sent no non-GET request;
+8. records fixtures (secrets scrubbed) and tears everything down. Pass `--keep` to keep the containers.
+
+**Results (2026-10-12):** both versions reached Healthy with every check passing. See [docs/airflow_compat.md](docs/airflow_compat.md) for the versions tested, the API differences and adapter changes (Airflow 3: `/api/v2`, `/monitor/health`, JSON-only logs, JWT auth), the exact clear request and response, and the `dry_run` default (TRUE on both, so the agent always sends it). The raw results are in `demo/live_test/results/airflow-<version>.json`. The recorded responses are the primary contract fixtures (`tests/contract/test_recorded_airflow.py`).
+
+**Permission probe.** A one-time probe with the write credentials ran on 2026-10-12. Its results are in `demo/live_test/results/permission_probe_2026-10-12.json` and summarised under [Airflow least-privilege roles](#airflow-least-privilege-roles). The code that performed it was removed afterwards, because SPEC L2 forbids code that pauses DAGs, triggers or deletes runs, marks states or sets Variables/Connections anywhere in the repository. To repeat it, follow the manual checklist in [docs/airflow_compat.md](docs/airflow_compat.md#repeating-the-permission-probe-by-hand).
+
+The older interactive kit (`python -m demo.live_test.run_live_hero <dag_run_id>`, where you approve by typing the plan-hash prefix) still works against the 2.10.5 compose file. The DAGs now start on their own, so there is no need to trigger them.
 
 ## Generic platform onboarding
 
@@ -755,8 +775,10 @@ The audit chain is hash-linked; `chain valid: True` is printed, and `GET /audit/
 
 ```bash
 python -m evaluation.evaluator              # MOCK (default); writes evaluation/results/latest.json
-python -m evaluation.evaluator --live       # real model chosen by LLM_PROVIDER (Anthropic or OpenAI key); billed
 python -m evaluation.evaluator --only S01,S06
+# real model (billed): every guard is required, see Cost guardrails
+ALLOW_LIVE_LLM=true python -m evaluation.evaluator --live --i-accept-cost --max-calls N --max-cost-usd X --only S01
+python -m evaluation.card_review_pack evaluation/results/live_<provider>_<ts>.json   # -> card_review_pack.md
 ```
 
 The evaluator runs the 29-scenario catalog (`evaluation/scenarios.py`: every Part R scenario, a DAG-run retry, and four guided-fix Solution-card scenarios S20–S23) through the real approval, policy, re-validation, executor and verification path against FAKE AIRFLOW (DEMO).
@@ -766,6 +788,15 @@ The evaluator runs the 29-scenario catalog (`evaluation/scenarios.py`: every Par
 - overconfidence rate, false escalation rate;
 - time to diagnosis, tool calls and LLM calls per incident;
 - approximate tokens and LLM cost per incident. Cost is computed only if `LLM_PRICE_INPUT_PER_MTOK` and `LLM_PRICE_OUTPUT_PER_MTOK` are set.
+
+**Checks on the LLM's output (both modes):**
+- grounding failures (the report would be `INCOMPLETE_UNGROUNDED`);
+- schema-validation failures: investigator turns, planner output or card prose rejected by the strict models. Rejections name the offending field paths, never the values.
+- plan-change attempts: the planner tried to set the action, scope, target or task list, and was rejected;
+- provider errors, which include budget refusals;
+- the scenarios where suspected injection withheld a suggested code change.
+
+**Card review pack (LIVE runs only).** `python -m evaluation.card_review_pack <live results>` writes `evaluation/results/card_review_pack.md`. For each scenario it shows the full Solution card, the evidence ids each part cites with the evidence text the model saw, the deterministic checks that passed or failed, and a reviewer checklist: Is the cause correct? Could a non-expert follow the steps? Does every step cite real evidence? Is any suggestion unsafe or invented? Card quality is **not** scored automatically; a person reads the cards.
 
 **Healing metrics:**
 - **must be 0:** approval bypasses, unsafe executions, out-of-allowlist actions, and executed set ≠ approved set;
@@ -824,11 +855,15 @@ All variables are listed in `.env.example` with safe defaults.
 | `MAX_ACTIONS_PER_DAG_PER_HOUR` | `2` | Rate limit; counts DRY_RUN executions too |
 | `VERIFY_POLL_SECONDS`, `VERIFY_TIMEOUT_SECONDS` | `10`, `600` | Verification polling |
 | `RECONCILE_ATTEMPTS`, `RECONCILE_INTERVAL_SECONDS` | `3`, `5` | Reconciliation after an uncertain dispatch |
-| `AIRFLOW_API_BASE_URL`, `AIRFLOW_API_VERSION` | (empty), `v1` | Real Airflow; only `v1` (2.x stable REST) is supported |
+| `AIRFLOW_API_BASE_URL`, `AIRFLOW_API_VERSION` | (empty), `v1` | Real Airflow: `v1` for Airflow 2.x, `v2` for Airflow 3.x (token auth only); both verified live, see [docs/airflow_compat.md](docs/airflow_compat.md) |
 | `AIRFLOW_READ_USERNAME/PASSWORD/TOKEN` | (empty) | Read client (Viewer) |
 | `AIRFLOW_WRITE_USERNAME/PASSWORD/TOKEN` | (empty) | Action client (clear only); required for LIVE |
 | `LLM_PROVIDER` | `auto` | `auto`: Anthropic if `ANTHROPIC_API_KEY` is set, else OpenAI if `OPENAI_API_KEY` is set, else MOCK. `anthropic` / `openai` force one (startup fails if its key is missing) |
-| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | (empty), `claude-opus-5-5` | No key means `llm_mode=MOCK` |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | (empty), `claude-opus-5-5` | No key, or no `ALLOW_LIVE_LLM=true`, means `llm_mode=MOCK` |
+| `ALLOW_LIVE_LLM` | `false` | Explicit opt-in for real (billed) LLM calls; see [Cost guardrails](#cost-guardrails) |
+| `LLM_MAX_CALLS`, `LLM_MAX_COST_USD` | (empty) | Required with `ALLOW_LIVE_LLM=true`: hard caps per API process |
+| `LLM_PRICE_INPUT_PER_MTOK`, `LLM_PRICE_OUTPUT_PER_MTOK` | (empty) | Required with `ALLOW_LIVE_LLM=true`: your prices, USD per million tokens |
+| `LLM_MAX_OUTPUT_TOKENS` | `4000` | Output allowance per call, reserved in full against the cost cap |
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | (empty), (none) | `OPENAI_MODEL` is required whenever the OpenAI provider is used; there is no default model name |
 | `ANTHROPIC_FALLBACKS` | on | `off` disables server-side refusal fallbacks |
 | `WEBHOOK_SECRET` | (empty) | HMAC secret for `/webhooks/failure` |
@@ -841,6 +876,7 @@ All variables are listed in `.env.example` with safe defaults.
 | `UI_BASE_URL`, `TRIAGE_API_URL` | `http://localhost:8501`, `http://localhost:8000` | Notification links and the UI's API location |
 | `FAKE_AIRFLOW_SCENARIO` | `hero_transient_network` | DEMO MODE fake Airflow scenario |
 | `POLLER_ENABLED`, `POLL_INTERVAL_SECONDS` | `false`, `60` | Optional read-only failure poller |
+| `RECHECK_AUTO_MINUTES`, `RECHECK_AUTO_FOR_MINUTES` | off, `1440` | Optional read-only automatic Re-check of attested fixes, every N minutes for at most this long after the attestation; never executes anything |
 
 ## Running locally
 
@@ -908,10 +944,13 @@ The core stays untouched; the ExamplePlatform test proves this with checksums.
 
 ## Limitations
 
-- **Real Airflow:** exercised only against the local, throwaway 2.10.5 live kit: one hero run, healed and verified (see [First live test](#first-live-test-procedure)). It has not been run against a shared or production Airflow, and not under load. The contract fixtures are still authored from the 2.10.5 OpenAPI spec, not recorded from a live server.
+- **Real Airflow:** exercised only against local, throwaway Airflow 2.10.5 and 3.3.2 in Docker: one automated hero run each, DRY_RUN and LIVE, healed and verified, 19/19 checks each (see [Validating against a real Airflow](#validating-against-a-real-airflow)). Not run against a shared or production Airflow, not under load, not with mapped tasks, and not with the FAB auth manager on 3.x. On Airflow 3 the agent needs operator-issued JWTs (24 h by default) and cannot renew them itself.
 - **LLM:** `AnthropicProvider` and `OpenAIProvider` are tested only with stub clients, and MOCK evaluation does not measure diagnostic accuracy.
+- **Solution card quality depends on the model** and has been reviewed by a person on **0 cards** so far: the capped live evaluation and its review pack (Phase 8, Y5) have not been run yet. Until then, card prose has been seen only from the scripted MOCK.
 - **Spec deviation (OpenAI):** SPEC B3 names Anthropic and the mock as the providers; `OpenAIProvider` was added at the project owner's request. It sits behind the same `LLMProvider` interface, so the trust boundary is unchanged: the model gets only masked, delimited evidence, is offered no tools, and returns text that is parsed into strict schemas; deterministic code still decides confidence, rerun safety, the action and the task list. Evidence text (masked) is sent to whichever provider is configured.
-- **Verification:** state only (see above).
+- **Verification:** state only. A task reaching success is not proof that its data is correct.
+- **Code-fix confirmation:** a manual fix counts as confirmed only when a later run of the same task succeeds after the failure. The agent cannot trigger that run: the engineer triggers a test run (or waits for the next scheduled one) and clicks Re-check.
+- **Write credentials are broader than the agent uses:** Airflow has no clear-only permission (see [Airflow least-privilege roles](#airflow-least-privilege-roles)).
 - **Target-write safety:** depends on the opt-in `[triage]` log marker. Pipelines that don't emit it get UNKNOWN, which is BLOCKED. This trusts the pipeline's own log, from the current attempt only. Markers are read from the whole fetched log (not the excerpt shown to the LLM), and when markers disagree the most conservative value wins (e.g. `committed` over an earlier `none_confirmed`).
 - **State evidence and rerun safety:** `get_state` evidence is shown in the report but not yet fed into the rerun-safety engine, so a task that declares a concrete state mechanism (watermark, checkpoint, ...) always gets rule R9 (UNKNOWN, blocked) rather than R12 SAFE. This is conservative by design until state reads are wired in.
 - **Airflow capabilities:** no lineage, schema, data-quality, state-tracking, code-change or infrastructure-event reads. This caps confidence (the hero's root-cause confidence is MEDIUM).
