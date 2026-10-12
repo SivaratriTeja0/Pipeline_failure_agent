@@ -844,8 +844,8 @@ All variables are listed in `.env.example` with safe defaults.
 ## Running locally
 
 ```bash
-uvicorn api.main:app --port 8000                                          # API (validated at startup)
-TRIAGE_API_URL=http://localhost:8000 streamlit run frontend/streamlit_app.py   # UI on :8501
+python -m uvicorn api.main:app --port 8000                                # API (validated at startup)
+TRIAGE_API_URL=http://localhost:8000 python -m streamlit run frontend/streamlit_app.py   # UI on :8501
 python -m api.cli create-principal --id alice --type HUMAN --roles ENGINEER,APPROVER   # token auth
 python -m api.cli set-password --id alice                                 # then sign in to the UI
 docker compose up --build                                                 # or both, in containers
@@ -859,6 +859,8 @@ DRY_RUN and SQLite in a volume. To change settings in the containers deliberatel
 Connect Airflow use the URL `http://fake-airflow:8081`, username `env:DEMO_AIRFLOW_USERNAME` and password
 `env:DEMO_AIRFLOW_PASSWORD` (placeholder values set in the compose file; `fake-airflow` is the only host on the
 SSRF allowlist). The plain URL `http://fake-airflow` (no port) is the API's built-in in-process fake.
+
+**"Not Found" on a page / version warning.** `/health` reports the API build (`api_version`), and the UI warns when it differs from the build it expects. A page saying the API "has no route" means an older API process is still answering on `TRIAGE_API_URL`: stop it and start the API again from this code. Use `python -m uvicorn` and `python -m streamlit`: they keep working if the virtual environment folder is moved, while the `uvicorn.exe` / `streamlit.exe` launchers keep the path they were installed with.
 
 **DEMO CLOCK.** With the in-process fake Airflow, the API runs on a labeled DEMO CLOCK so the fixture timestamps line up. It starts at the demo scenario's "now" and advances in real time.
 

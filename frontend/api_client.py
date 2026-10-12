@@ -6,11 +6,39 @@ from typing import Any
 import httpx
 
 
+# The API build this UI was written against (api/routes.py API_VERSION). An older API process lacks routes
+# the UI calls, which used to surface only as "API refused (404): Not Found" (audit finding A-01).
+EXPECTED_API_VERSION = "0.7.0"
+
+
 class ApiError(RuntimeError):
-    def __init__(self, status: int, detail: str) -> None:
+    def __init__(self, status: int, detail: str, path: str = "") -> None:
         super().__init__(f"{status}: {detail}")
         self.status = status
         self.detail = detail
+        self.path = path
+
+    @property
+    def route_missing(self) -> bool:
+        """FastAPI's unmatched-route reply. A missing *resource* always carries a specific detail instead."""
+        return self.status == 404 and self.detail == "Not Found"
+
+    def describe(self, api_url: str) -> str:
+        if self.route_missing:
+            return (f"The API at {api_url} has no route {self.path or '(unknown)'}: it is probably an older build "
+                    "that is still running. Restart the API from this version of the code "
+                    "(python -m uvicorn api.main:app --port 8000), then reload this page.")
+        return f"API refused ({self.status}): {self.detail}"
+
+
+def version_warning(health: dict[str, Any], api_url: str) -> str | None:
+    """A warning when /health shows a different (or no) API build than this UI expects; None when they match."""
+    reported = health.get("api_version")
+    if reported == EXPECTED_API_VERSION:
+        return None
+    seen = f"reports version {reported}" if reported else "does not report a version (an older build)"
+    return (f"The API at {api_url} {seen}; this UI expects {EXPECTED_API_VERSION}. Some pages may fail with "
+            "'Not Found'. Restart the API from this version of the code.")
 
 
 class TriageApi:
@@ -30,7 +58,7 @@ class TriageApi:
                 detail = response.json().get("detail", response.text)
             except ValueError:
                 detail = response.text
-            raise ApiError(response.status_code, str(detail))
+            raise ApiError(response.status_code, str(detail), response.request.url.path)
         return response.json()
 
     def get(self, path: str, **params: Any) -> Any:

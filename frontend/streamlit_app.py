@@ -18,7 +18,7 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ui_kit as ui  # noqa: E402
-from api_client import ApiError, TriageApi  # noqa: E402
+from api_client import ApiError, TriageApi, version_warning  # noqa: E402
 from report_export import incident_markdown  # noqa: E402
 
 PAGES = ["Overview", "Connect Airflow", "Failed Runs", "Pipelines", "Register Pipeline", "Run Triage",
@@ -53,7 +53,7 @@ def call(fn, *args: Any) -> Any:
             # The session expired or was revoked: back to the sign-in page instead of a wall of 401s.
             sign_out_locally("Your session expired or was revoked. Please sign in again.")
             st.rerun()
-        st.error(f"API refused ({exc.status}): {exc.detail}")
+        st.error(exc.describe(API_URL))
     except Exception as exc:  # network errors: show, never crash the page
         st.error(f"API unreachable at {API_URL}: {type(exc).__name__}")
     return None
@@ -1006,7 +1006,7 @@ def page_failed_runs(api: TriageApi) -> None:
             sign_out_locally("Your session expired or was revoked. Please sign in again.")
             st.rerun()
         else:
-            st.error(f"API refused ({exc.status}): {exc.detail}")
+            st.error(exc.describe(API_URL))
         return
     except Exception as exc:
         st.error(f"API unreachable at {API_URL}: {type(exc).__name__}")
@@ -1100,10 +1100,10 @@ def solution_card(api: TriageApi, incident_id: str) -> None:
     try:
         solution = api.get(f"/incidents/{incident_id}/solution")
     except ApiError as exc:
-        if exc.status == 404:
+        if exc.status == 404 and not exc.route_missing:
             ui.empty("No solution card", "This incident was diagnosed before solution cards existed.", "lightbulb")
             return
-        st.error(f"API refused ({exc.status}): {exc.detail}")
+        st.error(exc.describe(API_URL))
         return
     card = solution["card"]
     if msg := st.session_state.pop("accept_result", None):
@@ -1641,6 +1641,8 @@ def main() -> None:
         st.error(f"API unreachable at {API_URL}: {type(exc).__name__}")
         return
     st.session_state["health"] = health
+    if stale := version_warning(health, API_URL):
+        st.warning(stale, icon=":material/update:")
     if health.get("banners", {}).get("auth_provider") != "demo" and not st.session_state.get("token"):
         page_login(health)
         return

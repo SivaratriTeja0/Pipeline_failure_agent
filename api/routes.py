@@ -63,6 +63,8 @@ from security.secret_store import SecretStoreError
 from tools.invoker import tool_availability
 
 _log = get_logger(__name__)
+# Build version reported by /health so a UI can tell it is talking to an older API process (A-01).
+API_VERSION = "0.7.0"
 READERS = frozenset(Role)
 ENGINEERS = frozenset({Role.ENGINEER, Role.ADMIN})
 
@@ -168,7 +170,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         if poller is not None:
             poller.stop()
 
-    app = FastAPI(title="Pipeline Failure Triage & Human-Approved Self-Healing", version="0.5.0", lifespan=lifespan)
+    app = FastAPI(title="Pipeline Failure Triage & Human-Approved Self-Healing", version=API_VERSION, lifespan=lifespan)
     app.state.container = container
     c = container
 
@@ -299,7 +301,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
 
     @app.get("/health")
     def health() -> dict[str, Any]:
-        return {"status": "ok" if c.db.ping() else "degraded", "database": c.db.ping(),
+        return {"status": "ok" if c.db.ping() else "degraded", "database": c.db.ping(), "api_version": API_VERSION,
                 "banners": c.banners().model_dump(mode="json"),
                 "platforms": sorted(c.orchestrators),
                 "server_time": c.clock().isoformat()}  # the clock expiry is enforced against (DEMO CLOCK in demo)
