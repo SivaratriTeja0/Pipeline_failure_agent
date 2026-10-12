@@ -380,13 +380,21 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                        payload={"sessions_revoked": True})
         return {"changed": True, "signed_out": True}
 
+    def auth_provider_ok() -> bool:
+        """Probe the auth backend (A-12): a lookup of a principal that cannot exist must answer, not fail."""
+        try:
+            c.auth.lookup("__auth_health_probe__")
+        except AuthProviderUnavailableError:
+            return False
+        return True
+
     @app.get("/settings")
     def settings_view(principal: Principal = reader) -> dict[str, Any]:
         s = c.settings
         return {"banners": c.banners().model_dump(mode="json"),
                 "kill_switches": {"HEALING_ENABLED": s.healing_enabled, "halted": c.store.is_halted()},
                 "execution_mode": s.healing_execution_mode.value, "auth_provider": s.auth_provider.value,
-                "auth_provider_ok": True, "demo_mode": s.demo_mode,
+                "auth_provider_ok": auth_provider_ok(), "demo_mode": s.demo_mode,
                 "limits": {"MAX_HEALING_CYCLES": s.max_healing_cycles, "APPROVAL_TTL_MINUTES": s.approval_ttl_minutes,
                            "HIGH_RISK_APPROVALS": s.high_risk_approvals, "MAX_TASKS_CLEARED": s.max_tasks_cleared,
                            "MAX_ACTIONS_PER_DAG_PER_HOUR": s.max_actions_per_dag_per_hour},
