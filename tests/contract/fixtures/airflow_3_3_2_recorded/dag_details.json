@@ -1,0 +1,70 @@
+{
+  "active_runs_count": 0,
+  "allowed_run_types": null,
+  "asset_expression": null,
+  "bundle_name": "dags-folder",
+  "bundle_version": null,
+  "catchup": false,
+  "concurrency": 16,
+  "dag_display_name": "triage_live_test",
+  "dag_id": "triage_live_test",
+  "dag_run_timeout": null,
+  "default_args": {
+    "retries": 0
+  },
+  "description": null,
+  "doc_md": null,
+  "end_date": null,
+  "file_token": "<REDACTED: signed with the instance secret key>",
+  "fileloc": "/opt/airflow/dags/triage_live_test.py",
+  "has_import_errors": false,
+  "has_task_concurrency_limits": false,
+  "is_backfillable": false,
+  "is_favorite": false,
+  "is_paused": false,
+  "is_paused_upon_creation": null,
+  "is_stale": false,
+  "last_expired": null,
+  "last_parse_duration": 0.1478324600011547,
+  "last_parsed": "2026-10-12T14:33:10.701112Z",
+  "last_parsed_time": "2026-10-12T14:33:05.157075Z",
+  "latest_dag_version": {
+    "bundle_name": "dags-folder",
+    "bundle_url": null,
+    "bundle_version": null,
+    "created_at": "2026-10-12T14:32:34.376711Z",
+    "dag_display_name": "triage_live_test",
+    "dag_id": "triage_live_test",
+    "id": "01a13087-9548-7b6c-95f5-1f63a7fe8864",
+    "version_number": 1
+  },
+  "max_active_runs": 16,
+  "max_active_tasks": 16,
+  "max_consecutive_failed_dag_runs": 0,
+  "next_dagrun_data_interval_end": null,
+  "next_dagrun_data_interval_start": null,
+  "next_dagrun_logical_date": null,
+  "next_dagrun_run_after": null,
+  "owner_links": {},
+  "owners": [
+    "airflow"
+  ],
+  "params": {},
+  "relative_fileloc": "triage_live_test.py",
+  "render_template_as_native_obj": false,
+  "rerun_with_latest_version": null,
+  "start_date": "2026-01-01T00:00:00Z",
+  "tags": [
+    {
+      "dag_display_name": "triage_live_test",
+      "dag_id": "triage_live_test",
+      "name": "triage-live-test"
+    }
+  ],
+  "template_search_path": null,
+  "timetable_description": "Once, as soon as possible",
+  "timetable_partitioned": false,
+  "timetable_periodic": false,
+  "timetable_summary": "@once",
+  "timezone": "UTC"
+}

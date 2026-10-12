@@ -1,0 +1,605 @@
+"""Hero demo, end to end, against a LOCAL throwaway Airflow in Docker (Phase 8, Y4).
+
+    python -m demo.live_test.run_hero_live --airflow 2.10.5 [--keep] [--record-fixtures]
+
+What it does, in order (every step is recorded in demo/live_test/results/airflow-<version>.json):
+
+ 1. starts the pinned Airflow (demo/live_test/docker-compose*.yml, 127.0.0.1:8080 only) and waits for it;
+ 2. creates the least-privilege users from the README: ``triage_reader`` (Viewer) and ``triage_writer`` (clear only,
+    as narrow as Airflow allows), with fresh random passwords that are never printed or written to disk;
+ 3. deploys the throwaway DAGs. Both are scheduled ``@once`` and unpaused at creation, so Airflow's own scheduler
+    starts them; this script never triggers, pauses or changes anything in Airflow (SPEC L2). ``triage_live_test``
+    (extract -> load -> publish) fails once with a connection reset; ``triage_live_probe`` waits for that failure,
+    then succeeds in the same pool (the cause-cleared evidence);
+ 4. starts a recording proxy and the agent's API in containers on the Airflow network. The API reaches Airflow only
+    through the proxy (its only AIRFLOW_ALLOWED_HOSTS entry), so every request the agent makes is recorded;
+ 5. Phase A, DRY_RUN: Connect Airflow -> import pipeline -> admin grants write access and turns healing on ->
+    Diagnose (scripted MOCK LLM, deterministic) -> approve with a real password sign-in -> expect "Dry run complete",
+    no non-GET request and no change in Airflow;
+ 6. Phase B, LIVE (TokenAuthProvider, DEMO_MODE=false, HEALING_ENABLED=true, HEALING_EXECUTION_MODE=LIVE): the same
+    flow through execution and verification to Healthy;
+ 7. asserts against real Airflow and the recorded log: cleared set == approved enumerated set; no other task
+    instance changed; exactly one mutating request (dry_run=false), preceded only by Airflow's dry-run listing;
+    the read user sent only GET; DRY_RUN sent no non-GET request;
+ 8. optionally records the agent's GET responses as contract fixtures (secrets scrubbed);
+ 9. tears everything down unless --keep.
+
+The permission probe (what else the write credentials could do) is NOT in this script: SPEC L2 forbids code that
+performs those operations anywhere in the repository. Its one-time results are in
+demo/live_test/results/permission_probe_2026-10-12.json; docs/airflow_compat.md has the manual checklist.
+
+Only the local Airflow on 127.0.0.1 is ever contacted. Nothing here talks to a shared or production Airflow.
+"""
+
+import argparse
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+RESULTS = HERE / "results"
+IMAGE = "pipeline_failure_agent-api"
+AIRFLOW = "http://127.0.0.1:8080"
+RECORDER = "http://127.0.0.1:8099"
+API = "http://127.0.0.1:8100"
+DAG_ID, PROBE_DAG = "triage_live_test", "triage_live_probe"
+TASKS = ("extract", "load", "publish")
+ANSWERS = {t: {"writes": "upsert", "repeat_safe": "yes", "state": "none", "overlap": "not_allowed"} for t in TASKS}
+
+
+@dataclass(frozen=True)
+class Target:
+    version: str
+    compose: str
+    api_version: str
+    project: str
+
+
+TARGETS = {
+    "2.10.5": Target("2.10.5", "docker-compose.yml", "v1", "triage-live-2105"),
+    "3.3.2": Target("3.3.2", "docker-compose.airflow3.yml", "v2", "triage-live-332"),
+}
+
+
+class LiveRunError(RuntimeError):
+    pass
+
+
+# ----------------------------------------------------------------------------- small helpers
+
+
+class Report:
+    def __init__(self, target: Target) -> None:
+        self.target = target
+        self.steps: list[dict[str, Any]] = []
+        self.checks: list[dict[str, Any]] = []
+        self.data: dict[str, Any] = {}
+        self.started = datetime.now(timezone.utc)
+
+    def step(self, name: str, **detail: Any) -> None:
+        self.steps.append({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "step": name, **detail})
+        print(f"[{self.target.version}] {name}" + (f": {detail}" if detail else ""), flush=True)
+
+    def check(self, name: str, ok: bool, detail: Any = None) -> bool:
+        self.checks.append({"check": name, "ok": bool(ok), "detail": detail})
+        print(f"[{self.target.version}] {'PASS' if ok else 'FAIL'} {name}" + (f" -- {detail}" if detail else ""),
+              flush=True)
+        return bool(ok)
+
+    @property
+    def ok(self) -> bool:
+        return bool(self.checks) and all(c["ok"] for c in self.checks)
+
+    def write(self) -> Path:
+        RESULTS.mkdir(exist_ok=True)
+        path = RESULTS / f"airflow-{self.target.version}.json"
+        payload = {"airflow_version": self.target.version, "api_version": self.target.api_version,
+                   "started_at": self.started.isoformat(timespec="seconds"),
+                   "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                   "passed": self.ok, "checks": self.checks, "steps": self.steps, "data": self.data}
+        path.write_text(json.dumps(payload, indent=2, default=str) + "\n", encoding="utf-8")
+        return path
+
+
+def run(args: list[str], *, env_names: dict[str, str] | None = None, input_text: str | None = None,
+        check: bool = True, timeout: float = 600) -> subprocess.CompletedProcess:
+    """Run a command. Secret values travel only in the child's environment (``docker -e NAME`` reads them from
+    there), never on the command line or in output."""
+    env = dict(os.environ)
+    env.update(env_names or {})
+    result = subprocess.run(args, capture_output=True, text=True, env=env, input=input_text, timeout=timeout)
+    if check and result.returncode != 0:
+        raise LiveRunError(f"command failed ({args[0]} {args[1] if len(args) > 1 else ''}): "
+                           f"{(result.stderr or result.stdout)[-800:]}")
+    return result
+
+
+def wait_for(what: str, probe, timeout: float, interval: float = 3.0) -> Any:
+    deadline = time.monotonic() + timeout
+    last: Any = None
+    while time.monotonic() < deadline:
+        try:
+            last = probe()
+            if last:
+                return last
+        except (httpx.HTTPError, LiveRunError, KeyError, ValueError) as exc:
+            last = f"{type(exc).__name__}: {exc}"
+        time.sleep(interval)
+    raise LiveRunError(f"timed out waiting for {what} (last: {str(last)[:300]})")
+
+
+def port_free(port: int) -> bool:
+    try:
+        httpx.get(f"http://127.0.0.1:{port}/", timeout=1.0)
+        return False
+    except httpx.HTTPError:
+        return True
+
+
+# ----------------------------------------------------------------------------- the operator's Airflow access
+
+
+class AirflowOps:
+    """What the operator reads directly from Airflow (health, DAGs, runs, task-instance state), with the admin
+    account. Read-only: GET requests plus, on Airflow 3, obtaining JWTs from POST /auth/token."""
+
+    def __init__(self, target: Target, container: str) -> None:
+        self.target = target
+        self.container = container
+        self.v2 = target.api_version == "v2"
+        self.prefix = f"/api/{target.api_version}"
+        self.admin = self.client_for("admin", self.password("admin"))
+
+    def password(self, user: str) -> str:
+        """Airflow 2 standalone writes the admin password to a file; Airflow 3's SimpleAuthManager writes every
+        configured user's generated password to a JSON file. Read in memory only."""
+        if self.v2:
+            raw = run(["docker", "exec", self.container, "cat",
+                       "/opt/airflow/simple_auth_manager_passwords.json.generated"]).stdout
+            return json.loads(raw)[user]
+        if user != "admin":
+            raise LiveRunError("Airflow 2 users other than admin get passwords from this script")
+        return run(["docker", "exec", self.container, "cat", "/opt/airflow/standalone_admin_password.txt"]
+                   ).stdout.strip()
+
+    def token(self, username: str, password: str) -> str:
+        """Airflow 3 REST accepts only a JWT (Basic auth gets 401). The operator obtains it; the agent never does."""
+        r = httpx.post(f"{AIRFLOW}/auth/token", json={"username": username, "password": password}, timeout=30.0)
+        r.raise_for_status()
+        return r.json()["access_token"]
+
+    def client_for(self, username: str, password: str) -> httpx.Client:
+        if self.v2:
+            return httpx.Client(base_url=AIRFLOW, timeout=30.0,
+                                headers={"Authorization": f"Bearer {self.token(username, password)}"})
+        return httpx.Client(base_url=AIRFLOW, timeout=30.0, auth=httpx.BasicAuth(username, password))
+
+    def get(self, path: str, **params: Any) -> Any:
+        r = self.admin.get(self.prefix + path, params=params or None)
+        r.raise_for_status()
+        return r.json()
+
+    def health_ok(self) -> bool:
+        r = httpx.get(f"{AIRFLOW}{self.prefix}/{'monitor/health' if self.v2 else 'health'}", timeout=5.0)
+        return r.status_code == 200 and r.json().get("scheduler", {}).get("status") == "healthy"
+
+    def dag_ready(self, dag_id: str) -> bool:
+        r = self.admin.get(f"{self.prefix}/dags/{dag_id}")
+        return r.status_code == 200 and not r.json().get("has_import_errors")
+
+    def first_run(self, dag_id: str) -> dict[str, Any] | None:
+        """The run the scheduler created for an ``@once`` DAG (read-only)."""
+        runs = self.get(f"/dags/{dag_id}/dagRuns", limit=10)["dag_runs"]
+        return runs[0] if runs else None
+
+    def run_state(self, dag_id: str, run_id: str) -> str | None:
+        return self.get(f"/dags/{dag_id}/dagRuns/{quote(run_id, safe='')}").get("state")
+
+    def task_instances(self, dag_id: str, run_id: str) -> dict[str, dict[str, Any]]:
+        items = self.get(f"/dags/{dag_id}/dagRuns/{quote(run_id, safe='')}/taskInstances")["task_instances"]
+        return {ti["task_id"]: {k: ti.get(k) for k in ("state", "try_number", "start_date", "end_date", "map_index")}
+                for ti in items}
+
+    def all_task_instances(self) -> dict[str, dict[str, Any]]:
+        out = {}
+        for dag in (DAG_ID, PROBE_DAG):
+            for run_ in self.get(f"/dags/{dag}/dagRuns", limit=100)["dag_runs"]:
+                for task, ti in self.task_instances(dag, run_["dag_run_id"]).items():
+                    out[f"{dag}/{run_['dag_run_id']}/{task}"] = ti
+        return out
+
+
+# ----------------------------------------------------------------------------- the agent (API in a container)
+
+
+class Agent:
+    """The agent's API container plus the operator's HTTP session to it."""
+
+    def __init__(self, network: str, mode: str, reader: tuple[str, str], writer: tuple[str, str],
+                 api_version: str, tokens: tuple[str, str] | None = None) -> None:
+        self.name = f"triage-live-api-{mode.lower()}"
+        self.mode = mode
+        self.network = network
+        self.reader, self.writer = reader, writer
+        self.api_version = api_version
+        self.airflow_tokens = tokens  # (read JWT, write JWT) for Airflow 3; None for Airflow 2 (basic auth)
+        self.http = httpx.Client(base_url=API, timeout=60.0)
+        self.tokens: dict[str, str] = {}
+
+    def start(self) -> None:
+        run(["docker", "rm", "-f", self.name], check=False)
+        if self.airflow_tokens:
+            env = {"LIVE_READ_TOKEN": self.airflow_tokens[0], "AIRFLOW_WRITE_TOKEN": self.airflow_tokens[1]}
+        else:
+            env = {"LIVE_READ_USERNAME": self.reader[0], "LIVE_READ_PASSWORD": self.reader[1],
+                   "AIRFLOW_WRITE_USERNAME": self.writer[0], "AIRFLOW_WRITE_PASSWORD": self.writer[1]}
+        fixed = {"DEMO_MODE": "false", "AUTH_PROVIDER": "token", "HEALING_ENABLED": "true",
+                 "HEALING_EXECUTION_MODE": self.mode, "AIRFLOW_ALLOWED_HOSTS": "recorder",
+                 "VERIFY_POLL_SECONDS": "5", "VERIFY_TIMEOUT_SECONDS": "420", "RECONCILE_INTERVAL_SECONDS": "5",
+                 "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "", "ALLOW_LIVE_LLM": "false",
+                 "DATABASE_URL": "sqlite:////data/triage.db"}
+        args = ["docker", "run", "-d", "--rm", "--name", self.name, "--network", self.network,
+                "-p", "127.0.0.1:8100:8000"]
+        for name, value in fixed.items():
+            args += ["-e", f"{name}={value}"]
+        for name in env:
+            args += ["-e", name]  # value taken from this process's child environment, never the command line
+        run(args + [IMAGE], env_names=env)
+        wait_for("the agent API", lambda: self.http.get("/health").json()["status"] == "ok", 120)
+
+    def stop(self) -> None:
+        run(["docker", "rm", "-f", self.name], check=False)
+
+    def principal(self, pid: str, roles: str, *, password: str | None = None) -> None:
+        out = run(["docker", "exec", self.name, "python", "-m", "api.cli", "create-principal", "--id", pid,
+                   "--type", "HUMAN", "--roles", roles]).stdout
+        match = re.search(r"bearer token \(shown once, store it securely\): (\S+)", out)
+        if not match:
+            raise LiveRunError(f"could not create principal {pid}")
+        self.tokens[pid] = match.group(1)
+        if password:
+            run(["docker", "exec", "-i", self.name, "python", "-m", "api.cli", "set-password", "--id", pid,
+                 "--password-stdin"], input_text=password + "\n")
+
+    def login(self, pid: str, password: str) -> str:
+        r = self.http.post("/auth/login", json={"principal_id": pid, "password": password})
+        if r.status_code != 200:
+            raise LiveRunError(f"sign-in failed for {pid}: {r.status_code}")
+        return r.json()["token"]
+
+    def call(self, method: str, path: str, token: str, **kw: Any) -> Any:
+        r = self.http.request(method, path, headers={"Authorization": f"Bearer {token}"}, **kw)
+        if r.status_code >= 400:
+            raise LiveRunError(f"{method} {path} -> {r.status_code} {r.text[:400]}")
+        return r.json()
+
+
+# ----------------------------------------------------------------------------- one agent pass (DRY_RUN or LIVE)
+
+
+def agent_pass(report: Report, ops: AirflowOps, agent: Agent, run_id: str) -> dict[str, Any]:
+    mode = agent.mode
+    agent.start()
+    report.step(f"{mode}: agent API started", container=agent.name)
+    admin_password = secrets.token_urlsafe(24)
+    agent.principal("live-engineer", "ENGINEER")
+    agent.principal("live-admin", "ADMIN", password=admin_password)
+    engineer = agent.tokens["live-engineer"]
+    admin = agent.login("live-admin", admin_password)  # a real password sign-in -> session token
+    report.step(f"{mode}: principals created; live-admin signed in with a password")
+
+    read_creds = ({"username": None, "password": None, "token": "env:LIVE_READ_TOKEN"} if agent.airflow_tokens
+                  else {"username": "env:LIVE_READ_USERNAME", "password": "env:LIVE_READ_PASSWORD", "token": None})
+    write_creds = ({"username": None, "password": None, "token": "env:AIRFLOW_WRITE_TOKEN"} if agent.airflow_tokens
+                   else {"username": "env:AIRFLOW_WRITE_USERNAME", "password": "env:AIRFLOW_WRITE_PASSWORD",
+                         "token": None})
+    conn = agent.call("POST", "/airflow-connections", engineer, json={
+        "name": f"Local live-test Airflow {ops.target.version}", "base_url": "http://recorder:8099",
+        "environment": "development", "api_version": agent.api_version, **read_creds})
+    cid = conn["connection_id"]
+    tested = agent.call("POST", f"/airflow-connections/{cid}/test", engineer, json={})
+    report.step(f"{mode}: Connect Airflow", connection=cid, test=tested)
+    if not tested.get("ok"):
+        raise LiveRunError(f"connection test failed: {tested}")
+    dags = agent.call("GET", f"/airflow-connections/{cid}/dags", engineer)["dags"]
+    if not any(d["pipeline_id"] == DAG_ID for d in dags):
+        raise LiveRunError(f"{DAG_ID} not visible to the read user")
+    agent.call("POST", f"/airflow-connections/{cid}/pipelines", engineer,
+               json={"pipeline_id": DAG_ID, "answers": ANSWERS})
+    agent.call("PUT", f"/airflow-connections/{cid}/write-credentials", admin, json=write_creds)
+    registration = agent.call("GET", f"/pipelines/{DAG_ID}", engineer)
+    registration.update(healing_enabled=True, allowed_actions=["RETRY_FAILED_TASK"])
+    agent.call("POST", "/pipelines/register", admin, json=registration)
+    report.step(f"{mode}: pipeline imported via Connect Airflow; admin granted write access and enabled healing")
+
+    failed = agent.call("GET", f"/airflow-connections/{cid}/failed-runs", engineer, params={"limit": 20})
+    if not any(i["dag_run_id"] == run_id for i in failed["items"]):
+        raise LiveRunError(f"failed run {run_id} not listed on Failed Runs: {failed}")
+    triage = agent.call("POST", "/triage", engineer,
+                        json={"pipeline_id": DAG_ID, "airflow_ref": {"dag_run_id": run_id, "task_id": "load"}})
+    incident, rep = triage["incident_id"], triage["report"]
+    diagnosis = {k: rep[k] for k in ("failure_category", "confidence", "rerun_safety", "remediation_class",
+                                     "remediation_confidence", "incident_state", "llm_mode")}
+    report.step(f"{mode}: diagnosed", incident=incident, **diagnosis)
+    report.check(f"{mode}: diagnosis is AUTOMATABLE with SAFE rerun safety (scripted MOCK LLM)",
+                 rep["remediation_class"] == "AUTOMATABLE" and rep["rerun_safety"] == "SAFE"
+                 and rep["llm_mode"] == "MOCK", diagnosis)
+    solution = agent.call("GET", f"/incidents/{incident}/solution", admin)
+    view, plan = solution["plan"], solution["plan"]["plan"]
+    approved_set = sorted((t["task_id"], t.get("map_index"), t["try_number"]) for t in plan["task_instances_to_clear"])
+    report.step(f"{mode}: plan", action=plan["action_type"], scope=plan["recovery_scope"], tasks=approved_set,
+                mode=plan["execution_mode"])
+
+    before = ops.all_task_instances()
+    seq_before = len(recorded())
+    body = {"plan_version": plan["plan_version"], "displayed_plan_hash": view["server_plan_hash"],
+            "conditions_acknowledged": [c["condition_id"] for c in plan["conditions"]]}
+    approval = agent.call("POST", solution["card"]["primary_action"]["endpoint"], admin, json=body)
+    report.step(f"{mode}: approved by live-admin (password session)", decided_by=approval.get("decided_by"))
+
+    def settled() -> dict[str, Any] | None:
+        progress = agent.call("GET", f"/incidents/{incident}/progress", engineer)
+        return None if progress["active"] else progress
+
+    progress = wait_for(f"{mode} outcome", settled, 480 if mode == "LIVE" else 60, interval=5)
+    final_plan = agent.call("GET", f"/remediation/{plan['remediation_id']}", engineer)["plan"]
+    report.step(f"{mode}: outcome", state=progress["incident_state"], title=progress["outcome"]["title"],
+                healthy=progress["healthy"], execution_status=final_plan["execution_status"],
+                verification=final_plan["verification_status"], executed=final_plan["executed"])
+    after = ops.all_task_instances()
+    log = recorded()
+    agent_requests = log[seq_before:]
+    audit = [e["event_type"] for e in agent.call("GET", f"/incidents/{incident}/audit", engineer)["events"]]
+    chain = agent.call("GET", "/audit/verify", engineer)
+    report.check(f"{mode}: audit chain valid", chain.get("valid") is True)
+    return {"incident": incident, "plan": final_plan, "approved_set": approved_set, "progress": progress,
+            "before": before, "after": after, "log_all": log, "log_after_approval": agent_requests, "audit": audit,
+            "connection_id": cid}
+
+
+def recorded() -> list[dict[str, Any]]:
+    return httpx.get(f"{RECORDER}/_recorder/log", timeout=10).json()
+
+
+def changed(before: dict[str, dict], after: dict[str, dict]) -> dict[str, tuple]:
+    return {k: (before.get(k), after.get(k)) for k in set(before) | set(after) if before.get(k) != after.get(k)}
+
+
+# ----------------------------------------------------------------------------- fixtures
+
+
+FIXTURE_ROUTES = [  # (fixture file, method, path regex)
+    ("version.json", r"/version$"), ("health.json", r"/(monitor/)?health$"),
+    ("dag.json", rf"/dags/{DAG_ID}$"), ("dags.json", r"/dags$"), ("dag_details.json", rf"/dags/{DAG_ID}/details$"),
+    ("tasks.json", rf"/dags/{DAG_ID}/tasks$"), ("dag_runs.json", rf"/dags/{DAG_ID}/dagRuns$"),
+    ("dag_run.json", rf"/dags/{DAG_ID}/dagRuns/[^/]+$"),
+    ("task_instances.json", rf"/dags/{DAG_ID}/dagRuns/[^/~]+/taskInstances$"),
+    ("task_instance.json", rf"/dags/{DAG_ID}/dagRuns/[^/~]+/taskInstances/load$"),
+    ("pool_task_instances.json", r"/dags/~/dagRuns/~/taskInstances$"),
+    ("task_log.txt", rf"/dags/{DAG_ID}/dagRuns/[^/]+/taskInstances/load/logs/1$"),
+]
+
+
+# Airflow 3 returns a ``file_token`` (the DAG file location signed with the instance's secret key). Not a credential,
+# but signed, and nothing reads it: redact it from fixtures.
+_SIGNED_FIELD = re.compile(r'("file_token": )"[^"]*"')
+
+
+def redact_fixture_text(text: str) -> str:
+    from security.secrets import scrub_secrets
+
+    return _SIGNED_FIELD.sub(r'\1"<REDACTED: signed with the instance secret key>"', scrub_secrets(text).text)
+
+
+def record_fixtures(report: Report, log: list[dict[str, Any]], run_id: str) -> Path:
+
+    target = REPO / "tests" / "contract" / "fixtures" / f"airflow_{report.target.version.replace('.', '_')}_recorded"
+    target.mkdir(parents=True, exist_ok=True)
+    written = {}
+    for name, pattern in FIXTURE_ROUTES:
+        hit = next((e for e in log if e["method"] == "GET" and e.get("status") == 200
+                    and re.search(rf"/api/{report.target.api_version}{pattern}", e["path"])), None)
+        if hit is None:
+            continue
+        body = hit["response"]
+        text = body if isinstance(body, str) else json.dumps(body, indent=2, sort_keys=True)
+        (target / name).write_text(redact_fixture_text(text) + "\n", encoding="utf-8")
+        written[name] = {"path": hit["path"], "query": hit["query"]}
+    clears = [e for e in log if e["method"] == "POST" and e["path"].endswith("/clearTaskInstances")]
+    for e in clears:
+        name = "clear_dry_run.json" if (e.get("request") or {}).get("dry_run") else "clear.json"
+        (target / name).write_text(json.dumps({"request": e["request"], "status": e["status"],
+                                               "response": e["response"]}, indent=2, sort_keys=True) + "\n",
+                                   encoding="utf-8")
+        written[name] = {"path": e["path"]}
+    manifest = {"provenance": f"RECORDED FROM A LIVE AIRFLOW {report.target.version} (local Docker, "
+                              f"{datetime.now(timezone.utc).date().isoformat()}) by demo/live_test/run_hero_live.py; "
+                              "secrets scrubbed; Authorization headers were never recorded",
+                "airflow_version": report.target.version, "api_version": report.target.api_version,
+                "dag_run_id": run_id, "files": written}
+    (target / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    report.step("fixtures recorded", directory=str(target.relative_to(REPO)), files=sorted(written))
+    return target
+
+
+# ----------------------------------------------------------------------------- main flow
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m demo.live_test.run_hero_live")
+    parser.add_argument("--airflow", choices=sorted(TARGETS), required=True)
+    parser.add_argument("--keep", action="store_true", help="leave the containers running afterwards")
+    parser.add_argument("--record-fixtures", action="store_true")
+    parser.add_argument("--skip-build", action="store_true", help="reuse the existing agent image")
+    args = parser.parse_args(argv)
+    target = TARGETS[args.airflow]
+    report = Report(target)
+    if shutil.which("docker") is None:
+        print("Docker is not available; the live validation was NOT run. See README 'Validating against a real "
+              "Airflow' for the manual checklist.", file=sys.stderr)
+        return 2
+    for port in (8080, 8099, 8100):
+        if not port_free(port):
+            print(f"port {port} on 127.0.0.1 is in use; stop whatever is using it first", file=sys.stderr)
+            return 2
+
+    compose = ["docker", "compose", "-p", target.project, "-f", str(HERE / target.compose)]
+    container = f"{target.project}-airflow-1"
+    network = f"{target.project}_default"
+    reader = ("triage_reader", secrets.token_urlsafe(18))  # Airflow 3: replaced by the generated passwords
+    writer = ("triage_writer", secrets.token_urlsafe(18))
+    tokens: tuple[str, str] | None = None
+    agents: list[Agent] = []
+    try:
+        if not args.skip_build:
+            run(["docker", "build", "-q", "-t", IMAGE, str(REPO)], timeout=1800)
+            report.step("agent image built from this checkout")
+        run(compose + ["up", "-d"], timeout=900)
+        report.step("airflow started", image=f"apache/airflow:{target.version}")
+        marker = "simple_auth_manager_passwords" if target.api_version == "v2" else "standalone_admin_password"
+        wait_for("airflow container", lambda: marker in run(["docker", "exec", container, "ls", "/opt/airflow"],
+                                                            check=False).stdout, 300)
+        wait_for("airflow health", lambda: AirflowOps(target, container).health_ok(), 600)  # slow first start
+        ops = AirflowOps(target, container)
+        if target.api_version == "v2":
+            reader = ("triage_reader", ops.password("triage_reader"))
+            writer = ("triage_writer", ops.password("triage_writer"))
+            tokens = (ops.token(*reader), ops.token(*writer))
+            report.step("users from the compose file (SimpleAuthManager): triage_reader=viewer, triage_writer=user; "
+                        "JWTs obtained by the operator (24 h lifetime)")
+        else:
+            run(["docker", "exec", "-e", "TRIAGE_READER_PASSWORD", "-e", "TRIAGE_WRITER_PASSWORD", container, "bash",
+                 "/opt/live_test/setup_users.sh"], env_names={"TRIAGE_READER_PASSWORD": reader[1],
+                                                             "TRIAGE_WRITER_PASSWORD": writer[1]}, timeout=300)
+            report.step("least-privilege users created", reader=reader[0], writer=writer[0])
+        wait_for(f"{DAG_ID} parsed", lambda: ops.dag_ready(DAG_ID) and ops.dag_ready(PROBE_DAG), 300)
+        version = ops.get("/version")
+        report.data["airflow_reported_version"] = version.get("version")
+
+        # Both DAGs are @once and unpaused at creation: Airflow's scheduler starts them. Nothing here triggers runs.
+        hero = wait_for("the scheduler's hero run", lambda: ops.first_run(DAG_ID), 300, interval=5)
+        run_id = hero["dag_run_id"]
+        wait_for("the hero run to fail", lambda: ops.run_state(DAG_ID, run_id) == "failed", 400, interval=5)
+        tis = ops.task_instances(DAG_ID, run_id)
+        report.step("hero run failed", run_id=run_id, task_instances=tis)
+        report.check("throwaway DAG failed as designed (extract success, load failed, publish upstream_failed)",
+                     (tis["extract"]["state"], tis["load"]["state"], tis["publish"]["state"])
+                     == ("success", "failed", "upstream_failed"), tis)
+        probe = wait_for("the scheduler's probe run", lambda: ops.first_run(PROBE_DAG), 120, interval=5)
+        wait_for("the probe run", lambda: ops.run_state(PROBE_DAG, probe["dag_run_id"]) == "success", 300, interval=5)
+        probe_ti = ops.task_instances(PROBE_DAG, probe["dag_run_id"])["connectivity_probe"]
+        report.check("probe task started after load failed (valid cause-cleared evidence)",
+                     probe_ti["start_date"] > tis["load"]["end_date"],
+                     {"load_failed_at": tis["load"]["end_date"], "probe_started_at": probe_ti["start_date"]})
+
+        run(["docker", "rm", "-f", "triage-live-recorder"], check=False)
+        run(["docker", "run", "-d", "--rm", "--name", "triage-live-recorder", "--network", network,
+             "--network-alias", "recorder", "-p", "127.0.0.1:8099:8099", "-v", f"{HERE}:/live:ro", IMAGE,
+             "python", "/live/recorder.py", "--upstream", "http://airflow:8080", "--port", "8099"])
+        wait_for("the recorder", lambda: httpx.get(f"{RECORDER}/_recorder/log", timeout=3).status_code == 200, 60)
+        report.step("recording proxy started (the agent's only allowed Airflow host)")
+
+        # ---------------- Phase A: DRY_RUN
+        dry = Agent(network, "DRY_RUN", reader, writer, target.api_version, tokens)
+        agents.append(dry)
+        a = agent_pass(report, ops, dry, run_id)
+        dry.stop()
+        non_get = [f"{e['method']} {e['path']}" for e in a["log_all"] if e["method"] != "GET"]
+        report.check("DRY_RUN: outcome is 'Dry run complete', never Healthy",
+                     a["progress"]["outcome"]["title"].startswith("Dry run complete") and not a["progress"]["healthy"]
+                     and a["plan"]["executed"] is False, a["progress"]["outcome"]["title"])
+        report.check("DRY_RUN: the agent sent no non-GET request to Airflow", non_get == [], non_get)
+        report.check("DRY_RUN: nothing changed in Airflow", changed(a["before"], a["after"]) == {},
+                     changed(a["before"], a["after"]))
+        report.data["dry_run"] = {"requests": len(a["log_all"]), "audit": a["audit"]}
+
+        # ---------------- Phase B: LIVE
+        httpx.post(f"{RECORDER}/_recorder/reset", timeout=10)
+        live = Agent(network, "LIVE", reader, writer, target.api_version, tokens)
+        agents.append(live)
+        b = agent_pass(report, ops, live, run_id)
+        live.stop()
+        report.check("LIVE: incident reached Healthy (VERIFIED, RESOLVED)",
+                     b["progress"]["healthy"] is True and b["plan"]["verification_status"] == "VERIFIED"
+                     and b["plan"]["executed"] is True, b["progress"]["outcome"]["title"])
+        diff = changed(b["before"], b["after"])
+        hero_keys = {f"{DAG_ID}/{run_id}/{t}" for t, _, _ in b["approved_set"]}
+        report.check("LIVE: the task instances that changed are exactly the approved enumerated set",
+                     set(diff) == hero_keys, {"changed": sorted(diff), "approved": sorted(hero_keys)})
+        report.check("LIVE: every cleared task instance ran again and succeeded",
+                     all(b["after"][k]["state"] == "success" and b["after"][k]["try_number"] > b["before"][k]["try_number"]
+                         for k in hero_keys), {k: (b["before"][k], b["after"][k]) for k in hero_keys})
+        report.check("LIVE: no other task instance changed (extract, other runs, the probe DAG)",
+                     all(k in hero_keys for k in diff), sorted(set(diff) - hero_keys))
+        log = b["log_all"]
+        non_get = [e for e in log if e["method"] != "GET"]
+        mutating = [e for e in non_get if not (e.get("request") or {}).get("dry_run", False)]
+        listing = [e for e in non_get if (e.get("request") or {}).get("dry_run") is True]
+        report.check("LIVE: exactly one mutating request was sent (clearTaskInstances, dry_run=false)",
+                     len(mutating) == 1 and mutating[0]["path"].endswith(f"/dags/{DAG_ID}/clearTaskInstances")
+                     and mutating[0]["status"] == 200,
+                     [{k: e.get(k) for k in ("method", "path", "status", "request", "user")} for e in mutating])
+        if mutating:
+            req = mutating[0]["request"]
+            # The exact pinned body: only the approved tasks, in the failed run; every include_* expansion off;
+            # only_failed on; reset_dag_runs on (re-queues the EXISTING run; no new run is created).
+            expected = {"dry_run": False, "dag_run_id": run_id,
+                        "task_ids": sorted({t for t, _, _ in b["approved_set"]}), "only_failed": True,
+                        "only_running": False, "include_upstream": False, "include_downstream": False,
+                        "include_future": False, "include_past": False, "reset_dag_runs": True}
+            report.check("LIVE: the clear request is exactly the pinned body for the approved tasks in the failed run",
+                         {**req, "task_ids": sorted(req.get("task_ids", []))} == expected, req)
+        report.check("LIVE: the only other non-GET request is Airflow's own dry-run listing, just before the clear",
+                     len(listing) == 1 and len(non_get) == 2 and listing[0]["seq"] < mutating[0]["seq"]
+                     if mutating else False, [f"{e['method']} {e['path']} dry_run={e['request'].get('dry_run')}"
+                                              for e in non_get])
+        reader_methods = sorted({e["method"] for e in log if e["user"] == reader[0]})
+        writer_requests = sorted({f"{e['method']} {e['path']}" for e in log if e["user"] == writer[0]})
+        report.check("LIVE: the read user sent only GET", reader_methods == ["GET"], reader_methods)
+        report.check("LIVE: the write user sent only clearTaskInstances", all(
+            r.startswith("POST ") and r.endswith("/clearTaskInstances") for r in writer_requests), writer_requests)
+        report.data["live"] = {"requests": len(log), "audit": b["audit"], "approved_set": b["approved_set"],
+                               "clear_request": mutating[0]["request"] if mutating else None,
+                               "clear_response": mutating[0]["response"] if mutating else None,
+                               "dry_run_listing": listing[0]["response"] if listing else None}
+        if args.record_fixtures:
+            record_fixtures(report, a["log_all"] + log, run_id)
+
+        report.data["permission_probe"] = ("not run by this script (SPEC L2 forbids such code in the repository); "
+                                           "see demo/live_test/results/permission_probe_2026-10-12.json and the "
+                                           "manual checklist in docs/airflow_compat.md")
+    except LiveRunError as exc:
+        report.check("live run completed", False, str(exc))
+    finally:
+        for agent in agents:
+            agent.stop()
+        run(["docker", "rm", "-f", "triage-live-recorder"], check=False)
+        if not args.keep:
+            try:
+                run(compose + ["down", "-v"], check=False, timeout=600)
+            except subprocess.TimeoutExpired:
+                pass
+            left = run(["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={target.project}",
+                        "--format", "{{.Names}}"], check=False).stdout.split()
+            report.check("teardown removed every live-test container", not left, left)
+        path = report.write()
+        print(f"[{target.version}] {'ALL CHECKS PASSED' if report.ok else 'SOME CHECKS FAILED'}; results: "
+              f"{path.relative_to(REPO)}", flush=True)
+    return 0 if report.ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

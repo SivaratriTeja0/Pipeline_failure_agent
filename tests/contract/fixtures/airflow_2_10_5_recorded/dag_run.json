@@ -1,0 +1,16 @@
+{
+  "conf": {},
+  "dag_id": "triage_live_test",
+  "dag_run_id": "scheduled__2026-01-01T00:00:00+00:00",
+  "data_interval_end": "2026-01-01T00:00:00+00:00",
+  "data_interval_start": "2026-01-01T00:00:00+00:00",
+  "end_date": "2026-10-12T14:34:45.077484+00:00",
+  "execution_date": "2026-01-01T00:00:00+00:00",
+  "external_trigger": false,
+  "last_scheduling_decision": "2026-10-12T14:34:45.075516+00:00",
+  "logical_date": "2026-01-01T00:00:00+00:00",
+  "note": null,
+  "run_type": "scheduled",
+  "start_date": "2026-10-12T14:34:37.254147+00:00",
+  "state": "failed"
+}

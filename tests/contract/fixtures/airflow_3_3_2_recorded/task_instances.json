@@ -1,0 +1,57 @@
+{
+  "next_cursor": null,
+  "previous_cursor": null,
+  "task_instances": [
+    {
+      "dag_display_name": "triage_live_test",
+      "dag_id": "triage_live_test",
+      "dag_run_id": "scheduled__2026-01-01T00:00:00+00:00",
+      "dag_version": {
+        "bundle_name": "dags-folder",
+        "bundle_url": null,
+        "bundle_version": null,
+        "created_at": "2026-10-12T14:32:34.376711Z",
+        "dag_display_name": "triage_live_test",
+        "dag_id": "triage_live_test",
+        "id": "01a13087-9548-7b6c-95f5-1f63a7fe8864",
+        "version_number": 1
+      },
+      "duration": 0.105,
+      "end_date": "2026-10-12T14:32:44.630698Z",
+      "executor": null,
+      "executor_config": "{}",
+      "hostname": "29fdbaba3804",
+      "id": "01a13087-95b8-77a5-887e-2c70aac81053",
+      "logical_date": "2026-01-01T00:00:00Z",
+      "map_index": -1,
+      "max_tries": 0,
+      "note": null,
+      "operator": "PythonOperator",
+      "operator_name": "PythonOperator",
+      "pid": 146,
+      "pool": "default_pool",
+      "pool_slots": 1,
+      "priority_weight": 2,
+      "queue": "default",
+      "queued_when": "2026-10-12T14:32:44.388407Z",
+      "rendered_fields": {
+        "op_args": [],
+        "op_kwargs": {},
+        "templates_dict": null
+      },
+      "rendered_map_index": null,
+      "run_after": "2026-01-01T00:00:00Z",
+      "scheduled_when": "2026-10-12T14:32:44.376553Z",
+      "start_date": "2026-10-12T14:32:44.525785Z",
+      "state": "failed",
+      "task_display_name": "load",
+      "task_id": "load",
+      "trigger": null,
+      "triggerer_job": null,
+      "try_number": 1,
+      "unixname": "airflow"
+    }
+  ],
+  "total_entries": 1,
+  "total_entries_limit": null
+}

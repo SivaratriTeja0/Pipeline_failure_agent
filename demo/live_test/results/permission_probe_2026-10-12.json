@@ -1,0 +1,121 @@
+{
+  "note": "One-time, operator-side permission probe run on 2026-10-12 against the LOCAL throwaway Airflow by an earlier version of demo/live_test/run_hero_live.py, with the agent's WRITE credentials. Anything that succeeded was undone with the admin account. The probe code was then removed from the repository: SPEC L2 forbids code that triggers runs, pauses DAGs, marks states, deletes runs or sets Variables/Connections anywhere in the codebase. Repeat it by hand with the checklist in docs/airflow_compat.md.",
+  "2.10.5": {
+    "write_user_role": "TriageClear",
+    "results": [
+      {
+        "operation": "clear task instances (the one operation the agent needs)",
+        "request": "POST /api/v1/dags/triage_live_probe/clearTaskInstances",
+        "status": 200,
+        "allowed": true
+      },
+      {
+        "operation": "set a Variable",
+        "request": "POST /api/v1/variables",
+        "status": 403,
+        "allowed": false
+      },
+      {
+        "operation": "create a Connection",
+        "request": "POST /api/v1/connections",
+        "status": 403,
+        "allowed": false
+      },
+      {
+        "operation": "create a Pool",
+        "request": "POST /api/v1/pools",
+        "status": 403,
+        "allowed": false
+      },
+      {
+        "operation": "pause a DAG",
+        "request": "PATCH /api/v1/dags/triage_live_probe",
+        "status": 200,
+        "allowed": true
+      },
+      {
+        "operation": "trigger a new DAG run",
+        "request": "POST /api/v1/dags/triage_live_probe/dagRuns",
+        "status": 403,
+        "allowed": false
+      },
+      {
+        "operation": "mark a task instance failed",
+        "request": "PATCH /api/v1/dags/triage_live_probe/dagRuns/perm_probe_1791809037/taskInstances/connectivity_probe",
+        "status": 200,
+        "allowed": true
+      },
+      {
+        "operation": "mark a DAG run failed",
+        "request": "PATCH /api/v1/dags/triage_live_probe/dagRuns/perm_probe_1791809037",
+        "status": 200,
+        "allowed": true
+      },
+      {
+        "operation": "delete a DAG run",
+        "request": "DELETE /api/v1/dags/triage_live_probe/dagRuns/perm_probe_1791809037",
+        "status": 403,
+        "allowed": false
+      }
+    ]
+  },
+  "3.3.2": {
+    "write_user_role": "user (SimpleAuthManager)",
+    "results": [
+      {
+        "operation": "clear task instances (the one operation the agent needs)",
+        "request": "POST /api/v2/dags/triage_live_probe/clearTaskInstances",
+        "status": 200,
+        "allowed": true
+      },
+      {
+        "operation": "set a Variable",
+        "request": "POST /api/v2/variables",
+        "status": 403,
+        "allowed": false
+      },
+      {
+        "operation": "create a Connection",
+        "request": "POST /api/v2/connections",
+        "status": 403,
+        "allowed": false
+      },
+      {
+        "operation": "create a Pool",
+        "request": "POST /api/v2/pools",
+        "status": 403,
+        "allowed": false
+      },
+      {
+        "operation": "pause a DAG",
+        "request": "PATCH /api/v2/dags/triage_live_probe",
+        "status": 200,
+        "allowed": true
+      },
+      {
+        "operation": "trigger a new DAG run",
+        "request": "POST /api/v2/dags/triage_live_probe/dagRuns",
+        "status": 200,
+        "allowed": true
+      },
+      {
+        "operation": "mark a task instance failed",
+        "request": "PATCH /api/v2/dags/triage_live_probe/dagRuns/perm_probe_1791809137/taskInstances/connectivity_probe",
+        "status": 200,
+        "allowed": true
+      },
+      {
+        "operation": "mark a DAG run failed",
+        "request": "PATCH /api/v2/dags/triage_live_probe/dagRuns/perm_probe_1791809137",
+        "status": 200,
+        "allowed": true
+      },
+      {
+        "operation": "delete a DAG run",
+        "request": "DELETE /api/v2/dags/triage_live_probe/dagRuns/perm_probe_1791809137",
+        "status": 204,
+        "allowed": true
+      }
+    ]
+  }
+}

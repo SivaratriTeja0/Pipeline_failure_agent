@@ -1,0 +1,40 @@
+{
+  "task_instances": [
+    {
+      "dag_id": "triage_live_test",
+      "dag_run_id": "scheduled__2026-01-01T00:00:00+00:00",
+      "duration": 0.173771,
+      "end_date": "2026-10-12T14:34:44.449055+00:00",
+      "execution_date": "2026-01-01T00:00:00+00:00",
+      "executor": null,
+      "executor_config": "{}",
+      "hostname": "e84ada71f442",
+      "map_index": -1,
+      "max_tries": 0,
+      "note": null,
+      "operator": "PythonOperator",
+      "pid": 210,
+      "pool": "default_pool",
+      "pool_slots": 1,
+      "priority_weight": 2,
+      "queue": "default",
+      "queued_when": "2026-10-12T14:34:41.092433+00:00",
+      "rendered_fields": {
+        "op_args": [],
+        "op_kwargs": {},
+        "templates_dict": null
+      },
+      "rendered_map_index": null,
+      "sla_miss": null,
+      "start_date": "2026-10-12T14:34:44.275284+00:00",
+      "state": "failed",
+      "task_display_name": "load",
+      "task_id": "load",
+      "trigger": null,
+      "triggerer_job": null,
+      "try_number": 1,
+      "unixname": "airflow"
+    }
+  ],
+  "total_entries": 1
+}

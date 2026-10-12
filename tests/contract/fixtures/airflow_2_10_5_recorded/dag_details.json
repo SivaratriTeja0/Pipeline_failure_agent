@@ -1,0 +1,51 @@
+{
+  "catchup": false,
+  "concurrency": 16,
+  "dag_display_name": "triage_live_test",
+  "dag_id": "triage_live_test",
+  "dag_run_timeout": null,
+  "dataset_expression": null,
+  "default_view": "grid",
+  "description": null,
+  "doc_md": null,
+  "end_date": null,
+  "file_token": "<REDACTED: signed with the instance secret key>",
+  "fileloc": "/opt/airflow/dags/triage_live_test.py",
+  "has_import_errors": false,
+  "has_task_concurrency_limits": false,
+  "is_active": true,
+  "is_paused": false,
+  "is_paused_upon_creation": null,
+  "is_subdag": false,
+  "last_expired": null,
+  "last_parsed": "2026-10-12T14:35:30.454641+00:00",
+  "last_parsed_time": "2026-10-12T14:35:07.437395+00:00",
+  "last_pickled": null,
+  "max_active_runs": 16,
+  "max_active_tasks": 16,
+  "max_consecutive_failed_dag_runs": 0,
+  "next_dagrun": null,
+  "next_dagrun_create_after": null,
+  "next_dagrun_data_interval_end": null,
+  "next_dagrun_data_interval_start": null,
+  "orientation": "LR",
+  "owners": [],
+  "params": {},
+  "pickle_id": null,
+  "render_template_as_native_obj": false,
+  "root_dag_id": null,
+  "schedule_interval": {
+    "__type": "CronExpression",
+    "value": "@once"
+  },
+  "scheduler_lock": null,
+  "start_date": "2026-01-01T00:00:00+00:00",
+  "tags": [
+    {
+      "name": "triage-live-test"
+    }
+  ],
+  "template_searchpath": null,
+  "timetable_description": "Once, as soon as possible",
+  "timezone": "UTC"
+}

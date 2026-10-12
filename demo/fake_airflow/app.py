@@ -56,8 +56,11 @@ def create_app(state: FakeAirflowState) -> FastAPI:
 
     @app.get(f"{API}/health")
     def health() -> dict[str, Any]:
+        # Same components as a real 2.10.5 (recorded in tests/contract/fixtures/airflow_2_10_5_recorded/health.json).
         return {"metadatabase": {"status": "healthy"},
-                "scheduler": {"status": "healthy", "latest_scheduler_heartbeat": None}}
+                "scheduler": {"status": "healthy", "latest_scheduler_heartbeat": None},
+                "triggerer": {"status": "healthy", "latest_triggerer_heartbeat": None},
+                "dag_processor": {"status": None, "latest_dag_processor_heartbeat": None}}
 
     @app.get(f"{API}/version")
     def version() -> dict[str, Any]:

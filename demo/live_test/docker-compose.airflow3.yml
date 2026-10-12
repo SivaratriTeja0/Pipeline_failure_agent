@@ -1,0 +1,24 @@
+# LOCAL, THROWAWAY Airflow 3 for the live test (Phase 8, Y4). Never point the agent at shared or production Airflow.
+#
+# Pinned: apache/airflow:3.3.2 (REST API v2). Auth: the default SimpleAuthManager. Users and roles are fixed here;
+# Airflow generates their passwords into /opt/airflow/simple_auth_manager_passwords.json.generated inside the
+# container (read by run_hero_live.py, never printed). REST calls use a JWT from POST /auth/token.
+#   triage_reader : viewer -> the agent's read client (GET only)
+#   triage_writer : user   -> the agent's action client (SimpleAuthManager has no narrower role; see the
+#                              permission probe in docs/airflow_compat.md)
+#   python -m demo.live_test.run_hero_live --airflow 3.3.2
+services:
+  airflow:
+    image: apache/airflow:3.3.2
+    command: standalone
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: "admin:admin,triage_reader:viewer,triage_writer:user"
+      AIRFLOW__API__EXPOSE_CONFIG: "false"
+      PYTHONPATH: /opt/airflow/dags
+    ports:
+      - "127.0.0.1:8080:8080"   # local only
+    volumes:
+      - ./dags:/opt/airflow/dags

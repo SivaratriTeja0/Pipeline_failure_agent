@@ -3,7 +3,7 @@
 - world-readable: on POSIX, a .env readable by every user on the machine (``chmod 600 .env`` fixes it). Windows
   file modes do not reflect ACLs, so this check is skipped there.
 - placeholder values: a value that is clearly a template left unfilled (``changeme``, ``<...>``, ``your-...``,
-  ``TODO``, ``xxx``); the setting looks configured but cannot work.
+  ``xxx``); the setting looks configured but cannot work.
 - unknown names: a variable that does not appear in .env.example is never read by the application, so the
   setting it was meant to change is silently unreachable (usually a typo).
 """

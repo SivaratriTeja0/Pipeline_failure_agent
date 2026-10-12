@@ -19,3 +19,11 @@ def load(run_id: str, log=print, marker_dir: Path = MARKER_DIR) -> str:
         marker.write_text("first attempt failed", encoding="utf-8")
         raise ConnectionResetError("server closed the connection unexpectedly: Connection reset by peer")
     return "loaded"
+
+
+
+def load_has_failed(marker_dir: Path = MARKER_DIR) -> bool:
+    """The probe DAG's sensor check: True once ``load`` has failed (its first attempt leaves a marker file). The
+    sensor runs in reschedule mode, so it never holds an executor slot while waiting (Airflow 2's standalone
+    SequentialExecutor runs one task at a time). The scheduler starts both DAGs; nothing here triggers anything."""
+    return marker_dir.is_dir() and any(marker_dir.iterdir())

@@ -9,7 +9,8 @@ import re
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-COMPOSE_FILES = [REPO / "docker-compose.yml", REPO / "demo" / "live_test" / "docker-compose.yml"]
+COMPOSE_FILES = [REPO / "docker-compose.yml", REPO / "demo" / "live_test" / "docker-compose.yml",
+                 REPO / "demo" / "live_test" / "docker-compose.airflow3.yml"]
 PORT_LINE = re.compile(r'^\s*-\s*"([^"]+)"', re.M)
 
 

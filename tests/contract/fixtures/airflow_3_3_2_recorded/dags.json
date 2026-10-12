@@ -1,0 +1,85 @@
+{
+  "dags": [
+    {
+      "allowed_run_types": null,
+      "bundle_name": "dags-folder",
+      "bundle_version": null,
+      "dag_display_name": "triage_live_probe",
+      "dag_id": "triage_live_probe",
+      "description": null,
+      "file_token": "<REDACTED: signed with the instance secret key>",
+      "fileloc": "/opt/airflow/dags/triage_live_probe.py",
+      "has_import_errors": false,
+      "has_task_concurrency_limits": false,
+      "is_backfillable": false,
+      "is_paused": false,
+      "is_stale": false,
+      "last_expired": null,
+      "last_parse_duration": 0.14858788499986986,
+      "last_parsed_time": "2026-10-12T14:33:05.072773Z",
+      "max_active_runs": 16,
+      "max_active_tasks": 16,
+      "max_consecutive_failed_dag_runs": 0,
+      "next_dagrun_data_interval_end": null,
+      "next_dagrun_data_interval_start": null,
+      "next_dagrun_logical_date": null,
+      "next_dagrun_run_after": null,
+      "owners": [
+        "airflow"
+      ],
+      "relative_fileloc": "triage_live_probe.py",
+      "tags": [
+        {
+          "dag_display_name": "triage_live_probe",
+          "dag_id": "triage_live_probe",
+          "name": "triage-live-test"
+        }
+      ],
+      "timetable_description": "Once, as soon as possible",
+      "timetable_partitioned": false,
+      "timetable_periodic": false,
+      "timetable_summary": "@once"
+    },
+    {
+      "allowed_run_types": null,
+      "bundle_name": "dags-folder",
+      "bundle_version": null,
+      "dag_display_name": "triage_live_test",
+      "dag_id": "triage_live_test",
+      "description": null,
+      "file_token": "<REDACTED: signed with the instance secret key>",
+      "fileloc": "/opt/airflow/dags/triage_live_test.py",
+      "has_import_errors": false,
+      "has_task_concurrency_limits": false,
+      "is_backfillable": false,
+      "is_paused": false,
+      "is_stale": false,
+      "last_expired": null,
+      "last_parse_duration": 0.1478324600011547,
+      "last_parsed_time": "2026-10-12T14:33:05.157075Z",
+      "max_active_runs": 16,
+      "max_active_tasks": 16,
+      "max_consecutive_failed_dag_runs": 0,
+      "next_dagrun_data_interval_end": null,
+      "next_dagrun_data_interval_start": null,
+      "next_dagrun_logical_date": null,
+      "next_dagrun_run_after": null,
+      "owners": [
+        "airflow"
+      ],
+      "relative_fileloc": "triage_live_test.py",
+      "tags": [
+        {
+          "dag_display_name": "triage_live_test",
+          "dag_id": "triage_live_test",
+          "name": "triage-live-test"
+        }
+      ],
+      "timetable_description": "Once, as soon as possible",
+      "timetable_partitioned": false,
+      "timetable_periodic": false,
+      "timetable_summary": "@once"
+    }
+  ],
+  "total_entries": 2
+}

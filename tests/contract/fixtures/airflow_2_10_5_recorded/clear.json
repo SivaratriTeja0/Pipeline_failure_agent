@@ -1,0 +1,34 @@
+{
+  "request": {
+    "dag_run_id": "scheduled__2026-01-01T00:00:00+00:00",
+    "dry_run": false,
+    "include_downstream": false,
+    "include_future": false,
+    "include_past": false,
+    "include_upstream": false,
+    "only_failed": true,
+    "only_running": false,
+    "reset_dag_runs": true,
+    "task_ids": [
+      "load",
+      "publish"
+    ]
+  },
+  "response": {
+    "task_instances": [
+      {
+        "dag_id": "triage_live_test",
+        "dag_run_id": "scheduled__2026-01-01T00:00:00+00:00",
+        "execution_date": "2026-01-01T00:00:00+00:00",
+        "task_id": "load"
+      },
+      {
+        "dag_id": "triage_live_test",
+        "dag_run_id": "scheduled__2026-01-01T00:00:00+00:00",
+        "execution_date": "2026-01-01T00:00:00+00:00",
+        "task_id": "publish"
+      }
+    ]
+  },
+  "status": 200
+}

@@ -1,6 +1,10 @@
 """Contract tests: the read client against Airflow v1 response fixtures, and FAKE AIRFLOW against
 the same schemas. Fixtures are authored from the OpenAPI spec (see manifest.json), not recorded
-from a live instance; that limitation is asserted so it cannot silently disappear."""
+from a live instance; that limitation is asserted so it cannot silently disappear.
+
+Since Phase 8 the primary contract is test_recorded_airflow.py (responses recorded from live Airflow 2.10.5 and
+3.3.2). These authored fixtures are kept for what the live throwaway DAG does not exercise: mapped task
+instances (map_index in paths and query parameters)."""
 
 import json
 from datetime import datetime, timezone

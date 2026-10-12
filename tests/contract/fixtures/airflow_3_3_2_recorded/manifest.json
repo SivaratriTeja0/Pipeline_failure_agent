@@ -1,0 +1,54 @@
+{
+  "provenance": "RECORDED FROM A LIVE AIRFLOW 3.3.2 (local Docker, 2026-10-12) by demo/live_test/run_hero_live.py; secrets scrubbed; Authorization headers were never recorded",
+  "airflow_version": "3.3.2",
+  "api_version": "v2",
+  "dag_run_id": "scheduled__2026-01-01T00:00:00+00:00",
+  "files": {
+    "version.json": {
+      "path": "/api/v2/version",
+      "query": ""
+    },
+    "health.json": {
+      "path": "/api/v2/monitor/health",
+      "query": ""
+    },
+    "dags.json": {
+      "path": "/api/v2/dags",
+      "query": "limit=100&offset=0&only_active=true"
+    },
+    "dag_details.json": {
+      "path": "/api/v2/dags/triage_live_test/details",
+      "query": ""
+    },
+    "tasks.json": {
+      "path": "/api/v2/dags/triage_live_test/tasks",
+      "query": ""
+    },
+    "dag_runs.json": {
+      "path": "/api/v2/dags/triage_live_test/dagRuns",
+      "query": "limit=10&order_by=-start_date&state=failed"
+    },
+    "dag_run.json": {
+      "path": "/api/v2/dags/triage_live_test/dagRuns/scheduled__2026-01-01T00%3A00%3A00%2B00%3A00",
+      "query": ""
+    },
+    "task_instances.json": {
+      "path": "/api/v2/dags/triage_live_test/dagRuns/scheduled__2026-01-01T00%3A00%3A00%2B00%3A00/taskInstances",
+      "query": "state=failed&limit=100&offset=0"
+    },
+    "pool_task_instances.json": {
+      "path": "/api/v2/dags/~/dagRuns/~/taskInstances",
+      "query": "pool=default_pool&state=success&start_date_gte=2026-10-12T14%3A32%3A44.630698%2B00%3A00&limit=5&offset=0"
+    },
+    "task_log.txt": {
+      "path": "/api/v2/dags/triage_live_test/dagRuns/scheduled__2026-01-01T00%3A00%3A00%2B00%3A00/taskInstances/load/logs/1",
+      "query": "full_content=true"
+    },
+    "clear_dry_run.json": {
+      "path": "/api/v2/dags/triage_live_test/clearTaskInstances"
+    },
+    "clear.json": {
+      "path": "/api/v2/dags/triage_live_test/clearTaskInstances"
+    }
+  }
+}

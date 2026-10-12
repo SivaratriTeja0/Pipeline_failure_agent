@@ -1,0 +1,35 @@
+{
+  "bundle_version": null,
+  "conf": {},
+  "dag_display_name": "triage_live_test",
+  "dag_id": "triage_live_test",
+  "dag_run_id": "scheduled__2026-01-01T00:00:00+00:00",
+  "dag_versions": [
+    {
+      "bundle_name": "dags-folder",
+      "bundle_url": null,
+      "bundle_version": null,
+      "created_at": "2026-10-12T14:32:34.376711Z",
+      "dag_display_name": "triage_live_test",
+      "dag_id": "triage_live_test",
+      "id": "01a13087-9548-7b6c-95f5-1f63a7fe8864",
+      "version_number": 1
+    }
+  ],
+  "data_interval_end": "2026-01-01T00:00:00Z",
+  "data_interval_start": "2026-01-01T00:00:00Z",
+  "duration": 12.143446,
+  "end_date": "2026-10-12T14:32:46.647685Z",
+  "last_scheduling_decision": "2026-10-12T14:32:46.645493Z",
+  "logical_date": "2026-01-01T00:00:00Z",
+  "note": null,
+  "partition_date": null,
+  "partition_key": null,
+  "queued_at": "2026-10-12T14:32:34.424247Z",
+  "run_after": "2026-01-01T00:00:00Z",
+  "run_type": "scheduled",
+  "start_date": "2026-10-12T14:32:34.504239Z",
+  "state": "failed",
+  "triggered_by": "timetable",
+  "triggering_user_name": null
+}

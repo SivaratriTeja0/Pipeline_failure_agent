@@ -1,0 +1,48 @@
+"""The Phase 8 live runner's pure parts (no Docker needed): the recorder never stores credentials, fixtures are
+redacted, and the change detector sees every difference."""
+
+import base64
+import importlib.util
+import json
+from pathlib import Path
+
+from demo.live_test.run_hero_live import TARGETS, changed, redact_fixture_text
+
+REPO = Path(__file__).resolve().parents[2]
+_spec = importlib.util.spec_from_file_location("recorder", REPO / "demo" / "live_test" / "recorder.py")
+recorder = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(recorder)
+
+
+def test_recorder_keeps_only_the_username_from_basic_auth():
+    password = "PLANTED-pw-not-a-real-secret"
+    header = "Basic " + base64.b64encode(f"triage_reader:{password}".encode()).decode()
+    assert recorder._who(header) == "triage_reader"
+    assert password not in json.dumps(recorder._who(header))
+
+
+def test_recorder_keeps_only_the_subject_of_a_jwt():
+    claims = base64.urlsafe_b64encode(json.dumps({"sub": "triage_writer", "role": "user"}).encode()).decode().rstrip("=")
+    assert recorder._who(f"Bearer header.{claims}.signature") == "triage_writer"
+    assert recorder._who(None) is None and recorder._who("Bearer opaque") == "bearer"
+
+
+def test_fixtures_are_scrubbed_and_signed_tokens_redacted():
+    text = json.dumps({"file_token": "eyJidW5kbGUiOiJ4In0.sig", "conn": "postgresql://u:PLANTEDpw@db/x"})
+    out = redact_fixture_text(text)
+    assert "eyJidW5kbGUi" not in out and "PLANTEDpw" not in out and "<REDACTED" in out
+
+
+def test_change_detector_reports_every_changed_or_missing_task_instance():
+    before = {"d/r/load": {"state": "failed", "try_number": 1}, "d/r/extract": {"state": "success", "try_number": 1}}
+    after = {"d/r/load": {"state": "success", "try_number": 2}, "d/r/extract": {"state": "success", "try_number": 1},
+             "d/r2/new": {"state": "queued", "try_number": 0}}
+    assert set(changed(before, after)) == {"d/r/load", "d/r2/new"}
+    assert changed(before, before) == {}
+
+
+def test_both_targets_are_local_and_pinned():
+    for target in TARGETS.values():
+        compose = (REPO / "demo" / "live_test" / target.compose).read_text(encoding="utf-8")
+        assert f"image: apache/airflow:{target.version}" in compose
+        assert '"127.0.0.1:8080:8080"' in compose

@@ -63,3 +63,29 @@ def test_live_kit_pins_versions_and_never_uses_admin_for_the_agent():
     assert "Admin" not in setup
     # Airflow 2.10 maps clearTaskInstances to edit on DAG Runs AND Task Instances (found in the live run).
     assert 'add-perms TriageClear -a can_edit -r "DAGs" "DAG Runs" "Task Instances"' in setup
+
+
+def test_probe_sensor_sees_the_failure_only_after_load_failed(tmp_path):
+    logic = _logic()
+    assert logic.load_has_failed(tmp_path / "nothing-yet") is False
+    with pytest.raises(ConnectionResetError):
+        logic.load("scheduled__2026-01-01T00:00:00+00:00", log=lambda _: None, marker_dir=tmp_path)
+    assert logic.load_has_failed(tmp_path) is True
+
+
+def test_probe_sensor_never_holds_an_executor_slot_while_waiting():
+    probe = (REPO / "demo/live_test/dags/triage_live_probe.py").read_text(encoding="utf-8")
+    assert 'mode="reschedule"' in probe and "PythonSensor(" in probe
+
+
+def test_live_dags_are_started_by_the_scheduler_and_never_triggered_by_code():
+    for name in ("triage_live_test.py", "triage_live_probe.py"):
+        assert 'schedule="@once"' in (REPO / "demo/live_test/dags" / name).read_text(encoding="utf-8")
+    import inspect
+
+    from demo.live_test.run_hero_live import AirflowOps
+
+    # The operator's direct Airflow access only reads (plus obtaining Airflow 3 JWTs from /auth/token).
+    ops = inspect.getsource(AirflowOps).replace('httpx.post(f"{AIRFLOW}/auth/token"', "")
+    for verb in (".post(", ".patch(", ".put(", ".delete(", ".request("):
+        assert verb not in ops, verb
