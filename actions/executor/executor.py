@@ -101,24 +101,32 @@ class HealingExecutor:
         self._store.save_plan(updated)
         return updated
 
+    def _record_quietly(self, plan: RemediationPlan, event: AuditEventType, payload: dict) -> None:
+        """Audit on a path that must not raise (blocking / refusing). A failure is logged, never propagated."""
+        try:
+            self._life.record(plan.incident_id, event, payload, remediation_id=plan.remediation_id)
+        except Exception as exc:
+            _log.error("audit_event_unrecorded", extra={"remediation_id": plan.remediation_id,
+                                                        "event_type": event.value, "error": type(exc).__name__})
+
     def _block(self, plan: RemediationPlan, reason: str, event: AuditEventType, payload: dict | None = None) -> ExecutionReport:
-        """Fail closed: BLOCKED, audited, never executed."""
+        """Fail closed: BLOCKED, audited, never executed. Never raises: a store or audit failure while blocking is
+        logged and the outcome stays BLOCKED (Rule 7)."""
         _log.warning("execution_blocked", extra={"remediation_id": plan.remediation_id, "reason": reason})
         try:
             if plan.execution_status is ExecutionStatus.NOT_EXECUTED:
                 plan = self._save(plan, execution_status=ExecutionStatus.BLOCKED, block_reason=reason)
         except Exception as exc:  # recording the block must not turn it into anything else
             reason = f"{reason}; additionally failed to persist block: {type(exc).__name__}"
-        self._life.record(plan.incident_id, event, {"reason": reason, **(payload or {})},
-                          remediation_id=plan.remediation_id)
+        self._record_quietly(plan, event, {"reason": reason, **(payload or {})})
         if event is not AuditEventType.EXECUTION_BLOCKED:
-            self._life.record(plan.incident_id, AuditEventType.EXECUTION_BLOCKED, {"reason": reason},
-                              remediation_id=plan.remediation_id)
+            self._record_quietly(plan, AuditEventType.EXECUTION_BLOCKED, {"reason": reason})
         try:
             self._life.move_if_legal(plan.incident_id, IncidentState.BLOCKED, reason=reason,
                                      remediation_id=plan.remediation_id)
-        except StoreError:
-            _log.error("incident_state_unrecorded", extra={"remediation_id": plan.remediation_id})
+        except Exception as exc:
+            _log.error("incident_state_unrecorded", extra={"remediation_id": plan.remediation_id,
+                                                           "error": type(exc).__name__})
         return ExecutionReport(remediation_id=plan.remediation_id, outcome="BLOCKED", detail=reason, plan=plan)
 
     def _approvals(self, plan: RemediationPlan) -> list[ApprovalRecord]:
@@ -135,11 +143,51 @@ class HealingExecutor:
 
         # A plan executes at most once: anything already past NOT_EXECUTED is refused outright.
         if plan.execution_status is not ExecutionStatus.NOT_EXECUTED or plan.action_execution_id is not None:
-            self._life.record(plan.incident_id, AuditEventType.EXECUTION_BLOCKED,
-                              {"reason": f"duplicate submit refused; execution status {plan.execution_status.value}"},
-                              remediation_id=remediation_id)
+            self._record_quietly(plan, AuditEventType.EXECUTION_BLOCKED,
+                                 {"reason": f"duplicate submit refused; execution status {plan.execution_status.value}"})
             return ExecutionReport(remediation_id=remediation_id, outcome="REFUSED", plan=plan,
                                    detail=f"plan already {plan.execution_status.value}")
+
+        # Rule 7: any error before the write-ahead succeeds (store, audit, policy, live read) ends in BLOCKED.
+        # Nothing has been dispatched at that point, so blocking is always safe.
+        try:
+            prepared = self._prepare(plan)
+        except Exception as exc:
+            _log.error("execution_prepare_error", extra={"remediation_id": remediation_id,
+                                                         "error": type(exc).__name__})
+            return self._block(plan, f"healing path error before dispatch ({type(exc).__name__}: {exc}); "
+                                     "nothing was dispatched", AuditEventType.EXECUTION_BLOCKED)
+        if isinstance(prepared, ExecutionReport):
+            return prepared
+        queued, key, approval_ids = prepared
+        try:
+            self._life.record(queued.incident_id, AuditEventType.EXECUTION_QUEUED,
+                              {"action_execution_id": queued.action_execution_id, "idempotency_key": key,
+                               "consumed_approval_ids": approval_ids, "mode": queued.execution_mode.value,
+                               "task_instances": [t.model_dump() for t in queued.task_instances_to_clear]},
+                              remediation_id=remediation_id)
+        except Exception as exc:  # cannot audit the queue: do not dispatch; the queued copy is current, block it
+            reason = f"could not audit EXECUTION_QUEUED ({type(exc).__name__}); nothing was dispatched"
+            try:
+                queued = self._save(queued, execution_status=ExecutionStatus.BLOCKED, block_reason=reason)
+            except Exception:
+                _log.error("queued_plan_left_for_reconciliation", extra={"remediation_id": remediation_id})
+            try:
+                self._life.move_if_legal(queued.incident_id, IncidentState.BLOCKED, reason=reason,
+                                         remediation_id=remediation_id)
+            except Exception:
+                _log.error("incident_state_unrecorded", extra={"remediation_id": remediation_id})
+            return ExecutionReport(remediation_id=remediation_id, outcome="BLOCKED", detail=reason, plan=queued)
+
+        if queued.execution_mode is ExecutionMode.DRY_RUN:
+            return self._dry_run(queued)
+        return self._dispatch(queued)
+
+    def _prepare(self, plan: RemediationPlan) -> "ExecutionReport | tuple[RemediationPlan, str, list[str]]":
+        """Approval, expiry, hash, policy, live re-validation and the write-ahead. Returns a report when the plan
+        must not run, else (queued plan, idempotency key, consumed approval ids). Any exception is the caller's
+        to turn into BLOCKED."""
+        remediation_id = plan.remediation_id
         if plan.approval_status is not ApprovalStatus.APPROVED:
             return self._block(plan, f"plan is {plan.approval_status.value}; only APPROVED plans can execute",
                                AuditEventType.EXECUTION_BLOCKED)
@@ -222,15 +270,7 @@ class HealingExecutor:
         if queued is None:
             return self._block(plan, "write-ahead compare-and-set refused (already queued, consumed or changed)",
                                AuditEventType.EXECUTION_BLOCKED)
-        self._life.record(plan.incident_id, AuditEventType.EXECUTION_QUEUED,
-                          {"action_execution_id": execution_id, "idempotency_key": key,
-                           "consumed_approval_ids": decision.approval_ids, "mode": queued.execution_mode.value,
-                           "task_instances": [t.model_dump() for t in queued.task_instances_to_clear]},
-                          remediation_id=remediation_id)
-
-        if queued.execution_mode is ExecutionMode.DRY_RUN:
-            return self._dry_run(queued)
-        return self._dispatch(queued)
+        return queued, key, decision.approval_ids
 
     # ------------------------------------------------------------------ DRY_RUN
 
