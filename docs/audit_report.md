@@ -62,6 +62,7 @@ Severity: **P0** critical, **P1** important, **P2** minor. Safety-critical paths
 | A-23 | P2 | `tests/integration/test_database_portability.py:61` | Postgres compare-and-set / unique-key tests have never run here (2 skips). The code uses a conditional UPDATE + rowcount and a UNIQUE `idempotency_key` (`database/models.py:98`), which is correct for both dialects in principle | Skip reason | Run them against a throwaway `postgres:16` container on `127.0.0.1` (the image is already local; see Q3) | **fixed** (ran against throwaway postgres:16 on 127.0.0.1:55432: both former skips + 5 concurrent double-submit rounds pass, 15/15) |
 | A-24 | P2 | `docker-compose.yml` | No FAKE AIRFLOW compose service: the fake runs in-process (`http://fake-airflow` maps to it, `api/connections.py:96-98`), so the demo works without one | Code | Only add a `demo`-profile service if wanted (Q2); it would need `AIRFLOW_ALLOWED_HOSTS` for the SSRF guard | **fixed** (fake-airflow service under the demo profile on 127.0.0.1:8081; AIRFLOW_ALLOWED_HOSTS=fake-airflow only; in-process fake kept for tests) |
 | A-25 | P2 | `demo/fake_airflow/app.py:67` | Found in Step 3: `GET /_fake/requests` returned 500 once any request had a JSON body (route annotated `list[dict[str, str]]`, bodies are dicts), so the request log could not be read from outside the process | Container log: ResponseValidationError on `/_fake/requests` | Annotate as `list[dict[str, Any]]`; test over HTTP | **fixed** (tests/integration/test_fake_airflow_request_log.py fails on the old code) |
+| A-26 | P2 | `Dockerfile:28` | Found during the demo walkthrough: the Evaluation page in Docker always showed "No evaluation results yet". `evaluation/results` is excluded by `.dockerignore` and `/app` is root-owned, so the non-root `triage` user could not create it (`PermissionError` on `evaluation/results`) | `docker exec` as uid 10001: `python -m evaluation.evaluator` -> PermissionError | Create `/app/evaluation/results` owned by `triage` in the image | **fixed** (tests/architecture/test_docker_config.py::test_non_root_user_can_write_evaluation_results; evaluator in the rebuilt `ui` container: exit 0, 29 passed) |
 
 ### Verified as conforming (no finding)
 
@@ -143,6 +144,7 @@ uses after A-04.
 | `327a004` | A-21 + documented A-11, A-13, A-15, A-19, A-20 |
 | `083965f` | SPEC.md: OpenAI provider and provider selection |
 | `bb88a2b` | A-25 fake request log over HTTP (found in Step 3) |
+| (this commit) | A-26 evaluation results writable in Docker (found in the demo) |
 
 ### Safety-critical files changed (each shown as a diff before its own commit)
 

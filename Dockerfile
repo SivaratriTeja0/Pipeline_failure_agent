@@ -25,7 +25,9 @@ COPY tools ./tools
 # UI theme and toolbarMode=viewer (Streamlit reads .streamlit/config.toml from the working directory).
 COPY .streamlit/config.toml ./.streamlit/config.toml
 
-RUN useradd --create-home --uid 10001 triage && mkdir -p /data && chown triage /data
+# evaluation/results is excluded from the image (.dockerignore); the UI's Evaluation page writes latest.json there.
+RUN useradd --create-home --uid 10001 triage && mkdir -p /data /app/evaluation/results \
+    && chown triage /data /app/evaluation/results
 USER triage
 
 # Safe defaults (Rule 6); override with an env file. Never bake credentials into the image.

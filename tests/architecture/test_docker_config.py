@@ -55,6 +55,16 @@ def test_image_ships_the_streamlit_config_but_never_its_secrets():
     assert ".streamlit/secrets.toml" in (REPO / ".dockerignore").read_text(encoding="utf-8").split()
 
 
+def test_non_root_user_can_write_evaluation_results():
+    """The Evaluation page runs the evaluator as the non-root user; evaluation/results is not in the image, so the
+    Dockerfile must create it owned by that user (otherwise PermissionError and 'No evaluation results yet')."""
+    dockerfile = (REPO / "Dockerfile").read_text(encoding="utf-8")
+    setup = dockerfile.split("USER triage", 1)[0]
+    assert re.search(r"mkdir -p [^\n]*/app/evaluation/results", setup)
+    assert re.search(r"chown triage [^\n]*/app/evaluation/results", setup)
+    assert "evaluation/results" in (REPO / ".dockerignore").read_text(encoding="utf-8").split()
+
+
 def test_line_endings_are_normalized_and_shell_scripts_stay_lf():
     """A-17: text files are LF in the repository; scripts run inside Linux containers are always LF."""
     rules = (REPO / ".gitattributes").read_text(encoding="utf-8").splitlines()
