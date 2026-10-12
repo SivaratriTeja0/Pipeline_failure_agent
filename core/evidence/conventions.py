@@ -19,6 +19,8 @@ Pipelines may also emit instrumentation markers in their own task logs, one per 
 
 Markers are accepted only from CURRENT, HIGH-reliability LOG evidence of the failed attempt
 (the platform's own log), are parsed by a strict pattern, and are never taken from LLM output.
+Adapters parse them from the full fetched log (``triage_markers`` metadata), not from the bounded
+excerpt, which may drop marker lines. When markers disagree the most conservative value wins.
 They are an opt-in convention: a pipeline that does not emit them yields UNKNOWN facts.
 """
 
@@ -50,6 +52,18 @@ MARKER_VALUES: dict[str, frozenset[str]] = {
 }
 
 
+# Evidence metadata key: every valid marker value an adapter found in the FULL task log (not the excerpt),
+# as {key: [values]}. Facts are resolved from all of them, most conservative first.
+TRIAGE_MARKERS = "triage_markers"
+
+# Most conservative first. Writes only move forward, so the furthest write progress any marker reports is the
+# truth for target_write; any stage other than pre_write is more conservative than pre_write.
+MARKER_SEVERITY: dict[str, tuple[str, ...]] = {
+    "target_write": ("committed", "partial_confirmed", "partial_possible", "unknown", "none_confirmed"),
+    "failure_stage": ("mid_write", "post_write", "unknown", "pre_write"),
+}
+
+
 def parse_markers(text: str) -> dict[str, str]:
     """Return the last valid value for each known marker key. Unknown keys/values are ignored."""
     found: dict[str, str] = {}
@@ -58,3 +72,18 @@ def parse_markers(text: str) -> dict[str, str]:
             if key in MARKER_VALUES and value in MARKER_VALUES[key]:
                 found[key] = value
     return found
+
+
+def parse_marker_values(text: str) -> dict[str, list[str]]:
+    """Every valid value of each known marker key in ``text`` (sorted, unique)."""
+    found: dict[str, set[str]] = {}
+    for match in MARKER_RE.finditer(text):
+        for key, value in _PAIR_RE.findall(match.group(1)):
+            if key in MARKER_VALUES and value in MARKER_VALUES[key]:
+                found.setdefault(key, set()).add(value)
+    return {key: sorted(values) for key, values in found.items()}
+
+
+def most_conservative_marker(key: str, values: set[str]) -> str | None:
+    """The most conservative of ``values`` for ``key`` (None if none is valid)."""
+    return next((v for v in MARKER_SEVERITY[key] if v in values), None)

@@ -30,6 +30,8 @@ from core.evidence.conventions import (
     LATER_TASK_RUNS,
     MANUAL_FIX_CATEGORIES,
     OBSERVED_TASK_STATES,
+    TRIAGE_MARKERS,
+    parse_marker_values,
 )
 from core.evidence.log_extraction import extract_log_excerpt
 from core.evidence.normalizer import normalize
@@ -300,13 +302,17 @@ class AirflowAdapter(PipelineAdapter):
                 source = f"airflow:task_log:{ti.task_id}:{ti.map_index}:try{try_number}"
                 common = dict(capability=RC.RUN_LOGS, tool=tool, source=source, timestamp=ti.end_date,
                               attempt_number=try_number, metadata={"task_id": ti.task_id, "map_index": ti.map_index})
+                # Rerun-safety markers come from the whole fetched log: the excerpt keeps only lines near
+                # errors and may drop a later, more severe marker.
+                log_common = {**common, "metadata": {**common["metadata"],
+                                                     TRIAGE_MARKERS: parse_marker_values(log.text)}}
                 out.append(self._ev(
                     req, category=EvidenceCategory.LOG, key=key,
                     description=f"Task log excerpt for {ti.task_id} (map_index {ti.map_index}), try {try_number}",
                     value={"excerpt": excerpt.excerpt, "matched_signatures": excerpt.matched_signatures,
                            "truncated": excerpt.truncated or log.truncated,
                            "original_bytes": log.original_bytes},
-                    reliability=Reliability.HIGH, signal_text=excerpt.excerpt, **common))
+                    reliability=Reliability.HIGH, signal_text=excerpt.excerpt, **log_common))
                 if excerpt.stack_trace:
                     out.append(self._ev(
                         req, category=EvidenceCategory.STACK_TRACE, key=key + ":trace",
