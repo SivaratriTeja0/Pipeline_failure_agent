@@ -54,7 +54,13 @@ class FailurePoller:
                         outcomes.append({"event_id": event.event_id, "deduplicated": decision.outcome.value,
                                          "incident_id": decision.incident_id})
                         continue
-                    report = orchestrator.handle_failure(event, registration).report
+                    try:
+                        report = orchestrator.handle_failure(event, registration).report
+                    except Exception as exc:  # one bad failure must not end the sweep for every other pipeline
+                        _log.error("poll_triage_failed", extra={"pipeline_id": registration.pipeline_id,
+                                                                "event_id": event.event_id, "error": type(exc).__name__})
+                        outcomes.append({"event_id": event.event_id, "error": type(exc).__name__})
+                        continue
                     symptoms = {s.claim_id.removeprefix("c-symptom-") for s in report.downstream_symptoms}
                     self._c.index.register(report.incident_id, event, self._c.clock(), symptoms)
                     outcomes.append({"event_id": event.event_id, "incident_id": report.incident_id,

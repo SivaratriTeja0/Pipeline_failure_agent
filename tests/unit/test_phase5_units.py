@@ -133,3 +133,18 @@ def test_cli_creates_token_principals_and_stores_only_the_hash(tmp_path, monkeyp
     assert TokenAuthProvider(store).authenticate(Req({"Authorization": f"Bearer {token}"})) is None
     with pytest.raises(SystemExit):
         main(["create-principal", "--id", "bob", "--roles", "BOSS"])
+
+
+def test_poller_keeps_sweeping_when_one_triage_fails():
+    """A-14: an exception while triaging one failure is recorded and the sweep continues (nothing is lost)."""
+    api = build_api()
+    api.register()
+    poller = FailurePoller(api.container)
+    orchestrator = api.container.orchestrator("airflow")
+    original = orchestrator.handle_failure
+    orchestrator.handle_failure = lambda event, registration: (_ for _ in ()).throw(RuntimeError("boom"))
+    failed = poller.poll_once()
+    assert failed and all(o.get("error") == "RuntimeError" for o in failed)
+    orchestrator.handle_failure = original
+    retried = poller.poll_once()  # nothing was registered for the failed attempt, so it is triaged next time
+    assert len(retried) == 1 and retried[0]["deduplicated"] is None and retried[0]["incident_id"]
