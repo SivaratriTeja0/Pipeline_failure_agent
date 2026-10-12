@@ -2,7 +2,8 @@
 
 AirflowActionClient is the ONLY mutating Airflow client. It uses AIRFLOW_WRITE_* credentials and can
 issue exactly one request shape: ``POST /api/v1/dags/{dag_id}/clearTaskInstances`` (Airflow 2.x
-stable REST API, verified against the 2.10.5 OpenAPI spec, operationId post_clear_task_instances).
+stable REST API, verified against the 2.10.5 OpenAPI spec, operationId post_clear_task_instances) or, for Airflow
+3.x, the same body to ``POST /api/v2/dags/{dag_id}/clearTaskInstances`` (verified against a live 3.3.2).
 A request hook refuses any other method or path before it leaves the process.
 
 Mapping of both V1 actions to that one operation, per the published ClearTaskInstances schema:
@@ -25,7 +26,7 @@ reported as such and are never resent.
 import os
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
@@ -40,8 +41,11 @@ from core.models.remediation import RemediationPlan
 
 _log = get_logger(__name__)
 
-SUPPORTED_API_VERSIONS = frozenset({"v1"})
-_CLEAR_PATH_RE = re.compile(r"^/api/v1/dags/[^/]+/clearTaskInstances$")
+# v1: Airflow 2.x; v2: Airflow 3.x. Both accept the identical ClearTaskInstances body (verified against 2.10.5 and
+# 3.3.2, docs/airflow_compat.md). Each client's guard admits exactly one request shape: POST to the clear path of
+# the API version it was configured for.
+SUPPORTED_API_VERSIONS = frozenset({"v1", "v2"})
+_CLEAR_PATHS = {v: re.compile(rf"^/api/{v}/dags/[^/]+/clearTaskInstances$") for v in SUPPORTED_API_VERSIONS}
 
 
 class ActionClientViolation(RuntimeError):
@@ -112,9 +116,15 @@ class TaskInstanceReferenceCollection(BaseModel):
     task_instances: list[TaskInstanceReference]
 
 
-def _enforce_clear_only(request: httpx.Request) -> None:
-    if request.method != "POST" or not _CLEAR_PATH_RE.match(request.url.path):
-        raise ActionClientViolation(f"action client refused {request.method} {request.url.path}")
+def _clear_only(api_version: str) -> Callable[[httpx.Request], None]:
+    """Request hook: refuse anything but POST to this API version's clearTaskInstances path."""
+    pattern = _CLEAR_PATHS[api_version]
+
+    def enforce(request: httpx.Request) -> None:
+        if request.method != "POST" or not pattern.match(request.url.path):
+            raise ActionClientViolation(f"action client refused {request.method} {request.url.path}")
+
+    return enforce
 
 
 class AirflowActionClient:
@@ -136,7 +146,7 @@ class AirflowActionClient:
                 raise ValueError("AIRFLOW_WRITE_* credentials are required for the action client")
             http = httpx.Client(base_url=config.base_url, auth=auth, headers=headers, timeout=config.timeout_seconds)
         hooks = dict(http.event_hooks)
-        hooks["request"] = [*hooks.get("request", []), _enforce_clear_only]
+        hooks["request"] = [*hooks.get("request", []), _clear_only(config.api_version)]
         http.event_hooks = hooks
         self._http = http
         self._prefix = f"/api/{config.api_version}"

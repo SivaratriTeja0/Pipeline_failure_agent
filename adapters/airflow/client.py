@@ -1,4 +1,9 @@
-"""AirflowReadClient: GET-only access to the Airflow 2.x stable REST API (v1).
+"""AirflowReadClient: GET-only access to the Airflow stable REST API: v1 (Airflow 2.x) and v2 (Airflow 3.x).
+
+v2 differences handled here (verified against apache/airflow:3.3.2, docs/airflow_compat.md): health lives at
+``/monitor/health``; task logs are served only as JSON (``text/plain`` gets 406), so they are rendered back into
+the classic line format, with the structured ``error_detail`` turned into a normal traceback. v2 accepts only
+bearer tokens (a JWT from ``POST /auth/token``); this client never obtains one itself, because that is a POST.
 
 Uses AIRFLOW_READ_* credentials only. Three independent guards keep it read-only:
 1. the only method that performs HTTP is ``_get``, which calls ``httpx.Client.get``;
@@ -34,7 +39,7 @@ from core.models.base import PIPELINE_ID_RE, RUN_ID_RE, TASK_ID_RE
 
 _log = get_logger(__name__)
 
-SUPPORTED_API_VERSIONS = frozenset({"v1"})
+SUPPORTED_API_VERSIONS = frozenset({"v1", "v2"})
 FAKE_AIRFLOW_HEADER = "x-fake-airflow"
 _PAGE_SIZE = 100
 _MAX_PAGES = 50
@@ -87,6 +92,40 @@ def _iso(value: datetime) -> str:
     return value.isoformat()
 
 
+def _render_error_detail(details: Any) -> list[str]:
+    lines: list[str] = []
+    for exc in details if isinstance(details, list) else []:
+        if not isinstance(exc, dict):
+            continue
+        lines.append("Traceback (most recent call last):")
+        for frame in exc.get("frames") or []:
+            if isinstance(frame, dict):
+                lines.append(f'  File "{frame.get("filename")}", line {frame.get("lineno")}, in {frame.get("name")}')
+        lines.append(f"{exc.get('exc_type')}: {exc.get('exc_value')}")
+        lines += _render_error_detail(exc.get("exceptions"))
+    return lines
+
+
+def render_v2_log(payload: Any) -> str:
+    """Airflow 3 structured task log -> the classic text shape (``[ts] {file.py:N} LEVEL - message``), so the
+    pre-classifier, log extraction and the ``[triage]`` marker parser see the same text as on Airflow 2."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("content"), list):
+        raise ValueError("not a v2 log payload")
+    lines: list[str] = []
+    for entry in payload["content"]:
+        if not isinstance(entry, dict):
+            lines.append(str(entry))
+            continue
+        prefix = f"[{entry['timestamp']}] " if entry.get("timestamp") else ""
+        if entry.get("filename") and entry.get("lineno") is not None:
+            prefix += f"{{{entry['filename']}:{entry['lineno']}}} "
+        if entry.get("level"):
+            prefix += f"{str(entry['level']).upper()} - "
+        lines.append(f"{prefix}{entry.get('event', '')}")
+        lines += _render_error_detail(entry.get("error_detail"))
+    return "\n".join(lines) + "\n"
+
+
 class LogText(BaseModel):
     text: str
     truncated: bool
@@ -98,7 +137,7 @@ class AirflowReadClient:
         if config.api_version not in SUPPORTED_API_VERSIONS:
             raise ValueError(
                 f"AIRFLOW_API_VERSION={config.api_version!r} is not supported; endpoints are verified "
-                f"only for {sorted(SUPPORTED_API_VERSIONS)} (Airflow 2.x stable REST API)"
+                f"only for {sorted(SUPPORTED_API_VERSIONS)} (v1: Airflow 2.x, v2: Airflow 3.x)"
             )
         self._config = config
         self._prefix = f"/api/{config.api_version}"
@@ -151,7 +190,7 @@ class AirflowReadClient:
     # ------------------------------------------------------------------ endpoints
 
     def health(self) -> HealthInfo:
-        return self._get_model(HealthInfo, "/health")
+        return self._get_model(HealthInfo, "/monitor/health" if self._config.api_version == "v2" else "/health")
 
     def version(self) -> VersionInfo:
         return self._get_model(VersionInfo, "/version")
@@ -237,8 +276,15 @@ class AirflowReadClient:
         params: dict[str, Any] = {"full_content": "true"}
         if map_index is not None and map_index >= 0:
             params["map_index"] = int(map_index)
-        response = self._get(path, params, accept="text/plain")
-        raw = response.content
+        if self._config.api_version == "v2":
+            response = self._get(path, params, accept="application/json")
+            try:
+                raw = render_v2_log(response.json()).encode("utf-8")
+            except (ValueError, TypeError, AttributeError) as exc:
+                raise AirflowResponseError(f"log response for {path} is not the v2 JSON shape") from exc
+        else:
+            response = self._get(path, params, accept="text/plain")
+            raw = response.content
         limit = self._config.max_log_bytes
         # Keep the tail: failures are reported at the end of a task log.
         clipped = raw[-limit:] if len(raw) > limit else raw

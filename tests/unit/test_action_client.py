@@ -99,7 +99,7 @@ def test_action_client_requires_write_credentials_and_supported_version():
     with pytest.raises(ValueError):
         AirflowActionClient(AirflowActionConfig(base_url="http://airflow.test"))
     with pytest.raises(ValueError):
-        AirflowActionClient(AirflowActionConfig(base_url="http://a", api_version="v2", token="t"))
+        AirflowActionClient(AirflowActionConfig(base_url="http://a", api_version="v3", token="t"))  # unverified
     assert AirflowActionConfig.from_env({"AIRFLOW_API_BASE_URL": "http://a", "AIRFLOW_WRITE_TOKEN": "t"}).token == "t"
 
 

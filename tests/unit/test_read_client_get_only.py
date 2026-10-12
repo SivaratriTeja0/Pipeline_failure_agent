@@ -164,7 +164,7 @@ def test_contract_violation_is_response_error():
 
 def test_unverified_api_version_refused():
     with pytest.raises(ValueError, match="not supported"):
-        AirflowReadClient(AirflowReadConfig(base_url="http://x", api_version="v2"))
+        AirflowReadClient(AirflowReadConfig(base_url="http://x", api_version="v3"))  # unverified
 
 
 def test_log_is_bounded_keeping_the_tail():

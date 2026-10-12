@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
 _log = get_logger(__name__)
 FAKE_BASE_URL = "http://fake-airflow"
-SUPPORTED_VERSIONS = ("v1",)
+SUPPORTED_VERSIONS = ("v1", "v2")  # v1: Airflow 2.x (basic auth or token); v2: Airflow 3.x (token only)
 
 
 class ConnectionRequestError(ValueError):
