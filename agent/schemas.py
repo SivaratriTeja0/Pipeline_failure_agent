@@ -89,4 +89,18 @@ def parse_llm_json(text: str, model: type[M]) -> M:
     try:
         return model.model_validate(data)
     except ValidationError as exc:
-        raise LLMOutputError(f"does not match {model.__name__}: {exc.error_count()} error(s)") from exc
+        raise LLMOutputError(f"does not match {model.__name__}: {exc.error_count()} error(s) at "
+                             f"{_error_fields(exc)}") from exc
+
+
+_SAFE_FIELD = re.compile(r"[^A-Za-z0-9_.\[\]]")
+
+
+def _error_fields(exc: ValidationError, limit: int = 5) -> str:
+    """Where the output was wrong (field paths only, never values). The paths come from model output, so they are
+    reduced to safe characters and capped; this is what shows that a model tried to set e.g. ``action_type``."""
+    paths = []
+    for error in exc.errors()[:limit]:
+        path = ".".join(str(part) for part in error.get("loc", ())) or "(root)"
+        paths.append(f"{_SAFE_FIELD.sub('', path)[:40]} ({error.get('type', 'invalid')})")
+    return ", ".join(paths) + (" ..." if exc.error_count() > limit else "")
