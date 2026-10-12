@@ -20,6 +20,7 @@ import base64
 import hashlib
 import hmac
 import secrets
+import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
@@ -360,6 +361,7 @@ class PasswordLogin:
         self._max_failures = max_failures
         self._lockout = timedelta(minutes=lockout_minutes)
         self._clock = clock
+        self._lock = threading.Lock()  # guards the failure counter / lockout read-modify-write only
 
     def set_password(self, principal_id: str, password: str) -> None:
         stored = self._principals.find_by_id(principal_id)
@@ -392,7 +394,11 @@ class PasswordLogin:
         self.set_password(principal_id, new_password)
 
     def _verify(self, principal_id: str, password: str) -> StoredPrincipal:
-        """Check a password, counting failures towards the lockout. Raises LoginError when refused."""
+        """Check a password, counting failures towards the lockout. Raises LoginError when refused.
+
+        The slow scrypt check runs outside any lock, so sign-in attempts never stall other work (A-10). The
+        failure counter is then re-read and updated under this object's own lock, so parallel wrong guesses are
+        all counted and none can slip past a lockout that another attempt just set."""
         now = self._clock()
         stored = self._principals.find_by_id(principal_id)
         credential = self._credentials.get_credential(principal_id)
@@ -403,14 +409,22 @@ class PasswordLogin:
         if credential.locked_until is not None and now < credential.locked_until:
             raise LoginError("account temporarily locked after repeated failed sign-ins", locked=True,
                              principal_known=True)
-        if not verify_password(password, credential.password_hash):
-            failures = credential.failed_attempts + 1
-            locked = failures >= self._max_failures
-            self._credentials.save_credential(credential.model_copy(update={
-                "failed_attempts": 0 if locked else failures,
-                "locked_until": now + self._lockout if locked else None}))
-            raise LoginError("invalid credentials", locked=locked, principal_known=True)
-        self._credentials.save_credential(credential.model_copy(update={"failed_attempts": 0, "locked_until": None}))
+        ok = verify_password(password, credential.password_hash)
+        with self._lock:
+            current = self._credentials.get_credential(principal_id) or credential
+            if current.locked_until is not None and self._clock() < current.locked_until:
+                raise LoginError("account temporarily locked after repeated failed sign-ins", locked=True,
+                                 principal_known=True)
+            if current.password_hash != credential.password_hash:  # changed meanwhile: judge the new one
+                ok = verify_password(password, current.password_hash)
+            if not ok:
+                failures = current.failed_attempts + 1
+                locked = failures >= self._max_failures
+                self._credentials.save_credential(current.model_copy(update={
+                    "failed_attempts": 0 if locked else failures,
+                    "locked_until": now + self._lockout if locked else None}))
+                raise LoginError("invalid credentials", locked=locked, principal_known=True)
+            self._credentials.save_credential(current.model_copy(update={"failed_attempts": 0, "locked_until": None}))
         return stored
 
     def logout(self, token: str) -> bool:

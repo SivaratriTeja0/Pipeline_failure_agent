@@ -33,7 +33,7 @@ from actions.approval.service import ApprovalError
 from actions.store import StoreError
 from adapters.base.interfaces import AdapterError
 from adapters.generic.adapter import GenericAdapter, ManualEvidence
-from api.connections import ConnectionRequestError
+from api.connections import ConnectionRequestError, RateLimiter
 from api.container import AppContainer
 from api.metrics import CONTENT_TYPE, render_metrics
 from api.webhooks import SIGNATURE_HEADER, verify_webhook
@@ -312,14 +312,20 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                 "roles": sorted(r.value for r in principal.roles), "auth_method": principal.auth_method,
                 "can_approve": principal.can_approve}
 
+    # Per-client sliding window on sign-in (A-10): limits password guessing, scrypt CPU floods and drive-by lockouts.
+    login_limiter = RateLimiter(limit=int(c.env.get("LOGIN_ATTEMPTS_PER_MINUTE") or 10), window_seconds=60)
+
     @app.post("/auth/login")
-    def login(body: LoginRequest) -> dict[str, Any]:
+    def login(body: LoginRequest, request: Request) -> dict[str, Any]:
         """Password sign-in (token auth provider only). Returns a short-lived session bearer token."""
         if c.login is None:
             raise HTTPException(404, "password sign-in is available only with AUTH_PROVIDER=token")
+        if not login_limiter.allow(request.client.host if request.client else "unknown"):
+            raise HTTPException(429, "too many sign-in attempts from this client; wait a minute")
         try:
-            with c.lock:
-                result = c.login.login(body.principal_id, body.password)
+            # No global lock: the slow password check must never stall approvals or executions (A-10).
+            # PasswordLogin serialises its own failure counter.
+            result = c.login.login(body.principal_id, body.password)
         except LoginError as exc:
             if exc.principal_known:
                 c.audit.record(incident_id=f"auth:{body.principal_id}", actor="SYSTEM",
@@ -359,8 +365,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
             raise HTTPException(403, "SERVICE principals authenticate with API tokens only")
         actor_key = f"auth:{principal.principal_id}"
         try:
-            with c.lock:
-                c.login.change_password(principal.principal_id, body.current_password, body.new_password)
+            c.login.change_password(principal.principal_id, body.current_password, body.new_password)
         except LoginError as exc:
             c.audit.record(incident_id=actor_key, actor=principal.audit_actor, event_type=AuditEventType.AUTH_FAILURE,
                            payload={"action": "change_password", "locked": exc.locked, "reason": str(exc)})

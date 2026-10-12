@@ -328,7 +328,7 @@ sequenceDiagram
 **Auth providers.** Both implement `AuthProvider.authenticate(request) -> Principal | None` and `lookup(principal_id)`:
 - **DemoAuthProvider:** fixed demo principals selected with the `X-Demo-Principal` header. It is refused at startup when `HEALING_EXECUTION_MODE=LIVE` or `DEMO_MODE=false`.
 - **TokenAuthProvider:** bearer tokens stored only as SHA-256 hashes in the database. Manage them with the CLI: `python -m api.cli create-principal | list-principals | set-roles | disable-principal | set-password`. An OIDC provider can be added later without touching approval code.
-- **UI sign-in (password sessions):** with token auth, the UI shows a sign-in page. A HUMAN principal with a password (`python -m api.cli set-password --id alice`) signs in through `POST /auth/login` and receives a short-lived session token (`SESSION_TTL_MINUTES`, default 480). Passwords are stored only as salted scrypt hashes and session tokens only as SHA-256 hashes. Five wrong passwords lock the account for 15 minutes. Changing a password or disabling the principal ends its sessions, and `POST /auth/logout` revokes the current one. SERVICE principals cannot have passwords; they use API tokens. Sign-ins, failures and sign-outs are audited under `auth:<principal>`. A session principal goes through exactly the same role, approver-membership and plan-hash checks as any other; the login body is credentials, not an identity claim that any other endpoint would accept.
+- **UI sign-in (password sessions):** with token auth, the UI shows a sign-in page. A HUMAN principal with a password (`python -m api.cli set-password --id alice`) signs in through `POST /auth/login` and receives a short-lived session token (`SESSION_TTL_MINUTES`, default 480). Passwords are stored only as salted scrypt hashes and session tokens only as SHA-256 hashes. Five wrong passwords lock the account for 15 minutes. Each client may try at most `LOGIN_ATTEMPTS_PER_MINUTE` sign-ins per minute, and the password check never holds the API's global lock, so sign-in traffic cannot stall approvals or executions. Changing a password or disabling the principal ends its sessions, and `POST /auth/logout` revokes the current one. SERVICE principals cannot have passwords; they use API tokens. Sign-ins, failures and sign-outs are audited under `auth:<principal>`. A session principal goes through exactly the same role, approver-membership and plan-hash checks as any other; the login body is credentials, not an identity claim that any other endpoint would accept.
 
 **Roles:**
 - **VIEWER:** reads.
@@ -818,6 +818,7 @@ All variables are listed in `.env.example` with safe defaults.
 | `MAX_HEALING_CYCLES` | `2` | Healing executions per incident before escalating |
 | `APPROVAL_TTL_MINUTES` | `60` | Approval validity, checked at execution time |
 | `SESSION_TTL_MINUTES` | `480` | UI password sign-in session lifetime (token auth only) |
+| `LOGIN_ATTEMPTS_PER_MINUTE` | `10` | Password sign-in attempts per client per minute; more get HTTP 429 |
 | `HIGH_RISK_APPROVALS` | `2` | Distinct approvers for HIGH risk |
 | `MAX_TASKS_CLEARED` | `25` | Upper bound on the enumerated list |
 | `MAX_ACTIONS_PER_DAG_PER_HOUR` | `2` | Rate limit; counts DRY_RUN executions too |
