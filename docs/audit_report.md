@@ -1,7 +1,7 @@
 # Phase 7 audit report
 
 Read-only audit of the repository at tag `phase7-green` (commit `14a922a`), 2026-10-12.
-No code was changed during the audit. Status column: **open** until the human decides (Gate 1).
+No code was changed during the audit. Gate 1 decisions were received; every finding's status below is final (fixed / documented / rejected, with reasons). Results: section 6; runtime checks: docs/run_verification.md.
 
 ## 0. Baseline (Step 0)
 
@@ -103,3 +103,69 @@ Severity: **P0** critical, **P1** important, **P2** minor. Safety-critical paths
 ## 5. Still unverified
 
 Real Airflow behaviour (the 2.10.5 container was not used), real LLM diagnostic quality, PostgreSQL behaviour (A-23) and under concurrent load (A-04), type checking / lint / dependency vulnerabilities (tools unavailable offline), the Docker path (Step 3 not started).
+
+## 6. Results (Steps 2 and 3)
+
+### Test counts
+
+| Point | Collected | Passed | Skipped | Failed |
+|---|---|---|---|---|
+| Baseline, tag `phase7-green` | 1,076 | 1,074 | 2 | 0 |
+| Final (rebuilt venv) | 1,156 | 1,149 | 7 | 0 |
+
+The count only went up (+75 tests). The 7 skips are PostgreSQL-only; with `TEST_POSTGRES_URL` set against a throwaway
+`postgres:16` they all pass (15/15 in those two files). No test, assertion, invariant or safety rule was removed or
+loosened. One test was adapted: the C9 hash-sensitivity case for `parameters` mutated `include_downstream=True`,
+which A-09 makes invalid by design; it now mutates `dry_run` (same guarantee), and a new test asserts that no
+expansion flag can be set. The A-03 expiry fault injection was retargeted to the conditional save the expiry path
+uses after A-04.
+
+### Commits (oldest first)
+
+| Commit | Finding(s) |
+|---|---|
+| `e08251a` | audit report (Gate 1) |
+| `f2471c1` | A-02 rerun-safety markers from the full log, most conservative wins |
+| `8190d93` | A-03 fail closed before dispatch (22 fault-injection tests) |
+| `5db99f8` | A-04 conditional plan saves; concurrent double-submit test (SQLite + PostgreSQL) |
+| `6110a9b` | A-05 blank LLM keys in test subprocesses |
+| `447e0ad`, `b972249` | A-06, A-07, A-24 compose: 127.0.0.1 only, no `.env`, demo-profile fake (README part split off because of A-18) |
+| `2a284b4` | A-18 uppercase README/SPEC/CLAUDE in git |
+| `a3691db` | A-01 stale-API detection, `api_version` in `/health` |
+| `f8b8c8c` | A-10 sign-in outside the global lock, atomic lockout, per-client limit |
+| `0355c46`, `3501ade` | A-08 `\Z` anchors |
+| `057b57a` | A-09 `include_downstream: Literal[False]` |
+| `315fea5` | A-12 real auth-provider status |
+| `f61b5af` | A-14 poller keeps sweeping |
+| `3bb21eb` | A-16 Streamlit config in the image |
+| `d01c188` | A-17 `* text=auto` |
+| `06157cb` | A-22 explicit assertions |
+| `327a004` | A-21 + documented A-11, A-13, A-15, A-19, A-20 |
+| `083965f` | SPEC.md: OpenAI provider and provider selection |
+| `bb88a2b` | A-25 fake request log over HTTP (found in Step 3) |
+
+### Safety-critical files changed (each shown as a diff before its own commit)
+
+| File | Commit | Reason |
+|---|---|---|
+| `core/safety/facts.py` | A-02 | resolve rerun-safety markers from every log value, most conservative first |
+| `actions/executor/executor.py` | A-03, A-04 | pre-dispatch errors end in BLOCKED; `_block` never raises; a refused compare-and-set no longer overwrites the winner |
+| `actions/store.py` | A-04 | `save_plan_if_unexecuted` (conditional save) in the store contract and in-memory store |
+| `actions/approval/service.py` | A-04 | approve / reject / cancel / expire / revise use the conditional save (409 if the plan moved on) |
+| `security/auth.py` | A-10 | scrypt outside any lock; failure counter updated atomically |
+| tests: `tests/remediation/test_executor_fail_closed.py`, `test_no_stale_overwrite.py`, `test_plan_model.py`; `tests/security/test_login_contention.py`; `tests/integration/test_concurrent_double_submit.py` | as above | new coverage; `test_plan_model.py` adaptation explained above |
+
+Also touched in support of those fixes (not on the safety-critical list): `database/repository.py` (SQL
+conditional update), `api/orchestrator.py` (halt uses the conditional save), `adapters/airflow/adapter.py`
+(markers from the full log), `api/routes.py`.
+
+### Still unverified
+
+- Real Airflow behaviour: no run against the 2.10.5 live kit or any real Airflow in this phase.
+- Real LLM diagnostic quality: MOCK only (`--live` was not run).
+- The Accept dialog's inner approve button in a real browser: AppTest cannot re-enter an `@st.dialog` body; the
+  identical request was sent directly. No screenshots were taken (no browser tool in this session).
+- The DRY_RUN "would have cleared" execution record through the UI: with `HEALING_ENABLED=false` (ground rule) an
+  approved plan is blocked at policy; the DRY_RUN record was verified through `run_guided_fix` and the test suite.
+- PostgreSQL under real load and more than one API process end to end (only the store-level two-engine race was run).
+- Type checking, lint and dependency vulnerability scanning (mypy/ruff/pip-audit not available offline).
