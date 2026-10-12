@@ -11,8 +11,11 @@ REPO = Path(__file__).resolve().parents[2]
 
 def run(*args: str) -> str:
     proc = subprocess.run([sys.executable, "-m", *args], cwd=REPO, capture_output=True, text=True, timeout=600,
+                          # Explicit empty keys: the evaluator CLI calls load_dotenv(), which never overrides a set
+                          # variable, so a developer's local .env can never reach these subprocesses.
                           env={"PATH": "", "SYSTEMROOT": __import__("os").environ.get("SYSTEMROOT", ""),
-                               "PYTHONPATH": str(REPO)})
+                               "PYTHONPATH": str(REPO), "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "",
+                               "LLM_PROVIDER": "auto"})
     assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
     return proc.stdout
 
