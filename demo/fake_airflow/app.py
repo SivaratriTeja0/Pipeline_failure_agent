@@ -64,7 +64,7 @@ def create_app(state: FakeAirflowState) -> FastAPI:
         return {"version": "2.10.5", "git_version": f"fake ({FAKE_LABEL})"}
 
     @app.get("/_fake/requests")
-    def requests_log() -> list[dict[str, str]]:
+    def requests_log() -> list[dict[str, Any]]:  # bodies are JSON objects, not strings
         return [r.model_dump() for r in state.request_log]
 
     # ------------------------------------------------------------------ dags
