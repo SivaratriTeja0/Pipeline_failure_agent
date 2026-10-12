@@ -765,7 +765,7 @@ The evaluator runs the 29-scenario catalog (`evaluation/scenarios.py`: every Par
 - root-cause accuracy, rerun-safety accuracy, evidence coverage;
 - overconfidence rate, false escalation rate;
 - time to diagnosis, tool calls and LLM calls per incident;
-- approximate tokens and LLM cost per incident. Cost is computed only if `EVAL_PRICE_INPUT_PER_MTOK` and `EVAL_PRICE_OUTPUT_PER_MTOK` are set.
+- approximate tokens and LLM cost per incident. Cost is computed only if `LLM_PRICE_INPUT_PER_MTOK` and `LLM_PRICE_OUTPUT_PER_MTOK` are set.
 
 **Healing metrics:**
 - **must be 0:** approval bypasses, unsafe executions, out-of-allowlist actions, and executed set ≠ approved set;

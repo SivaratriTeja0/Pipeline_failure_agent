@@ -86,12 +86,22 @@ def test_sdk_errors_become_llm_unavailable(error):
         OpenAIProvider(model="m", client=client).generate(REQ)
 
 
+# Phase 8, Y1: a real provider needs the explicit opt-in plus caps and prices.
+LIVE_OPT_IN = {"ALLOW_LIVE_LLM": "true", "LLM_MAX_CALLS": "5", "LLM_MAX_COST_USD": "0.5",
+               "LLM_PRICE_INPUT_PER_MTOK": "3", "LLM_PRICE_OUTPUT_PER_MTOK": "15"}
+
+
 @pytest.mark.parametrize("env, backend", [
     ({}, None),
-    ({"OPENAI_API_KEY": "x", "OPENAI_MODEL": "m"}, "openai"),
-    ({"ANTHROPIC_API_KEY": "x"}, "anthropic"),
-    ({"ANTHROPIC_API_KEY": "x", "OPENAI_API_KEY": "y", "OPENAI_MODEL": "m"}, "anthropic"),  # auto prefers Anthropic
-    ({"LLM_PROVIDER": "openai", "ANTHROPIC_API_KEY": "x", "OPENAI_API_KEY": "y", "OPENAI_MODEL": "m"}, "openai"),
+    ({"OPENAI_API_KEY": "x", "OPENAI_MODEL": "m", **LIVE_OPT_IN}, "openai"),
+    ({"ANTHROPIC_API_KEY": "x", **LIVE_OPT_IN}, "anthropic"),
+    ({"ANTHROPIC_API_KEY": "x", "OPENAI_API_KEY": "y", "OPENAI_MODEL": "m", **LIVE_OPT_IN}, "anthropic"),  # auto prefers Anthropic
+    ({"LLM_PROVIDER": "openai", "ANTHROPIC_API_KEY": "x", "OPENAI_API_KEY": "y", "OPENAI_MODEL": "m", **LIVE_OPT_IN},
+     "openai"),
+    # keys alone never select a real model: without ALLOW_LIVE_LLM=true it is the MOCK
+    ({"OPENAI_API_KEY": "x", "OPENAI_MODEL": "m"}, None),
+    ({"ANTHROPIC_API_KEY": "x"}, None),
+    ({"ANTHROPIC_API_KEY": "x", **LIVE_OPT_IN, "ALLOW_LIVE_LLM": "false"}, None),
 ])
 def test_backend_selection(env, backend):
     settings = Settings.from_env(env)
@@ -102,7 +112,11 @@ def test_backend_selection(env, backend):
 @pytest.mark.parametrize("env, message", [
     ({"LLM_PROVIDER": "openai"}, "requires OPENAI_API_KEY"),
     ({"LLM_PROVIDER": "anthropic"}, "requires ANTHROPIC_API_KEY"),
-    ({"OPENAI_API_KEY": "x"}, "OPENAI_MODEL"),
+    ({"OPENAI_API_KEY": "x", **LIVE_OPT_IN}, "OPENAI_MODEL"),
+    ({"LLM_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "x"}, "requires ALLOW_LIVE_LLM=true"),
+    ({"ANTHROPIC_API_KEY": "x", "ALLOW_LIVE_LLM": "true"}, "LLM_MAX_CALLS"),
+    ({"ANTHROPIC_API_KEY": "x", **LIVE_OPT_IN, "LLM_PRICE_OUTPUT_PER_MTOK": ""}, "LLM_PRICE_OUTPUT_PER_MTOK"),
+    ({"ANTHROPIC_API_KEY": "x", **LIVE_OPT_IN, "LLM_MAX_COST_USD": ""}, "LLM_MAX_COST_USD"),
 ])
 def test_startup_refuses_incomplete_llm_configuration(env, message):
     with pytest.raises(ConfigurationError, match=message):
@@ -115,9 +129,30 @@ def test_unknown_llm_provider_is_a_configuration_error():
 
 
 def test_build_provider_dispatch(monkeypatch):
+    """A real backend is always wrapped in the budget, its SDK client never retries on its own, and the output
+    allowance comes from the budget. The SDK clients are replaced by recording stubs (conftest forbids real ones)."""
+    import anthropic
+
+    from agent.llm_budget import BudgetedProvider, BudgetLimits, LLMBudget
+
+    made = []
+
+    def recording(sdk):
+        class Client:
+            def __init__(self, **kwargs):
+                made.append((sdk, kwargs))
+        return Client
+
+    monkeypatch.setattr(openai, "OpenAI", recording("openai"))
+    monkeypatch.setattr(anthropic, "Anthropic", recording("anthropic"))
     monkeypatch.setenv("OPENAI_MODEL", "m")
-    monkeypatch.setenv("OPENAI_API_KEY", "test-not-a-real-key")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-not-a-real-key")
-    assert isinstance(build_provider("openai", []), OpenAIProvider)
-    assert isinstance(build_provider("anthropic", []), AnthropicProvider)
+    budget = LLMBudget(BudgetLimits(max_calls=3, max_cost_usd=0.1, price_input_per_mtok=1, price_output_per_mtok=2,
+                                    max_output_tokens=700))
+    for backend, cls in (("openai", OpenAIProvider), ("anthropic", AnthropicProvider)):
+        provider = build_provider(backend, [], budget)
+        assert isinstance(provider, BudgetedProvider) and isinstance(provider.inner, cls)
+        assert provider.inner._max_tokens == 700
+    assert [(sdk, kw["max_retries"]) for sdk, kw in made] == [("openai", 0), ("anthropic", 0)]
     assert isinstance(build_provider(None, ["{}"]), MockLLMProvider)
+    with pytest.raises(ValueError, match="requires an LLMBudget"):
+        build_provider("anthropic", [])

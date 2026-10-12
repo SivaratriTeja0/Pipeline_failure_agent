@@ -10,17 +10,26 @@
 
 Whichever provider is used, it receives only sanitized, masked, delimited evidence and returns text
 that is parsed into strict schemas; it never selects or performs an action (spec Rules 2 and 8).
+
+Cost guardrails (Phase 8, Y1): ``build_provider`` only ever returns a real provider wrapped in a
+``BudgetedProvider`` (agent/llm_budget.py) with call and cost caps, and the SDK clients are created with
+``max_retries=0`` so one counted call is at most one billed request. Whether a real provider is used at all
+is decided by core.config (ALLOW_LIVE_LLM=true is required).
 """
 
 import os
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
 
 from core.logging_setup import get_logger
+from security.secrets import redact_configured_secrets, scrub_secrets
 from core.models.enums import LLMMode
+
+if TYPE_CHECKING:
+    from agent.llm_budget import LLMBudget
 
 _log = get_logger(__name__)
 
@@ -42,6 +51,8 @@ class LLMResponse(BaseModel):
     text: str
     model: str
     stop_reason: str | None = None
+    input_tokens: int | None = None  # as reported by the provider; None if it reported nothing
+    output_tokens: int | None = None
 
 
 class LLMUnavailableError(RuntimeError):
@@ -68,6 +79,7 @@ class AnthropicProvider(LLMProvider):
         max_tokens: int = 16000,
         timeout_seconds: float = 120.0,
         fallbacks: bool | None = None,
+        max_retries: int = 0,
     ) -> None:
         self.model = model or os.environ.get("ANTHROPIC_MODEL") or DEFAULT_MODEL
         if fallbacks is None:
@@ -77,7 +89,7 @@ class AnthropicProvider(LLMProvider):
         if client is None:
             import anthropic
 
-            client = anthropic.Anthropic(timeout=timeout_seconds, max_retries=2)
+            client = anthropic.Anthropic(timeout=timeout_seconds, max_retries=max_retries)
         self._client = client
 
     def generate(self, request: LLMRequest) -> LLMResponse:
@@ -101,7 +113,7 @@ class AnthropicProvider(LLMProvider):
         except anthropic.RateLimitError as exc:
             raise LLMUnavailableError("Anthropic rate limit") from exc
         except anthropic.BadRequestError as exc:
-            raise LLMUnavailableError(f"Anthropic rejected the request: {exc.message}") from exc
+            raise LLMUnavailableError(f"Anthropic rejected the request: {_safe(exc.message)}") from exc
         except anthropic.APIStatusError as exc:
             raise LLMUnavailableError(f"Anthropic API error {exc.status_code}") from exc
         except anthropic.APIConnectionError as exc:  # includes APITimeoutError
@@ -112,8 +124,10 @@ class AnthropicProvider(LLMProvider):
         if response.stop_reason == "max_tokens":
             raise LLMUnavailableError("model output truncated (max_tokens)")
         text = "".join(block.text for block in response.content if getattr(block, "type", None) == "text")
+        usage = getattr(response, "usage", None)
         return LLMResponse(text=text, model=str(getattr(response, "model", self.model)),
-                           stop_reason=response.stop_reason)
+                           stop_reason=response.stop_reason, input_tokens=_int_or_none(usage, "input_tokens"),
+                           output_tokens=_int_or_none(usage, "output_tokens"))
 
 
 class OpenAIProvider(LLMProvider):
@@ -126,6 +140,7 @@ class OpenAIProvider(LLMProvider):
         client: Any | None = None,
         max_tokens: int = 16000,
         timeout_seconds: float = 120.0,
+        max_retries: int = 0,
     ) -> None:
         self.model = model or os.environ.get("OPENAI_MODEL") or ""
         if not self.model:
@@ -134,7 +149,7 @@ class OpenAIProvider(LLMProvider):
         if client is None:
             import openai
 
-            client = openai.OpenAI(timeout=timeout_seconds, max_retries=2)  # reads OPENAI_API_KEY
+            client = openai.OpenAI(timeout=timeout_seconds, max_retries=max_retries)  # reads OPENAI_API_KEY
         self._client = client
 
     def generate(self, request: LLMRequest) -> LLMResponse:
@@ -149,7 +164,7 @@ class OpenAIProvider(LLMProvider):
         except openai.RateLimitError as exc:
             raise LLMUnavailableError("OpenAI rate limit or quota exceeded") from exc
         except openai.BadRequestError as exc:
-            raise LLMUnavailableError(f"OpenAI rejected the request: {exc.message}") from exc
+            raise LLMUnavailableError(f"OpenAI rejected the request: {_safe(exc.message)}") from exc
         except openai.APIStatusError as exc:
             raise LLMUnavailableError(f"OpenAI API error {exc.status_code}") from exc
         except openai.APIConnectionError as exc:  # includes APITimeoutError
@@ -164,8 +179,20 @@ class OpenAIProvider(LLMProvider):
             raise LLMUnavailableError("model output truncated (max_completion_tokens)")
         if choice.finish_reason == "content_filter":
             raise LLMUnavailableError("model output withheld by the content filter")
+        usage = getattr(response, "usage", None)
         return LLMResponse(text=choice.message.content or "", model=str(getattr(response, "model", self.model)),
-                           stop_reason=choice.finish_reason)
+                           stop_reason=choice.finish_reason, input_tokens=_int_or_none(usage, "prompt_tokens"),
+                           output_tokens=_int_or_none(usage, "completion_tokens"))
+
+
+def _safe(message: object) -> str:
+    """Provider error text can echo request data or a key fragment: redact before it travels anywhere."""
+    return redact_configured_secrets(scrub_secrets(str(message)).text)[:500]
+
+
+def _int_or_none(usage: Any, name: str) -> int | None:
+    value = getattr(usage, name, None)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 Script = Callable[[LLMRequest], str] | Sequence[str]
@@ -194,12 +221,20 @@ class MockLLMProvider(LLMProvider):
         return LLMResponse(text=text, model="mock", stop_reason="end_turn")
 
 
-def build_provider(backend: str | None, mock_script: Script) -> LLMProvider:
-    """``backend`` is "anthropic", "openai" or None (no API key -> MOCK, clearly labeled).
+def build_provider(backend: str | None, mock_script: Script, budget: "LLMBudget | None" = None) -> LLMProvider:
+    """``backend`` is "anthropic", "openai" or None (MOCK, clearly labeled). A real backend requires a
+    budget and is always returned wrapped in it; there is no way to get an uncapped real provider here.
     Keys are read by the SDKs from the environment; never hard-coded."""
-    if backend == "anthropic":
-        return AnthropicProvider()
-    if backend == "openai":
-        return OpenAIProvider()
-    _log.warning("llm_mode_mock", extra={"label": MOCK_LABEL})
-    return MockLLMProvider(mock_script)
+    if backend is None:
+        _log.warning("llm_mode_mock", extra={"label": MOCK_LABEL})
+        return MockLLMProvider(mock_script)
+    if backend not in ("anthropic", "openai"):
+        raise ValueError(f"unknown LLM backend {backend!r}")
+    if budget is None:
+        raise ValueError("a real LLM provider requires an LLMBudget (call and cost caps)")
+    from agent.llm_budget import BudgetedProvider
+
+    max_out = budget.limits.max_output_tokens
+    inner: LLMProvider = (AnthropicProvider(max_tokens=max_out) if backend == "anthropic"
+                          else OpenAIProvider(max_tokens=max_out))
+    return BudgetedProvider(inner, budget)

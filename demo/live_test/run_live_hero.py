@@ -9,8 +9,7 @@ Required environment (see README 'First live test'):
     HEALING_ENABLED=true HEALING_EXECUTION_MODE=LIVE DEMO_MODE=false AUTH_PROVIDER=token
 
 The operator is the human approver: the plan is printed and nothing is dispatched unless the operator
-types the exact approval phrase containing the plan hash prefix. Uses the MOCK LLM unless
-ANTHROPIC_API_KEY is set.
+types the exact approval phrase containing the plan hash prefix. Always uses the scripted MOCK LLM.
 """
 
 import os
@@ -23,7 +22,7 @@ from actions.airflow_actions import AirflowActionConfig, build_airflow_executor
 from actions.store import InMemoryHealingStore
 from adapters.airflow.adapter import AirflowAdapter
 from adapters.airflow.client import AirflowReadClient, AirflowReadConfig
-from agent.llm_provider import build_provider
+from agent.llm_provider import MockLLMProvider
 from agent.mock_llm import scripted_triage
 from api.orchestrator import HealingOrchestrator
 from core.config import ConfigurationError, Settings, validate_startup
@@ -87,8 +86,9 @@ def run(dag_run_id: str, env: Mapping[str, str], ask: Callable[[str], str] = inp
         pipeline_id=DAG_ID, platform="airflow", environment="local-live-test", healing_enabled=True,
         allowed_actions=[ActionType.RETRY_FAILED_TASK], approver_ids=[operator_id],
         task_policies={t: _POLICY for t in ("extract", "load", "publish")})
-    orch = HealingOrchestrator(adapter=adapter, provider=build_provider(settings.anthropic_api_key_present,
-                                                                        scripted_triage),
+    # Always the deterministic scripted MOCK: the live kit validates Airflow, not the model. (This used to pass a
+    # bool where a backend name belongs, which silently meant MOCK anyway.)
+    orch = HealingOrchestrator(adapter=adapter, provider=MockLLMProvider(scripted_triage),
                                settings=settings, audit=AuditLog(), store=InMemoryHealingStore(), auth=auth,
                                backend=backend, sleep=time.sleep)
 

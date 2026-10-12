@@ -41,6 +41,18 @@ def _bool(raw: str | None, default: bool) -> bool:
     raise ConfigurationError(f"invalid boolean value: {raw!r}")
 
 
+def _positive_float(raw: str | None, name: str) -> float | None:
+    if raw is None or raw.strip() == "":
+        return None
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ConfigurationError(f"{name} must be a number") from exc
+    if not value > 0 or value != value or value == float("inf"):
+        raise ConfigurationError(f"{name} must be a positive number")
+    return value
+
+
 def _int(raw: str | None, default: int, name: str) -> int:
     if raw is None or raw.strip() == "":
         return default
@@ -48,6 +60,15 @@ def _int(raw: str | None, default: int, name: str) -> int:
         return int(raw)
     except ValueError as exc:
         raise ConfigurationError(f"{name} must be an integer, got {raw!r}") from exc
+
+
+def _positive_int(raw: str | None, name: str) -> int | None:
+    if raw is None or raw.strip() == "":
+        return None
+    value = _int(raw, 0, name)
+    if value <= 0:
+        raise ConfigurationError(f"{name} must be a positive integer")
+    return value
 
 
 class Settings(BaseModel):
@@ -75,6 +96,13 @@ class Settings(BaseModel):
     llm_provider: LLMProviderName = LLMProviderName.AUTO
     openai_model: str = ""
     openai_api_key_present: bool = False
+    # Phase 8, Y1: a real LLM is used only with ALLOW_LIVE_LLM=true, and then only under call/cost caps.
+    allow_live_llm: bool = False
+    llm_max_calls: int | None = Field(default=None, gt=0)
+    llm_max_cost_usd: float | None = Field(default=None, gt=0)
+    llm_price_input_per_mtok: float | None = Field(default=None, gt=0)
+    llm_price_output_per_mtok: float | None = Field(default=None, gt=0)
+    llm_max_output_tokens: int = Field(default=4000, gt=0)
     webhook_secret_present: bool = False
     database_url: str = "sqlite:///./triage.db"
     max_log_bytes: int = Field(default=200_000, ge=1)
@@ -121,6 +149,12 @@ class Settings(BaseModel):
             llm_provider=llm,
             openai_model=e.get("OPENAI_MODEL", ""),
             openai_api_key_present=bool(e.get("OPENAI_API_KEY")),
+            allow_live_llm=_bool(e.get("ALLOW_LIVE_LLM"), False),
+            llm_max_calls=_positive_int(e.get("LLM_MAX_CALLS"), "LLM_MAX_CALLS"),
+            llm_max_cost_usd=_positive_float(e.get("LLM_MAX_COST_USD"), "LLM_MAX_COST_USD"),
+            llm_price_input_per_mtok=_positive_float(e.get("LLM_PRICE_INPUT_PER_MTOK"), "LLM_PRICE_INPUT_PER_MTOK"),
+            llm_price_output_per_mtok=_positive_float(e.get("LLM_PRICE_OUTPUT_PER_MTOK"), "LLM_PRICE_OUTPUT_PER_MTOK"),
+            llm_max_output_tokens=_int(e.get("LLM_MAX_OUTPUT_TOKENS"), 4000, "LLM_MAX_OUTPUT_TOKENS"),
             webhook_secret_present=bool(e.get("WEBHOOK_SECRET")),
             database_url=e.get("DATABASE_URL") or "sqlite:///./triage.db",
             max_log_bytes=_int(e.get("MAX_LOG_BYTES"), 200_000, "MAX_LOG_BYTES"),
@@ -129,8 +163,15 @@ class Settings(BaseModel):
         )
 
     @property
+    def llm_key_present(self) -> bool:
+        return self.anthropic_api_key_present or self.openai_api_key_present
+
+    @property
     def llm_backend(self) -> str | None:
-        """The real LLM in use ("anthropic" / "openai"), or None for the scripted MOCK."""
+        """The real LLM in use ("anthropic" / "openai"), or None for the scripted MOCK.
+        Without ALLOW_LIVE_LLM=true it is always None, whatever keys are present (Y1: explicit opt-in)."""
+        if not self.allow_live_llm:
+            return None
         if self.llm_provider is LLMProviderName.ANTHROPIC:
             return "anthropic" if self.anthropic_api_key_present else None
         if self.llm_provider is LLMProviderName.OPENAI:
@@ -152,6 +193,17 @@ def validate_startup(settings: Settings) -> None:
         raise ConfigurationError("LLM_PROVIDER=anthropic requires ANTHROPIC_API_KEY")
     if settings.llm_provider is LLMProviderName.OPENAI and not settings.openai_api_key_present:
         raise ConfigurationError("LLM_PROVIDER=openai requires OPENAI_API_KEY")
+    if settings.llm_provider is not LLMProviderName.AUTO and not settings.allow_live_llm:
+        raise ConfigurationError(f"LLM_PROVIDER={settings.llm_provider.value} requires ALLOW_LIVE_LLM=true "
+                                 "(real LLM calls are billed; the default is the MOCK)")
+    if settings.llm_backend is not None:
+        missing = [name for name, value in (
+            ("LLM_MAX_CALLS", settings.llm_max_calls), ("LLM_MAX_COST_USD", settings.llm_max_cost_usd),
+            ("LLM_PRICE_INPUT_PER_MTOK", settings.llm_price_input_per_mtok),
+            ("LLM_PRICE_OUTPUT_PER_MTOK", settings.llm_price_output_per_mtok)) if value is None]
+        if missing:
+            raise ConfigurationError("ALLOW_LIVE_LLM=true requires call and cost caps and prices: set "
+                                     + ", ".join(missing))
     if settings.llm_backend == "openai" and not settings.openai_model.strip():
         raise ConfigurationError("the OpenAI provider requires OPENAI_MODEL (e.g. the model your account uses)")
     if settings.healing_execution_mode is ExecutionMode.LIVE:

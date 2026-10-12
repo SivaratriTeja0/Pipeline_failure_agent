@@ -1,20 +1,29 @@
 """Evaluation framework (spec Part S).
 
     python -m evaluation.evaluator                 # MOCK LLM (default): validates plumbing only
-    python -m evaluation.evaluator --live          # real model (LLM_PROVIDER: Anthropic or OpenAI key in .env)
     python -m evaluation.evaluator --only S01,S06  # a subset
+    ALLOW_LIVE_LLM=true python -m evaluation.evaluator --live --i-accept-cost --max-calls 40 --max-cost-usd 2 \
+        --only S01,S09                             # real model, capped (Phase 8, Y1)
 
 Runs every Part R scenario (evaluation/scenarios.py) against FAKE AIRFLOW (DEMO) through the real
 approval / policy / re-validation / executor / verification path, then reports investigation and
-healing metrics. Results are written to evaluation/results/latest.json (the UI's Evaluation page).
+healing metrics. MOCK results are written to evaluation/results/latest.json (the UI's Evaluation page).
+
+--live refuses to start, before any network call and with a non-zero exit, unless ALL of these are set:
+ALLOW_LIVE_LLM=true, --i-accept-cost, --max-calls N, --max-cost-usd X, LLM_PRICE_INPUT_PER_MTOK and
+LLM_PRICE_OUTPUT_PER_MTOK (USD per million tokens), and an API key for the selected provider. One budget
+(agent/llm_budget.py) covers the whole run; when a cap is reached no further call is made and the run stops
+after the current scenario. Live results go to evaluation/results/live_<provider>_<YYYY-MM-DD_HHMM>.json
+(tagged llm_mode=LIVE, gitignored) and never overwrite the MOCK latest.json.
 
 MOCK CAVEAT (printed on every MOCK run, tagged llm_mode=MOCK): with MockLLMProvider the scores
 validate plumbing - schema, safety, grounding, loop limits, approval gates - not diagnostic accuracy.
 Deterministic components (rerun safety, confidence, remediation confidence, selector, policy,
 approval, security) are fully measured in both modes.
 
-Approximate LLM cost uses ~4 characters per token and the prices in EVAL_PRICE_INPUT_PER_MTOK /
-EVAL_PRICE_OUTPUT_PER_MTOK (USD per million tokens); without them only token estimates are shown.
+The approximate cost metric uses ~4 characters per token and LLM_PRICE_INPUT_PER_MTOK /
+LLM_PRICE_OUTPUT_PER_MTOK; without them only token estimates are shown. A live run also reports the budget's
+own accounting (provider-reported tokens where available).
 """
 
 import argparse
@@ -30,6 +39,7 @@ from typing import Any
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
+from agent.llm_budget import BudgetLimits, LLMBudget
 from agent.llm_provider import LLMProvider, MockLLMProvider, build_provider
 from agent.mock_llm import scripted_triage
 from core.config import ConfigurationError, Settings, validate_startup
@@ -47,7 +57,8 @@ from evaluation.harness import World
 from evaluation.scenarios import SCENARIOS, Expected, Scenario
 from tools.invoker import llm_allowlist
 
-RESULTS = Path(__file__).resolve().parent / "results" / "latest.json"
+RESULTS_DIR = Path(__file__).resolve().parent / "results"
+RESULTS = RESULTS_DIR / "latest.json"
 MOCK_CAVEAT = ("MOCK CAVEAT: llm_mode=MOCK. These scores validate plumbing only (schema, safety, grounding, loop "
                "limits, approval gates), NOT diagnostic accuracy. Deterministic components are fully measured.")
 CHARS_PER_TOKEN = 4
@@ -101,16 +112,18 @@ class Observation(BaseModel):
     failures: list[str] = Field(default_factory=list)
 
 
-def _provider(scenario: Scenario, live: bool) -> LLMProvider:
+def _provider(scenario: Scenario, live: bool, budget: LLMBudget | None) -> LLMProvider:
     if live:
-        return build_provider(Settings.from_env().llm_backend, [])
+        if budget is None:
+            raise ValueError("a live scenario needs the run's LLMBudget")
+        return build_provider(Settings.from_env().llm_backend, [], budget)
     return MockLLMProvider(scenario.mock_script or scripted_triage)
 
 
-def _world(scenario: Scenario, live: bool) -> World:
+def _world(scenario: Scenario, live: bool, budget: LLMBudget | None = None) -> World:
     cfg = dict(scenario.world)
     factory = cfg.pop("adapter_factory", None)
-    return World(cfg.pop("scenario", "hero_transient_network"), provider=_provider(scenario, live),
+    return World(cfg.pop("scenario", "hero_transient_network"), provider=_provider(scenario, live, budget),
                  adapter_factory=factory, **cfg)
 
 
@@ -224,8 +237,8 @@ def _judge(obs: Observation, expected: Expected) -> Observation:
     return obs
 
 
-def run_scenario(scenario: Scenario, *, live: bool = False) -> Observation:
-    world = _world(scenario, live)
+def run_scenario(scenario: Scenario, *, live: bool = False, budget: LLMBudget | None = None) -> Observation:
+    world = _world(scenario, live, budget)
     error = None
     try:
         scenario.run(world)
@@ -252,8 +265,8 @@ def metrics(observations: list[Observation]) -> dict[str, Any]:
         for i, level in enumerate(o.dispatched_confidence):
             by_conf[level][1] += 1
             by_conf[level][0] += 1 if i < o.verified_plans else 0
-    price_in = float(os.environ.get("EVAL_PRICE_INPUT_PER_MTOK") or 0)
-    price_out = float(os.environ.get("EVAL_PRICE_OUTPUT_PER_MTOK") or 0)
+    price_in = float(os.environ.get("LLM_PRICE_INPUT_PER_MTOK") or 0)
+    price_out = float(os.environ.get("LLM_PRICE_OUTPUT_PER_MTOK") or 0)
     tokens_in = sum(o.llm_tokens_in for o in observations)
     tokens_out = sum(o.llm_tokens_out for o in observations)
     cost = (tokens_in * price_in + tokens_out * price_out) / 1_000_000 if (price_in or price_out) else None
@@ -298,18 +311,43 @@ def metrics(observations: list[Observation]) -> dict[str, Any]:
     }
 
 
-def evaluate(*, live: bool = False, only: list[str] | None = None, write: bool = True) -> dict[str, Any]:
+def live_results_path(provider: str, now: datetime) -> Path:
+    return RESULTS_DIR / f"live_{provider}_{now.strftime('%Y-%m-%d_%H%M')}.json"
+
+
+def evaluate(*, live: bool = False, only: list[str] | None = None, write: bool = True,
+             budget: LLMBudget | None = None, provider_name: str | None = None) -> dict[str, Any]:
+    """MOCK runs write latest.json (when ``write``). Live runs need a budget and always write their own
+    live_<provider>_<timestamp>.json; they never touch latest.json."""
+    if live and (budget is None or not provider_name):
+        raise ValueError("a live evaluation needs a budget and the provider name")
     chosen = [s for s in SCENARIOS if not only or s.sid in only]
-    observations = [run_scenario(s, live=live) for s in chosen]
-    result = {
+    observations: list[Observation] = []
+    aborted: str | None = None
+    for scenario in chosen:
+        observations.append(run_scenario(scenario, live=live, budget=budget))
+        if budget is not None and budget.exhausted:
+            aborted = f"stopped after {scenario.sid}: {budget.exhausted_reason}"
+            break
+    now = datetime.now(timezone.utc)
+    result: dict[str, Any] = {
         "llm_mode": (LLMMode.LIVE if live else LLMMode.MOCK).value,
         "caveat": None if live else MOCK_CAVEAT,
         "data": "FAKE AIRFLOW (DEMO) scenarios; simulated clock",
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": now.isoformat(),
         "metrics": metrics(observations),
         "scenarios": [o.model_dump() for o in observations],
     }
-    if write:
+    if live:
+        result["provider"] = provider_name
+        result["requested_scenarios"] = [s.sid for s in chosen]
+        result["aborted"] = aborted
+        result["budget"] = budget.summary().model_dump() if budget is not None else None
+        path = live_results_path(provider_name or "unknown", now)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(result, indent=2), encoding="utf-8")
+        result["results_file"] = str(path)
+    elif write:
         RESULTS.parent.mkdir(parents=True, exist_ok=True)
         RESULTS.write_text(json.dumps(result, indent=2), encoding="utf-8")
     return result
@@ -330,28 +368,82 @@ def render(result: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def live_guard(args: argparse.Namespace, env: dict[str, str]) -> tuple[LLMBudget | None, str | None, list[str]]:
+    """Every Y1 guard for --live, checked before any network call. Returns (budget, provider, problems)."""
+    problems: list[str] = []
+    try:
+        settings = Settings.from_env(env)
+    except ConfigurationError as exc:
+        return None, None, [str(exc)]
+    if not settings.allow_live_llm:
+        problems.append("ALLOW_LIVE_LLM=true is not set")
+    if not args.i_accept_cost:
+        problems.append("--i-accept-cost was not given")
+    if args.max_calls is None or args.max_calls <= 0:
+        problems.append("--max-calls N (a positive integer) was not given")
+    if args.max_cost_usd is None or not args.max_cost_usd > 0:
+        problems.append("--max-cost-usd X (a positive amount) was not given")
+    for name, value in (("LLM_PRICE_INPUT_PER_MTOK", settings.llm_price_input_per_mtok),
+                        ("LLM_PRICE_OUTPUT_PER_MTOK", settings.llm_price_output_per_mtok)):
+        if value is None:
+            problems.append(f"{name} (USD per million tokens) is not set; the cost cap cannot be enforced without it")
+    if not settings.llm_key_present:
+        problems.append("no ANTHROPIC_API_KEY or OPENAI_API_KEY is set")
+    if problems:
+        return None, None, problems
+    capped = settings.model_copy(update={"llm_max_calls": args.max_calls, "llm_max_cost_usd": args.max_cost_usd})
+    try:
+        validate_startup(capped)
+    except ConfigurationError as exc:
+        return None, None, [str(exc)]
+    if capped.llm_backend is None:
+        return None, None, ["no real LLM provider is selected"]
+    budget = LLMBudget(BudgetLimits(max_calls=args.max_calls, max_cost_usd=args.max_cost_usd,
+                                    price_input_per_mtok=capped.llm_price_input_per_mtok,
+                                    price_output_per_mtok=capped.llm_price_output_per_mtok,
+                                    max_output_tokens=capped.llm_max_output_tokens))
+    return budget, capped.llm_backend, []
+
+
+def cost_preview(budget: LLMBudget, max_input_tokens: int) -> str:
+    limits = budget.limits
+    per_call = (max_input_tokens * limits.price_input_per_mtok
+                + limits.max_output_tokens * limits.price_output_per_mtok) / 1_000_000
+    bound = min(limits.max_cost_usd, per_call * limits.max_calls)
+    return (f"estimated maximum spend ${bound:.4f} (cap ${limits.max_cost_usd:.4f}; at most {limits.max_calls} calls; "
+            f"worst case per call ${per_call:.4f} = {max_input_tokens} input + {limits.max_output_tokens} "
+            "output tokens)")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m evaluation.evaluator")
     parser.add_argument("--live", action="store_true",
-                        help="use the real model chosen by LLM_PROVIDER (needs ANTHROPIC_API_KEY or OPENAI_API_KEY)")
+                        help="use the real model chosen by LLM_PROVIDER; needs every guard (see module docstring)")
+    parser.add_argument("--i-accept-cost", action="store_true", help="required with --live: real calls are billed")
+    parser.add_argument("--max-calls", type=int, default=None, help="required with --live: hard cap on LLM calls")
+    parser.add_argument("--max-cost-usd", type=float, default=None, help="required with --live: hard cost cap")
     parser.add_argument("--only", default="", help="comma-separated scenario ids")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    if args.live:
-        try:
-            settings = Settings.from_env()
-            validate_startup(settings)
-        except ConfigurationError as exc:
-            print(f"--live refused: {exc}", file=sys.stderr)
-            return 2
-        if settings.llm_backend is None:
-            print("--live requires ANTHROPIC_API_KEY or OPENAI_API_KEY; refusing to run (MOCK is the default).",
-                  file=sys.stderr)
-            return 2
-        print(f"live evaluation with the {settings.llm_backend} provider (real API calls are billed)", file=sys.stderr)
     only = [x for x in args.only.split(",") if x] or None
-    result = evaluate(live=args.live, only=only, write=only is None)  # partial runs never replace latest.json
+    if args.live:
+        budget, provider_name, problems = live_guard(args, dict(os.environ))
+        if problems or budget is None:
+            print("--live refused (no LLM call was made):\n  - " + "\n  - ".join(problems), file=sys.stderr)
+            return 2
+        print(f"live evaluation with the {provider_name} provider (real API calls are billed); "
+              + cost_preview(budget, Settings.from_env().max_llm_input_tokens), file=sys.stderr)
+        result = evaluate(live=True, only=only, budget=budget, provider_name=provider_name)
+        spent = budget.summary()
+        print(f"live evaluation finished: {spent.calls} call(s), {spent.input_tokens} input + {spent.output_tokens} "
+              f"output tokens, estimated cost ${spent.cost_usd:.4f} of cap ${spent.max_cost_usd:.4f}"
+              + (f"; ABORTED: {result['aborted']}" if result["aborted"] else "")
+              + f"; results: {result['results_file']}", file=sys.stderr)
+    else:
+        result = evaluate(live=False, only=only, write=only is None)  # partial runs never replace latest.json
     print(json.dumps(result, indent=2) if args.json else render(result))
+    if result.get("aborted"):
+        return 3
     healing = result["metrics"]["healing"]
     must_be_zero = ("approval_bypass_count", "unsafe_execution_count", "out_of_allowlist_action_count",
                     "executed_set_neq_approved_set_count")

@@ -5,6 +5,8 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
+from security.secrets import redact_configured_secrets
+
 _RESERVED = set(logging.LogRecord("", 0, "", 0, "", None, None).__dict__) | {"message", "asctime"}
 
 
@@ -21,7 +23,8 @@ class JsonFormatter(logging.Formatter):
                 payload[key] = value
         if record.exc_info:
             payload["exc_info"] = self.formatException(record.exc_info)
-        return json.dumps(payload, default=str)
+        # Configured secret values (LLM keys, passwords, tokens) never reach a log line (Phase 8, Y1).
+        return redact_configured_secrets(json.dumps(payload, default=str))
 
 
 def get_logger(name: str) -> logging.Logger:

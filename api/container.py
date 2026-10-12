@@ -26,6 +26,7 @@ from adapters.airflow.adapter import AirflowAdapter
 from adapters.airflow.client import AirflowReadClient, AirflowReadConfig
 from adapters.base.interfaces import PipelineAdapter, RemediationExecutor
 from adapters.generic.adapter import GenericAdapter
+from agent.llm_budget import LLMBudget, limits_from_settings
 from agent.llm_provider import LLMProvider, build_provider
 from agent.mock_llm import scripted_triage
 from api.orchestrator import HealingOrchestrator
@@ -127,7 +128,13 @@ class AppContainer:
             self.auth = TokenAuthProvider(self.principals, sessions=self.login)
         self.notifier = notifier or build_notifier(e)
         self.ui_base_url = e.get("UI_BASE_URL") or "http://localhost:8501"
-        self.provider = provider or build_provider(settings.llm_backend, scripted_triage)
+        self.llm_budget: LLMBudget | None = None
+        if provider is None and settings.llm_backend is not None:
+            self.llm_budget = LLMBudget(limits_from_settings(settings))
+        if provider is None and settings.llm_backend is None and settings.llm_key_present:
+            _log.warning("llm_key_present_but_live_llm_not_allowed",
+                         extra={"detail": "an LLM API key is set but ALLOW_LIVE_LLM is not true: using the MOCK"})
+        self.provider = provider or build_provider(settings.llm_backend, scripted_triage, self.llm_budget)
         self.index = IncidentIndex()
         self.fake_airflow = False
         self.fake_airflow_state = fake_airflow_state
