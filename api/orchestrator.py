@@ -54,7 +54,7 @@ from core.models.enums import (
 )
 from core.models.events import PipelineFailureEvent
 from core.models.evidence import EvidenceItem, Provenance
-from core.models.guided import SolutionCard
+from core.models.guided import FixType, SolutionCard
 from core.models.pipeline import PipelineRegistration
 from core.models.reads import ReadRequest, ReadStatus
 from core.models.report import UniversalTriageReport
@@ -62,7 +62,7 @@ from core.taxonomy.categories import FailureCategory
 from core.remediation.audit import AuditLog
 from core.remediation.fix_confirmation import FixCheck, FixVerdict, assess_fix
 from core.remediation.selector import FAILED, action_signature
-from core.remediation.solution_card import build_solution_card
+from core.remediation.solution_card import build_solution_card, fix_type_for
 from notifications.notifier import (
     NotificationKind,
     Notifier,
@@ -165,9 +165,12 @@ class HealingOrchestrator:
         """LLM prose (untrusted) + deterministic facts -> Solution card. Audited; never executes anything."""
         report, plan = result.report, result.plan
         draft = write_solution(self._provider, report, plan)
+        next_run = (self._adapter.next_scheduled_run(report.pipeline_id)
+                    if fix_type_for(report) is FixType.GUIDED_MANUAL else None)
         build = build_solution_card(report=report, plan=plan, draft=draft.draft,
                                     injection_suspected=bool(result.sanitize.injection_evidence_ids),
-                                    execution_mode=self.settings.healing_execution_mode, now=self._clock())
+                                    execution_mode=self.settings.healing_execution_mode, now=self._clock(),
+                                    next_run_at=next_run)
         card = build.card
         if build.suppressed_reason is not None:
             self.audit.record(incident_id=report.incident_id, actor="SYSTEM",
@@ -377,6 +380,14 @@ class HealingOrchestrator:
         re-investigation (a rerun, if proposed, still needs its own approval). Otherwise the incident stays in
         AWAITING_FIX_CONFIRMATION and nothing runs."""
         engineer = self._require_engineer(principal, incident_id, "re-check a fix")
+        return self._recheck(incident_id, actor=engineer.audit_actor, requested_by=engineer.principal_id)
+
+    def auto_recheck(self, incident_id: str) -> RecheckOutcome:
+        """The same read-only re-check, run by the optional RECHECK_AUTO_MINUTES sweeper (actor SYSTEM). It only
+        reads Airflow; a confirmed fix leads to re-investigation, and any rerun plan still needs its own approval."""
+        return self._recheck(incident_id, actor="SYSTEM", requested_by="SYSTEM:auto-recheck")
+
+    def _recheck(self, incident_id: str, *, actor: str, requested_by: str) -> RecheckOutcome:
         incident = self.store.get_incident(incident_id)
         if incident.state is not IncidentState.AWAITING_FIX_CONFIRMATION:
             raise PlanStateError(f"incident is {incident.state.value}; only a fix awaiting confirmation can be "
@@ -407,9 +418,10 @@ class HealingOrchestrator:
                            original_signals=original, fresh=fresh, failure_time=event.failure_time,
                            run_still_failed=run_still_failed)
         self._life.record(incident_id, AuditEventType.RECHECK_COMPLETED,
-                          {"verdict": check.verdict.value, "summary": check.summary, "checked": check.checked,
+                          {"verdict": check.verdict.value, "summary": check.summary,
+                           "looked_for": check.looked_for, "found": check.found, "checked": check.checked,
                            "still_unknown": check.still_unknown, "evidence_ids": check.evidence_ids,
-                           "requested_by": engineer.principal_id}, actor=engineer.audit_actor)
+                           "requested_by": requested_by}, actor=actor)
         if check.verdict is not FixVerdict.CONFIRMED:
             return RecheckOutcome(check=check, incident_state=self._life.state(incident_id))
         self._life.move(incident_id, IncidentState.RE_INVESTIGATING, reason="fix confirmed by fresh evidence")

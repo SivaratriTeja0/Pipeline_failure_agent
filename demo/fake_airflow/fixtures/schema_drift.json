@@ -68,7 +68,9 @@
             "module_path": "airflow.operators.python"
           }
         }
-      ]
+      ],
+      "next_dagrun": "2026-10-09T00:00:00+00:00",
+      "next_dagrun_create_after": "2026-10-10T00:00:00+00:00"
     },
     {
       "dag_id": "inventory_sync",

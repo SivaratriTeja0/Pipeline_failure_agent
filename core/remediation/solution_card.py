@@ -14,7 +14,7 @@ primary action. LLM text is untrusted output:
 The card carries no executable field. Nothing on it is ever applied by the agent.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 from pydantic import BaseModel
 
@@ -55,6 +55,11 @@ WILL_NOT_DO = [
     "Ask for, store or use your passwords or keys to fix this.",
 ]
 
+# Every GUIDED_MANUAL card ends with this step (Phase 8, Y3): the agent cannot trigger runs, and a code fix is only
+# confirmed by a later successful run of the same task.
+TEST_RUN_STEP = ("Apply the change, then trigger a test run of this task in Airflow (this agent cannot trigger runs), "
+                 "then click Re-check.")
+
 _CREDENTIAL_STEP = ("Rotate or renew the expired or wrong credential, or grant the missing access, in the system "
                     "that owns it (your secrets manager, vault or IAM). Then update the Airflow Connection there. "
                     "Never paste a password or key into this agent.")
@@ -68,8 +73,7 @@ _TEMPLATES: dict[FixType, list[str]] = {
     FixType.GUIDED_MANUAL: [
         "Read the cause below and open the cited log lines in the Evidence trail.",
         "Make the change that removes the cause, in your own code, data, configuration or access system.",
-        "Trigger a test run of the DAG in Airflow (or wait for the next scheduled run).",
-        "Click I applied the fix and describe what you changed. The agent then re-checks Airflow.",
+        "Click I applied the fix and describe what you changed (a note for the record, not proof).",
     ],
     FixType.NO_ACTION: ["Nothing needs fixing. Review the evidence, then close the incident."],
     FixType.BLOCKED: [
@@ -152,12 +156,21 @@ def primary_action_for(fix_type: FixType, state: IncidentState, incident_id: str
     return None
 
 
+def test_run_step(next_run_at: datetime | None) -> str:
+    """The closing step of every manual-fix card, with the next scheduled run as an alternative when known."""
+    if next_run_at is None:
+        return TEST_RUN_STEP
+    when = next_run_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return f"{TEST_RUN_STEP} Or wait until the next scheduled run at {when}, then click Re-check."
+
+
 def _cited(draft: DraftClaim, known: set[str]) -> list[str]:
     return [i for i in dict.fromkeys(draft.evidence_ids) if i in known]
 
 
 def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan | None, draft: SolutionDraft | None,
-                        injection_suspected: bool, execution_mode: ExecutionMode, now: datetime) -> CardBuild:
+                        injection_suspected: bool, execution_mode: ExecutionMode, now: datetime,
+                        next_run_at: datetime | None = None) -> CardBuild:
     fix_type = fix_type_for(report)
     known = {e.evidence_id for e in report.evidence}
     root_ids = [i for i in report.root_cause.evidence_ids if i in known]
@@ -209,6 +222,10 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
     if not any(s.claim_id != "c-step-credential" for s in steps) and anchor_ids:
         steps += [Claim(claim_id=f"c-step-t{n}", text=text, kind=ClaimKind.RECOMMENDATION, evidence_ids=anchor_ids)
                   for n, text in enumerate(_TEMPLATES[fix_type], start=1)]
+    if fix_type is FixType.GUIDED_MANUAL:
+        steps = [s for s in steps[:MAX_STEPS - 1]]
+        steps.append(Claim(claim_id="c-step-test-run", text=test_run_step(next_run_at), kind=ClaimKind.RECOMMENDATION,
+                           evidence_ids=anchor_ids))
     steps = steps[:MAX_STEPS]
 
     # suggested change

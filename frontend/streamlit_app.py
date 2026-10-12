@@ -1090,6 +1090,10 @@ def accept_dialog(api: TriageApi, solution: dict[str, Any]) -> None:
 
 def _show_check(check: dict[str, Any]) -> None:
     st.markdown(ui.badge(check["verdict"]) + html.escape(check["summary"]), unsafe_allow_html=True)
+    if check.get("looked_for"):
+        st.markdown(f"- **Looked for:** {check['looked_for']}")
+    if check.get("found"):
+        st.markdown(f"- **Found:** {check['found']}")
     for line in check.get("checked", []):
         st.markdown(f"- :material/search: {line}")
     for line in check.get("still_unknown", []):

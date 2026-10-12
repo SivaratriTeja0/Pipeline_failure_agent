@@ -198,7 +198,7 @@ def test_fix_claimed_but_not_applied_stays_awaiting_and_nothing_runs():
     assert refuted["check"]["verdict"] == "REFUTED" and refuted["incident_state"] == "AWAITING_FIX_CONFIRMATION"
     assert api.get(f"/incidents/{incident_id}/remediation").json()["plans"] == [] and api.state.clears() == []
     progress = api.get(f"/incidents/{incident_id}/progress").json()
-    assert progress["healthy"] is False and progress["outcome"]["title"] == "Waiting to confirm your fix"
+    assert progress["healthy"] is False and progress["outcome"]["title"] == "Waiting for a successful run"
 
 
 def test_recheck_requires_a_pending_fix_and_a_human_engineer():

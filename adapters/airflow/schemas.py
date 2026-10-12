@@ -39,6 +39,10 @@ class VersionInfo(_AirflowModel):
 class AirflowDag(_AirflowModel):
     dag_id: str
     is_paused: bool | None = None
+    # When the scheduler will next create a run: Airflow 2.x next_dagrun_create_after, 3.x next_dagrun_run_after.
+    # (next_dagrun / next_dagrun_logical_date are the data-interval start, not when the run happens.)
+    next_dagrun_create_after: datetime | None = None
+    next_dagrun_run_after: datetime | None = None
     is_active: bool | None = None
     fileloc: str | None = None
     owners: list[str] = Field(default_factory=list)

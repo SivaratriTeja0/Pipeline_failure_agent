@@ -10,6 +10,7 @@ Platforms with no executor declare no action capabilities -> healing NOT_APPLICA
 """
 
 from abc import ABC, abstractmethod
+from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -44,6 +45,12 @@ class PipelineAdapter(ABC):
 
     def get_run_snapshot(self, pipeline_id: str, execution_id: str) -> RunSnapshot | None:
         """Observed run state for deterministic action selection. None = not supported."""
+        return None
+
+    def next_scheduled_run(self, pipeline_id: str) -> datetime | None:
+        """When the platform will next start a scheduled run of the pipeline, if it says (read-only).
+        None = unscheduled, paused, unreadable, or not supported. Shown on manual-fix cards as an alternative to a
+        test run; never used for any decision."""
         return None
 
     def recent_failures(self, pipeline_id: str, limit: int = 5) -> list[dict[str, Any]]:

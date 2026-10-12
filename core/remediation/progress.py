@@ -20,6 +20,8 @@ STATE_ONLY_CAVEAT = ("Healthy means the cleared tasks and the run reached succes
                      "verification). It does not prove the data is correct.")
 
 # Where every incident state sits on the tracker, and what to tell the person. (stage reached, outcome)
+WAITING_FOR_SUCCESSFUL_RUN = "Waiting for a successful run"
+
 _OUTCOMES: dict[IncidentState, tuple[str, ProgressOutcome]] = {
     S.DETECTED: ("diagnosed", ProgressOutcome(
         title="Failure received", what_happened="The failure was received and is about to be investigated.",
@@ -89,9 +91,10 @@ _OUTCOMES: dict[IncidentState, tuple[str, ProgressOutcome]] = {
         "configuration or access).", what_you_can_do="Follow the steps on the Solution card, then click "
         "I applied the fix.", tone="info")),
     S.AWAITING_FIX_CONFIRMATION: ("accepted", ProgressOutcome(
-        title="Waiting to confirm your fix", what_happened="You said a fix was applied. Airflow does not show yet "
-        "that it worked.", what_you_can_do="Trigger a test run in Airflow (or wait for the next scheduled run), "
-        "then click Re-check. Nothing is re-run until the fix is confirmed and you approve.", tone="info")),
+        title=WAITING_FOR_SUCCESSFUL_RUN, what_happened="You said a fix was applied. The agent is waiting for "
+        "Airflow to show a newer, successful run of the failed task. Until then the fix is unproven.", what_you_can_do="Trigger a test run of this task in Airflow (this agent cannot "
+        "trigger runs), or wait for the next scheduled run, then click Re-check. Nothing is re-run until a later "
+        "run succeeds and you approve a rerun.", tone="info")),
 }
 
 _ORDER = ("diagnosed", "solution_ready", "accepted", "fixing", "verifying", "healthy")
@@ -161,6 +164,8 @@ def build_progress(incident_id: str, state: IncidentState, events: Sequence[Audi
         detail = ""
         if key == "accepted" and any(e.event_type is E.FIX_APPLIED_ATTESTED for e in events):
             detail = "fix applied by an engineer (attestation)"
+            if state is S.AWAITING_FIX_CONFIRMATION:
+                detail += "; waiting for a successful run"
         stages.append(ProgressStage(key=key, label=_LABELS[key], status=status, at=at, detail=detail))
     if healthy:
         outcome = ProgressOutcome(title="Healthy", what_happened="The approved tasks were cleared, ran again and "

@@ -33,6 +33,7 @@ from actions.approval.service import ApprovalError
 from actions.store import StoreError
 from adapters.base.interfaces import AdapterError
 from adapters.generic.adapter import GenericAdapter, ManualEvidence
+from api.auto_recheck import auto_recheck_settings
 from api.connections import ConnectionRequestError, RateLimiter
 from api.container import AppContainer
 from api.metrics import CONTENT_TYPE, render_metrics
@@ -166,9 +167,18 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
 
             poller = FailurePoller(container, interval=float(container.env.get("POLL_INTERVAL_SECONDS") or 60))
             poller.start()
+        rechecker = None
+        auto = auto_recheck_settings(container.env) if start_background else None
+        if auto is not None:  # optional, default off: read-only re-checks of attested fixes
+            from api.auto_recheck import AutoRechecker
+
+            rechecker = AutoRechecker(container, *auto)
+            rechecker.start()
         yield
         if poller is not None:
             poller.stop()
+        if rechecker is not None:
+            rechecker.stop()
 
     app = FastAPI(title="Pipeline Failure Triage & Human-Approved Self-Healing", version=API_VERSION, lifespan=lifespan)
     app.state.container = container
