@@ -450,8 +450,9 @@ class HealingOrchestrator:
         for plan in self.store.all_plans():
             if (plan.execution_status is ExecutionStatus.NOT_EXECUTED and plan.action_execution_id is None
                     and plan.approval_status in (ApprovalStatus.PENDING, ApprovalStatus.APPROVED)):
-                self.store.save_plan(revalidated(plan, execution_status=ExecutionStatus.BLOCKED,
-                                                 block_reason=f"healing halted: {reason}"))
+                if not self.store.save_plan_if_unexecuted(revalidated(plan, execution_status=ExecutionStatus.BLOCKED,
+                                                                      block_reason=f"healing halted: {reason}")):
+                    continue  # it started executing meanwhile; that record is never overwritten (A-04)
                 self._life.move_if_legal(plan.incident_id, IncidentState.BLOCKED, actor=principal.audit_actor,
                                          reason="healing halted", remediation_id=plan.remediation_id)
                 blocked.append(plan.remediation_id)

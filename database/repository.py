@@ -187,6 +187,24 @@ class SqlHealingStore(HealingStore):
                     setattr(row, key, value)
             s.add(PlanHistoryRow(remediation_id=plan.remediation_id, plan_version=plan.plan_version, data=data))
 
+    def save_plan_if_unexecuted(self, plan: RemediationPlan, *, expected_version: int | None = None) -> bool:
+        """One conditional UPDATE (atomic on SQLite and PostgreSQL): no stale overwrite of a moved-on plan."""
+        data = plan.model_dump(mode="json")
+        version = plan.plan_version if expected_version is None else expected_version
+        with self._db.session() as s:
+            changed = s.execute(
+                update(PlanRow)
+                .where(PlanRow.remediation_id == plan.remediation_id,
+                       PlanRow.execution_status == ExecutionStatus.NOT_EXECUTED.value,
+                       PlanRow.action_execution_id.is_(None), PlanRow.plan_version == version)
+                .values(plan_version=plan.plan_version, execution_status=plan.execution_status.value,
+                        approval_status=plan.approval_status.value, action_execution_id=plan.action_execution_id,
+                        data=data))
+            if changed.rowcount != 1:
+                return False
+            s.add(PlanHistoryRow(remediation_id=plan.remediation_id, plan_version=plan.plan_version, data=data))
+            return True
+
     def get_plan(self, remediation_id: str) -> RemediationPlan:
         with self._db.session() as s:
             row = s.get(PlanRow, remediation_id)

@@ -159,12 +159,19 @@ class ApprovalService:
 
     def _expire(self, plan: RemediationPlan, reason: str) -> RemediationPlan:
         expired = revalidated(plan, approval_status=ApprovalStatus.EXPIRED)
-        self._store.save_plan(expired)
+        if not self._store.save_plan_if_unexecuted(expired):
+            return self._plan(plan.remediation_id)  # moved on meanwhile (A-04): leave it as it is
         self._life.record(plan.incident_id, AuditEventType.APPROVAL_EXPIRED, {"reason": reason,
                           "expires_at": plan.expires_at.isoformat()}, remediation_id=plan.remediation_id)
         self._life.move_if_legal(plan.incident_id, IncidentState.EXPIRED, reason=reason,
                                  remediation_id=plan.remediation_id)
         return expired
+
+    def _save_open(self, plan: RemediationPlan, action: str, *, expected_version: int | None = None) -> None:
+        """Persist a decision only if the stored plan is still open and unexecuted. A plan queued, dispatched,
+        blocked or revised by another caller meanwhile is never overwritten by a stale copy (A-04)."""
+        if not self._store.save_plan_if_unexecuted(plan, expected_version=expected_version):
+            raise PlanStateError(f"cannot {action}: the plan changed or started executing meanwhile; reload it")
 
     @staticmethod
     def _require_open(plan: RemediationPlan, action: str) -> None:
@@ -252,7 +259,7 @@ class ApprovalService:
 
         approved = revalidated(plan, approval_status=ApprovalStatus.APPROVED,
                                approved_by=[r.decided_by for r in valid], approved_at=now)
-        self._store.save_plan(approved)
+        self._save_open(approved, "approve")
         self._life.record(plan.incident_id, AuditEventType.APPROVAL_GRANTED, payload, actor=approver.audit_actor,
                           remediation_id=plan.remediation_id)
         self._life.move(plan.incident_id, IncidentState.APPROVED, actor=approver.audit_actor,
@@ -275,7 +282,7 @@ class ApprovalService:
             comment=reason.strip()[:_MAX_TEXT], expires_at=plan.expires_at))
         rejected = revalidated(plan, approval_status=ApprovalStatus.REJECTED, rejected_by=approver.principal_id,
                                rejected_at=now, rejection_reason=reason.strip()[:_MAX_TEXT])
-        self._store.save_plan(rejected)
+        self._save_open(rejected, "reject")
         self._life.record(plan.incident_id, AuditEventType.APPROVAL_REJECTED, {"reason": rejected.rejection_reason},
                           actor=approver.audit_actor, remediation_id=plan.remediation_id)
         self._life.move(plan.incident_id, IncidentState.REJECTED, actor=approver.audit_actor,
@@ -292,7 +299,7 @@ class ApprovalService:
         self._require_open(plan, "cancel")
         cancelled = revalidated(plan, approval_status=ApprovalStatus.CANCELLED,
                                 block_reason=f"cancelled: {reason.strip()[:_MAX_TEXT]}")
-        self._store.save_plan(cancelled)
+        self._save_open(cancelled, "cancel")
         self._life.record(plan.incident_id, AuditEventType.APPROVAL_CANCELLED, {"reason": reason.strip()[:_MAX_TEXT]},
                           actor=human.audit_actor, remediation_id=plan.remediation_id)
         self._life.move(plan.incident_id, IncidentState.CANCELLED, actor=human.audit_actor, reason=reason.strip(),
@@ -326,7 +333,7 @@ class ApprovalService:
                   if r.decision is ApprovalDecision.APPROVED and r.plan_version == plan.plan_version]
         revised = revise_plan(plan, **dict(changes),
                               expires_at=self._clock() + timedelta(minutes=self._settings.approval_ttl_minutes))
-        self._store.save_plan(revised)
+        self._save_open(revised, "edit", expected_version=plan.plan_version)
         self._life.record(plan.incident_id, AuditEventType.PLAN_REVISED,
                           {"from_version": plan.plan_version, "to_version": revised.plan_version,
                            "old_hash": compute_plan_hash(plan), "new_hash": compute_plan_hash(revised),

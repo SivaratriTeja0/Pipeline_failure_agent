@@ -69,7 +69,7 @@ def test_expiry_bookkeeping_failure_still_blocks(sql):
     h = build(sql=sql)
     h.approve("alice", execute=False)
     h.clock.advance((h.settings.approval_ttl_minutes + 1) * 60)
-    fail_nth(h.store, "save_plan", 1)  # recording EXPIRED fails
+    fail_nth(h.store, "save_plan_if_unexecuted", 1)  # recording EXPIRED fails
 
     out = h.orch.execute(h.plan.remediation_id)
 

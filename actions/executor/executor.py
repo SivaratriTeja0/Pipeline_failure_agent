@@ -115,7 +115,13 @@ class HealingExecutor:
         _log.warning("execution_blocked", extra={"remediation_id": plan.remediation_id, "reason": reason})
         try:
             if plan.execution_status is ExecutionStatus.NOT_EXECUTED:
-                plan = self._save(plan, execution_status=ExecutionStatus.BLOCKED, block_reason=reason)
+                blocked = revalidated(plan, execution_status=ExecutionStatus.BLOCKED, block_reason=reason)
+                # Conditional: a stale copy never overwrites a plan another caller queued or dispatched (A-04).
+                if self._store.save_plan_if_unexecuted(blocked):
+                    plan = blocked
+                else:
+                    reason = f"{reason}; the persisted plan had already moved on and was left unchanged"
+                    plan = self._store.get_plan(plan.remediation_id)
         except Exception as exc:  # recording the block must not turn it into anything else
             reason = f"{reason}; additionally failed to persist block: {type(exc).__name__}"
         self._record_quietly(plan, event, {"reason": reason, **(payload or {})})
@@ -202,8 +208,11 @@ class HealingExecutor:
         if not approvals:
             return self._block(plan, "no approval records for this plan version", AuditEventType.EXECUTION_BLOCKED)
         if now >= plan.expires_at or any(a.is_expired(now) for a in approvals):
-            plan = self._save(plan, approval_status=ApprovalStatus.EXPIRED, execution_status=ExecutionStatus.BLOCKED,
-                              block_reason="approval expired before execution")
+            expired = revalidated(plan, approval_status=ApprovalStatus.EXPIRED, execution_status=ExecutionStatus.BLOCKED,
+                                  block_reason="approval expired before execution")
+            if not self._store.save_plan_if_unexecuted(expired):
+                return self._refuse_moved_on(plan, "approval expired, but the persisted plan had already moved on")
+            plan = expired
             self._life.record(plan.incident_id, AuditEventType.APPROVAL_EXPIRED,
                               {"expires_at": plan.expires_at.isoformat(), "checked_at": now.isoformat()},
                               remediation_id=remediation_id)
@@ -268,9 +277,20 @@ class HealingExecutor:
             return self._block(plan, f"write-ahead failed: {type(exc).__name__}: {exc}",
                                AuditEventType.EXECUTION_BLOCKED)
         if queued is None:
-            return self._block(plan, "write-ahead compare-and-set refused (already queued, consumed or changed)",
-                               AuditEventType.EXECUTION_BLOCKED)
+            # Another caller won (or the plan changed): its record is the truth; never overwrite it (A-04).
+            return self._refuse_moved_on(plan, "write-ahead compare-and-set refused (already queued, consumed or "
+                                               "changed); nothing was dispatched by this call")
         return queued, key, decision.approval_ids
+
+    def _refuse_moved_on(self, plan: RemediationPlan, reason: str) -> ExecutionReport:
+        """This call does nothing because the persisted plan moved on. Audited; the plan is not touched."""
+        _log.warning("execution_refused_plan_moved_on", extra={"remediation_id": plan.remediation_id})
+        self._record_quietly(plan, AuditEventType.EXECUTION_BLOCKED, {"reason": reason, "plan_left_unchanged": True})
+        try:
+            current = self._store.get_plan(plan.remediation_id)
+        except Exception:
+            current = plan
+        return ExecutionReport(remediation_id=plan.remediation_id, outcome="REFUSED", plan=current, detail=reason)
 
     # ------------------------------------------------------------------ DRY_RUN
 

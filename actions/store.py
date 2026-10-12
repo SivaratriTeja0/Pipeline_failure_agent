@@ -70,6 +70,13 @@ class HealingStore(ABC):
     def save_plan(self, plan: RemediationPlan) -> None: ...
 
     @abstractmethod
+    def save_plan_if_unexecuted(self, plan: RemediationPlan, *, expected_version: int | None = None) -> bool:
+        """Conditional save: applies only while the persisted plan is still NOT_EXECUTED, has no
+        action_execution_id and is ``expected_version`` (default: ``plan.plan_version``). Returns False
+        (nothing written) otherwise, so a stale copy can never overwrite a plan that was queued, dispatched,
+        blocked or revised meanwhile, by this or another process."""
+
+    @abstractmethod
     def get_plan(self, remediation_id: str) -> RemediationPlan: ...
 
     @abstractmethod
@@ -160,6 +167,17 @@ class InMemoryHealingStore(HealingStore):
         with self._lock:
             self._plans[plan.remediation_id] = plan
             self._plan_history.append(plan)
+
+    def save_plan_if_unexecuted(self, plan: RemediationPlan, *, expected_version: int | None = None) -> bool:
+        with self._lock:
+            current = self._plans.get(plan.remediation_id)
+            version = plan.plan_version if expected_version is None else expected_version
+            if (current is None or current.execution_status is not ExecutionStatus.NOT_EXECUTED
+                    or current.action_execution_id is not None or current.plan_version != version):
+                return False
+            self._plans[plan.remediation_id] = plan
+            self._plan_history.append(plan)
+            return True
 
     def get_plan(self, remediation_id: str) -> RemediationPlan:
         with self._lock:
