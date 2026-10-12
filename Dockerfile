@@ -22,6 +22,8 @@ COPY frontend ./frontend
 COPY notifications ./notifications
 COPY security ./security
 COPY tools ./tools
+# UI theme and toolbarMode=viewer (Streamlit reads .streamlit/config.toml from the working directory).
+COPY .streamlit/config.toml ./.streamlit/config.toml
 
 RUN useradd --create-home --uid 10001 triage && mkdir -p /data && chown triage /data
 USER triage

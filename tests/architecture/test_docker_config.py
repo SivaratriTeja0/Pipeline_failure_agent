@@ -46,3 +46,10 @@ def test_image_never_contains_dot_env():
     assert not re.search(r"^\s*(COPY|ADD)\s+.*\.env", dockerfile, re.M)
     ignored = (REPO / ".dockerignore").read_text(encoding="utf-8").split()
     assert ".env" in ignored and ".env.compose" in ignored
+
+
+def test_image_ships_the_streamlit_config_but_never_its_secrets():
+    """A-16: the container UI keeps the theme and toolbarMode=viewer; secrets.toml stays out of the image."""
+    dockerfile = (REPO / "Dockerfile").read_text(encoding="utf-8")
+    assert "COPY .streamlit/config.toml ./.streamlit/config.toml" in dockerfile
+    assert ".streamlit/secrets.toml" in (REPO / ".dockerignore").read_text(encoding="utf-8").split()
