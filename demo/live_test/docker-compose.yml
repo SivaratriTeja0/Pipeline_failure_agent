@@ -15,7 +15,7 @@ services:
       AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "false"
       PYTHONPATH: /opt/airflow/dags
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"   # local only: the standalone admin user must never be reachable from the network
     volumes:
       - ./dags:/opt/airflow/dags
       - ./setup_users.sh:/opt/live_test/setup_users.sh:ro

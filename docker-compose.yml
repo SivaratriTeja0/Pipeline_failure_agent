@@ -1,18 +1,29 @@
-# Local stack: API + UI in DEMO MODE (FAKE AIRFLOW (DEMO) in-process, MOCK LLM unless ANTHROPIC_API_KEY is set,
-# DRY_RUN). Copy .env.example to .env to change settings; never commit real credentials.
+# Local stack: API + UI in DEMO MODE (FAKE AIRFLOW (DEMO) in-process, MOCK LLM, DRY_RUN, SQLite in a volume).
+# Every port is published on 127.0.0.1 only: with AUTH_PROVIDER=demo, identity is a plain header.
 #
-#   docker compose up --build        -> API http://localhost:8000 , UI http://localhost:8501
+#   docker compose up --build                   -> API http://127.0.0.1:8000 , UI http://127.0.0.1:8501
+#   docker compose --profile demo up --build    -> also FAKE AIRFLOW (DEMO) as its own service (http://fake-airflow:8081
+#                                                  from the API; http://127.0.0.1:8081 from this machine)
+#
+# The API does NOT read .env: the stack always starts with the image's safe defaults (Dockerfile) and the MOCK LLM.
+# To change settings deliberately, create .env.compose (gitignored) - e.g. a real LLM key - and it is loaded.
 services:
   api:
     build: .
     env_file:
-      - path: .env
+      - path: .env.compose
         required: false
     environment:
       DATABASE_URL: sqlite:////data/triage.db
-      UI_BASE_URL: http://localhost:8501
+      UI_BASE_URL: http://127.0.0.1:8501
+      # SSRF allowlist: only the demo fake's service name (a private Docker address) may be connected.
+      AIRFLOW_ALLOWED_HOSTS: fake-airflow
+      # Placeholder demo credentials for Connect Airflow (not secrets; the fake accepts anything). Connect with
+      # username env:DEMO_AIRFLOW_USERNAME and password env:DEMO_AIRFLOW_PASSWORD so nothing is typed in clear.
+      DEMO_AIRFLOW_USERNAME: demo-reader
+      DEMO_AIRFLOW_PASSWORD: demo-only-not-a-secret
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - triage-data:/data
 
@@ -23,12 +34,26 @@ services:
     environment:
       TRIAGE_API_URL: http://api:8000
     ports:
-      - "8501:8501"
+      - "127.0.0.1:8501:8501"
     depends_on:
       api:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  fake-airflow:
+    profiles: ["demo"]
+    build: .
+    command: ["uvicorn", "demo.fake_airflow.app:app", "--host", "0.0.0.0", "--port", "8081"]
+    environment:
+      FAKE_AIRFLOW_SCENARIO: hero_transient_network
+    ports:
+      - "127.0.0.1:8081:8081"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/api/v1/health', timeout=4)"]
       interval: 15s
       timeout: 5s
       retries: 5

@@ -4,5 +4,12 @@
 .pytest_cache
 *.db
 .env
+.env.*
+!.env.example
+.env.compose
+.streamlit/secrets.toml
+.git
+.claude
+docs
 tests
 evaluation/results
