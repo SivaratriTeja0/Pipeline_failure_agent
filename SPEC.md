@@ -144,7 +144,14 @@ B3. Stack
 
 Python 3.11+, FastAPI, Streamlit, Pydantic v2, SQLAlchemy + SQLite, httpx, pytest, python-dotenv, structured logging.
 
-LLM: LLMProvider → AnthropicProvider, MockLLMProvider. Model from ANTHROPIC_MODEL. No API key → llm_mode = MOCK; mock output is scripted and clearly labeled. Never hard-code keys.
+LLM: LLMProvider → AnthropicProvider, OpenAIProvider, MockLLMProvider. Model from ANTHROPIC_MODEL (Anthropic) or OPENAI_MODEL (OpenAI). No API key → llm_mode = MOCK; mock output is scripted and clearly labeled. Never hard-code keys.
+
+Provider selection (LLM_PROVIDER, deterministic, decided at startup in core/config.py):
+- auto (default): Anthropic if ANTHROPIC_API_KEY is set, else OpenAI if OPENAI_API_KEY is set, else MOCK.
+- anthropic / openai: force that provider. Startup fails if its API key is missing.
+- Whenever the OpenAI provider is used, OPENAI_MODEL is required (there is no default model name); startup fails without it.
+- OpenAIProvider was added at the project owner's request (V1 deviation from "Anthropic only"). It sits behind the same LLMProvider interface, so the trust boundary is unchanged: it receives only masked, delimited evidence, is offered no tools, and its text is parsed into strict schemas; deterministic code still decides confidence, rerun safety, the action and the task list. Evidence text (masked) is sent to whichever provider is configured.
+- Tests and the MOCK evaluator never use a real provider: the test suite blanks both keys, and the evaluator uses a real model only with --live.
 
 B4. Credential separation
 AIRFLOW_READ_* → AirflowReadClient: GET only. A test asserts it has no code path issuing non-GET requests.
@@ -168,8 +175,11 @@ AIRFLOW_API_BASE_URL=
 AIRFLOW_API_VERSION=                # set per target Airflow version
 AIRFLOW_READ_USERNAME= / AIRFLOW_READ_PASSWORD= (or token)
 AIRFLOW_WRITE_USERNAME= / AIRFLOW_WRITE_PASSWORD= (or token)
+LLM_PROVIDER=auto                   # auto | anthropic | openai
 ANTHROPIC_API_KEY=
 ANTHROPIC_MODEL=
+OPENAI_API_KEY=
+OPENAI_MODEL=                       # required whenever the OpenAI provider is used
 WEBHOOK_SECRET=
 DATABASE_URL=sqlite:///./triage.db
 MAX_LOG_BYTES= / MAX_EVIDENCE_BYTES= / MAX_LLM_INPUT_TOKENS=
