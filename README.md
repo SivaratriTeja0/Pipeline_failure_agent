@@ -886,7 +886,7 @@ To run the PostgreSQL tests (they work in a throwaway schema that is dropped aft
 ## Running tests
 
 ```bash
-pytest                                        # whole suite (about 2-3 minutes; starts real API and UI processes)
+pytest                                        # whole suite (about 5-7 minutes; starts real API and UI processes)
 pytest tests/architecture tests/security      # boundaries, auth matrix, webhook, injection, PII and secrets end to end
 pytest tests/remediation/test_invariants.py   # one named test per healing invariant I1–I18
 pytest tests/eval                             # every Part R scenario, the evaluation metrics, all demos
@@ -912,14 +912,17 @@ The core stays untouched; the ExamplePlatform test proves this with checksums.
 - **LLM:** `AnthropicProvider` and `OpenAIProvider` are tested only with stub clients, and MOCK evaluation does not measure diagnostic accuracy.
 - **Spec deviation (OpenAI):** SPEC B3 names Anthropic and the mock as the providers; `OpenAIProvider` was added at the project owner's request. It sits behind the same `LLMProvider` interface, so the trust boundary is unchanged: the model gets only masked, delimited evidence, is offered no tools, and returns text that is parsed into strict schemas; deterministic code still decides confidence, rerun safety, the action and the task list. Evidence text (masked) is sent to whichever provider is configured.
 - **Verification:** state only (see above).
-- **Target-write safety:** depends on the opt-in `[triage]` log marker. Pipelines that don't emit it get UNKNOWN, which is BLOCKED. This trusts the pipeline's own log, from the current attempt only.
+- **Target-write safety:** depends on the opt-in `[triage]` log marker. Pipelines that don't emit it get UNKNOWN, which is BLOCKED. This trusts the pipeline's own log, from the current attempt only. Markers are read from the whole fetched log (not the excerpt shown to the LLM), and when markers disagree the most conservative value wins (e.g. `committed` over an earlier `none_confirmed`).
+- **State evidence and rerun safety:** `get_state` evidence is shown in the report but not yet fed into the rerun-safety engine, so a task that declares a concrete state mechanism (watermark, checkpoint, ...) always gets rule R9 (UNKNOWN, blocked) rather than R12 SAFE. This is conservative by design until state reads are wired in.
 - **Airflow capabilities:** no lineage, schema, data-quality, state-tracking, code-change or infrastructure-event reads. This caps confidence (the hero's root-cause confidence is MEDIUM).
 - **Mapped tasks:** cleared per task id. The executor proceeds only if Airflow's own dry-run listing matches the approved set exactly.
 - **Pre-classifier:** recognizes common Postgres, MySQL, SQL Server, SQLite, Spark, AWS/S3, GCP, Airflow and dbt error spellings. Unrecognized text stays `UNRECOGNIZED` and is investigated, never guessed.
 - **Metrics:** `GET /metrics` needs a bearer token like every other endpoint; give Prometheus a VIEWER SERVICE principal. Values are computed per scrape from the database.
-- **Single process:** one API process (SQLite or PostgreSQL). State changes are serialized in-process, and the database compare-and-set guards against double execution. Tables are created at startup; there is no migrations framework yet, so a schema change needs a fresh database or a manual `ALTER`.
+- **Single process:** one API process (SQLite or PostgreSQL). State changes are serialized in-process, and the database compare-and-set guards against double execution; plan writes are conditional, so even a second process can never overwrite a plan that another one queued or dispatched. The in-process lock is held while a LIVE execution is verified (up to twice `VERIFY_TIMEOUT_SECONDS`); other state-changing calls, including reject, cancel and halt, wait until it finishes. Tables are created at startup; there is no migrations framework yet, so a schema change needs a fresh database or a manual `ALTER`.
 - **Incident deduplication:** the index lives in memory and is rebuilt from the database at startup.
 - **Notifications:** Slack and email are tested with mocks only.
+- **Webhook replay:** the HMAC signature has no timestamp or nonce, so a captured signed request can be replayed; incident deduplication limits the effect to a duplicate notice.
+- **Dependencies:** `requirements.txt` uses version ranges, not a lock file, and includes `pytest`, so the Docker image ships it. pip-audit has not been run (it needs network access).
 
 ## Roadmap
 
