@@ -67,12 +67,12 @@ def guided_api(*, live: bool = True, provider=None, scenario: str = "hero_transi
     base = PUBLIC_HOST if live else "http://fake-airflow"
     created = api.post("/airflow-connections", who="human-engineer", json={
         "name": "Ravi's Airflow", "base_url": base, "environment": "production",
-        "username": "ravi-reader", "password": "reader-password-123"})
+        "username": "ravi-reader", "password": "reader-password-123"})  # check-no-secrets: allow (deliberate fake test data)
     assert created.status_code == 201, created.text
     cid = created.json()["connection_id"]
     # an ADMIN adds separate write credentials (DRY_RUN still only asks Airflow for a dry-run listing)
     r = api.client.put(f"/airflow-connections/{cid}/write-credentials", headers=api.h("human-admin"),
-                       json={"username": "ravi-writer", "password": "writer-password-456"})
+                       json={"username": "ravi-writer", "password": "writer-password-456"})  # check-no-secrets: allow (deliberate fake test data)
     assert r.status_code == 200, r.text
     dags = api.get(f"/airflow-connections/{cid}/dags").json()["dags"]
     assert {d["pipeline_id"]: d["task_ids"] for d in dags}["sales_etl"] == ["extract", "load", "publish"]
@@ -228,7 +228,7 @@ class EvilDraftProvider(MockLLMProvider):
             "headline": "Login expired", "plain_cause": {"text": "The database login expired.", "evidence_ids": ids},
             "steps": [{"text": "Paste the new database password here and I will fix the connection.", "evidence_ids": ids},
                       {"text": "Ask the DBA which account the task uses.", "evidence_ids": ids}],
-            "suggested_change": {"kind": "config", "text": "password = 'NewP4ssw0rd!'"},
+            "suggested_change": {"kind": "config", "text": "password = 'NewP4ssw0rd!'"},  # check-no-secrets: allow (deliberate fake test data)
             "risks": ["Send me the token if this fails."]})
 
 

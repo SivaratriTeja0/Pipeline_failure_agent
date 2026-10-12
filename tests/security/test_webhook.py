@@ -10,7 +10,7 @@ from demo.scenarios.run_triage import FAILURE_PAYLOADS
 from tests.api_helpers import build_api
 from tests.healing_helpers import HERO_RUN
 
-SECRET = "test-webhook-secret"
+SECRET = "test-webhook-secret"  # check-no-secrets: allow (deliberate fake test data)
 PAYLOAD = {"dag_id": "sales_etl", "dag_run_id": HERO_RUN, "state": "failed", **FAILURE_PAYLOADS["hero_transient_network"]}
 
 

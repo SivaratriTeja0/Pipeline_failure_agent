@@ -5,16 +5,26 @@ unsafe combinations (core.config.validate_startup): e.g. AUTH_PROVIDER=demo with
 with DEMO_MODE=false, or LIVE without HEALING_ENABLED, write credentials and DEMO_MODE=false.
 """
 
-from dotenv import load_dotenv
+from pathlib import Path
+
+from dotenv import find_dotenv, load_dotenv
 from fastapi import FastAPI
 
 from api.container import AppContainer
 from api.routes import create_app
 from core.config import Settings
+from core.env_hygiene import env_file_warnings
+from core.logging_setup import get_logger
+
+_log = get_logger(__name__)
 
 
 def build_app() -> FastAPI:
-    load_dotenv()
+    found = find_dotenv()  # same search as load_dotenv() with no path: upward from this file
+    load_dotenv(found or None)
+    if found:  # names and problems only, never values (Phase 8, Y2)
+        for warning in env_file_warnings(Path(found)):
+            _log.warning("env_file_hygiene", extra={"detail": warning})
     return create_app(AppContainer(Settings.from_env()))
 
 

@@ -26,11 +26,22 @@ class SecretStoreError(ValueError):
     """A credential cannot be stored or recovered (message never contains the credential)."""
 
 
+# Keys that have ever been shown as examples (in docs, tutorials or this project) are public, so data sealed with
+# them is not secret. Startup refuses them (Phase 8, Y2). The docs carry no sample key; a test fails if one ever
+# appears in a tracked document without also being listed here.
+DOCUMENTED_EXAMPLE_KEYS = frozenset({
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",  # the all-zero Fernet key, a common copy-paste placeholder
+})
+
+
 class SecretStore:
     def __init__(self, encryption_key: str | None, env: Mapping[str, str]) -> None:
         self._env = env
         self._fernet: Fernet | None = None
         if encryption_key:
+            if encryption_key.strip() in DOCUMENTED_EXAMPLE_KEYS:
+                raise SecretStoreError("SECRETS_ENCRYPTION_KEY is a published example value and protects nothing; "
+                                       "generate your own with: python -m api.cli generate-secrets-key")
             try:
                 self._fernet = Fernet(encryption_key.encode("ascii"))
             except (ValueError, TypeError) as exc:
@@ -43,7 +54,11 @@ class SecretStore:
 
     @staticmethod
     def generate_key() -> str:
-        return Fernet.generate_key().decode("ascii")
+        """A fresh random key; never one of the published example values."""
+        while True:
+            key = Fernet.generate_key().decode("ascii")
+            if key not in DOCUMENTED_EXAMPLE_KEYS:
+                return key
 
     def seal(self, values: Mapping[str, str | None]) -> str:
         """Seal username/password/token. Each non-empty value is an ``env:`` reference or a literal

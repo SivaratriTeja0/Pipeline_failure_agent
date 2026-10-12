@@ -19,14 +19,19 @@ htmlcov/
 *.pem
 *.key
 *.token
+*.p12
+*.pfx
+*.keystore
+*.secret
+.netrc
+credentials.json
 
 # Databases
 *.db
 *.db-journal
 *.db-wal
 *.db-shm
-*.sqlite
-*.sqlite3
+*.sqlite*
 
 # Live LLM / evaluation output (may contain sensitive text or unintended runs)
 evaluation/results/live_*

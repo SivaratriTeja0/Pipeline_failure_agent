@@ -10,16 +10,16 @@ from security.secrets import scrub_secrets
 
 SECRET_CASES = [
     ("password=hunter2 user=bob", "hunter2", "KEY_VALUE"),
-    ('{"api_key": "sk-live-abc123"}', "sk-live-abc123", "KEY_VALUE"),
+    ('{"api_key": "sk-live-abc123"}', "sk-live-abc123", "KEY_VALUE"),  # check-no-secrets: allow (deliberate fake test data)
     ("token: ghp_abcdefghijklmnop", "ghp_abcdefghijklmnop", "KEY_VALUE"),
     ("Authorization: Bearer abcDEF123456789.xyz", "abcDEF123456789", "AUTH_HEADER"),
     ("Authorization: Basic dXNlcjpwYXNzd29yZA==", "dXNlcjpwYXNzd29yZA", "AUTH_HEADER"),
-    ("jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.SflKxwRJSMeKKF2QT4fwpM", "SflKxwRJSMeKKF2QT4fwpM", "JWT"),
+    ("jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.SflKxwRJSMeKKF2QT4fwpM", "SflKxwRJSMeKKF2QT4fwpM", "JWT"),  # check-no-secrets: allow (deliberate fake test data)
     ("key AKIAIOSFODNN7EXAMPLE used", "AKIAIOSFODNN7EXAMPLE", "AWS_ACCESS_KEY"),
     ("aws_secret_access_key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "wJalrXUtnFEMI", "KEY_VALUE"),
     ("postgresql://etl_user:S3cr3t!@db.internal:5432/sales", "S3cr3t!", "CONNECTION_STRING"),
     ("jdbc:sqlserver://h;user=sa;password=P@ss;", "P@ss", "KEY_VALUE"),
-    ("-----BEGIN RSA PRIVATE KEY-----\nMIIEow\nabc\n-----END RSA PRIVATE KEY-----", "MIIEow", "PRIVATE_KEY"),
+    ("-----BEGIN RSA PRIVATE KEY-----\nMIIEow\nabc\n-----END RSA PRIVATE KEY-----", "MIIEow", "PRIVATE_KEY"),  # check-no-secrets: allow (deliberate fake test data)
 ]
 
 

@@ -72,6 +72,11 @@ def _open(url: str, label: str) -> Database | None:
         return None
 
 
+KEY_WARNING = ("WARNING: this is a new, random SECRETS_ENCRYPTION_KEY. Store it only in your secrets manager or in "
+               ".env (never in Git, a ticket, a chat or a document). Losing it makes stored credentials unreadable; "
+               "anyone who has it can read them.")
+
+
 def main(argv: list[str] | None = None) -> int:
     load_dotenv()
     parser = argparse.ArgumentParser(prog="python -m api.cli")
@@ -99,8 +104,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "generate-secrets-key":
         print(SecretStore.generate_key())
-        print("put it in .env as SECRETS_ENCRYPTION_KEY=...; losing it makes stored credentials unreadable",
-              file=sys.stderr)
+        print(KEY_WARNING, file=sys.stderr)
         return 0
     url = Settings.from_env().database_url
     if args.command == "copy-db":

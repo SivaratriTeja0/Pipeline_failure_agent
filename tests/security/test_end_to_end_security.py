@@ -8,8 +8,8 @@ from sqlalchemy import text
 
 from tests.api_helpers import build_api
 
-SECRET = "hunter2-SuperSecret"
-TOKEN = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJlLXNpZ25hdHVyZQ"
+SECRET = "hunter2-SuperSecret"  # check-no-secrets: allow (deliberate fake test data)
+TOKEN = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJlLXNpZ25hdHVyZQ"  # check-no-secrets: allow (deliberate fake test data)
 EMAIL = "jane.doe@customer-example.com"
 PHONE = "+1 415 555 0134"
 
