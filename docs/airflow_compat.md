@@ -134,6 +134,12 @@ Comparing the FAKE AIRFLOW (DEMO) responses with the recorded 2.10.5 responses:
 | Airflow 2.10.5 `standalone` runs the SequentialExecutor (one task at a time, inside the scheduler loop). A probe task that blocked while waiting for the failure deadlocked it, so the hero DAG was never even parsed. | The probe waits in a `PythonSensor` in `reschedule` mode, which frees the slot between checks | `test_probe_sensor_never_holds_an_executor_slot_while_waiting`, `test_probe_sensor_sees_the_failure_only_after_load_failed` |
 | After a failed run, `docker compose down` had not removed the container, but the runner reported "torn down" | Teardown is now a checked result | the live run's own `teardown removed every live-test container` check |
 
+## What Airflow cannot report, and what the agent does instead
+
+| Missing in Airflow (both versions) | Agent behaviour | Shown to the person |
+|---|---|---|
+| Whether a failed task wrote to its target before failing. The REST API has task state and logs only | Target write stays UNKNOWN unless the failed attempt's own log carries the opt-in `[triage] target_write=… failure_stage=…` line. R8 (UNKNOWN → no retry) is unchanged. On 3.x the marker is read from the JSON log rendered back to text, so the same line works on both versions (verified in both live runs) | The Solution card says "A rerun is blocked because its safety is not proven", names the deciding rules and explains the marker. The DAG-author snippet is in the README under "Rerun-safety marker (for DAG authors)". UNSAFE keeps "A retry could damage data" |
+
 ## Reproducing
 
 ```bash

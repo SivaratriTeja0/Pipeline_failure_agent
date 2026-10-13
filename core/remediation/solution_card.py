@@ -25,6 +25,7 @@ from core.models.enums import (
     IncidentState,
     RemediationClass,
     ReportStatus,
+    RerunSafety,
 )
 from core.models.guided import (
     DraftClaim,
@@ -86,6 +87,21 @@ _TEMPLATES: dict[FixType, list[str]] = {
     ],
 }
 
+# BLOCKED because rerun safety is UNKNOWN (not UNSAFE): nothing says the rerun would cause harm, it is just not proven.
+# R8 (target write unknown) is the usual reason on Airflow: the platform cannot report whether a task wrote to its
+# target, so the pipeline has to say so in its own log (core/evidence/conventions.py).
+TRIAGE_MARKER_LINE = "[triage] target_write=none_confirmed failure_stage=pre_write"
+NOT_PROVEN_HEADLINE = "A rerun is blocked because its safety is not proven."
+_NOT_PROVEN_STEP = ("Rerun safety is UNKNOWN: the agent could not prove that re-running this task cannot duplicate or "
+                    "corrupt data ({rules}). Nothing indicates harm; safety is simply not proven, so the agent will "
+                    "not retry.")
+_MARKER_STEP = ("This task's log does not say whether it wrote to its target before failing, and Airflow cannot tell. "
+                "The DAG author can add one log line, printed before any write: \"" + TRIAGE_MARKER_LINE + "\". Log it "
+                "only when it is true (e.g. at the start of the task, before the first write). The agent reads it only "
+                "from the failed attempt's own log; see the README section on the rerun-safety marker.")
+_NOT_PROVEN_MANUAL_STEP = ("Until then, check the target data yourself, and re-run the task in Airflow if it is safe "
+                           "to do so.")
+
 _HEADLINES: dict[FixType, str] = {
     FixType.AUTO_RETRY: "A temporary problem stopped the task; a retry should fix it.",
     FixType.GUIDED_MANUAL: "The task needs a fix only a person can make.",
@@ -120,8 +136,19 @@ def fix_type_for(report: UniversalTriageReport) -> FixType:
     return FixType.GUIDED_MANUAL
 
 
-def render_plan_effect(plan: RemediationPlan | None, fix_type: FixType, execution_mode: ExecutionMode) -> str:
+def _safety_not_proven(report: UniversalTriageReport) -> bool:
+    return report.remediation_class is RemediationClass.BLOCKED and report.rerun_safety is RerunSafety.UNKNOWN
+
+
+def _rule_matched(report: UniversalTriageReport, rule: str) -> bool:
+    return any(t.rule == rule and t.matched for t in report.rerun_safety_rule_trace)
+
+
+def render_plan_effect(plan: RemediationPlan | None, fix_type: FixType, execution_mode: ExecutionMode,
+                       *, safety_not_proven: bool = False) -> str:
     """What the agent will do if the person accepts. Rendered from the plan only, never LLM-written."""
+    if plan is None and safety_not_proven:
+        return "Nothing: rerun safety is not proven, so no plan exists."
     if plan is None or plan.target is None or plan.action_type is None:
         if fix_type is FixType.GUIDED_MANUAL:
             return ("Nothing yet. After you make the fix and click I applied the fix, I will read Airflow again "
@@ -179,9 +206,10 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
     llm_written: list[str] = []
     limitations: list[str] = []
 
-    # headline + plain cause
-    headline = _HEADLINES[fix_type]
-    if draft is not None and fix_type is not FixType.UNKNOWN:
+    # headline + plain cause. A BLOCKED headline states a safety fact computed by code: never LLM-written.
+    not_proven = _safety_not_proven(report)
+    headline = NOT_PROVEN_HEADLINE if not_proven else _HEADLINES[fix_type]
+    if draft is not None and fix_type not in (FixType.UNKNOWN, FixType.BLOCKED):
         cleaned = clean_text(draft.headline, 160)
         if cleaned:
             headline = cleaned
@@ -204,6 +232,17 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
     if credential_problem and anchor_ids:
         steps.append(Claim(claim_id="c-step-credential", text=_CREDENTIAL_STEP, kind=ClaimKind.RECOMMENDATION,
                            evidence_ids=anchor_ids))
+    fixed: list[Claim] = []  # code-written steps that lead the card (never replaced by AI steps)
+    if not_proven and anchor_ids:
+        deciding = [f"{t.rule}: {t.detail}" for t in report.rerun_safety_rule_trace
+                    if t.matched and t.outcome is RerunSafety.UNKNOWN] or ["no rule established safety"]
+        fixed.append(Claim(claim_id="c-step-not-proven", text=_NOT_PROVEN_STEP.format(rules="; ".join(deciding)),
+                           kind=ClaimKind.RECOMMENDATION, evidence_ids=anchor_ids))
+        if _rule_matched(report, "R8"):
+            fixed.append(Claim(claim_id="c-step-marker", text=_MARKER_STEP, kind=ClaimKind.RECOMMENDATION,
+                               evidence_ids=anchor_ids))
+        fixed.append(Claim(claim_id="c-step-not-proven-manual", text=_NOT_PROVEN_MANUAL_STEP,
+                           kind=ClaimKind.RECOMMENDATION, evidence_ids=anchor_ids))
     if draft is not None and fix_type in (FixType.GUIDED_MANUAL, FixType.AUTO_RETRY, FixType.BLOCKED):
         for n, step in enumerate(draft.steps, start=1):
             ids = _cited(step, known)
@@ -219,9 +258,10 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
             steps.append(Claim(claim_id=f"c-step-{n}", text=text, kind=ClaimKind.RECOMMENDATION, evidence_ids=ids))
         if any(s.claim_id.startswith("c-step-") and s.claim_id != "c-step-credential" for s in steps):
             llm_written.append("steps")
-    if not any(s.claim_id != "c-step-credential" for s in steps) and anchor_ids:
+    if not fixed and not any(s.claim_id != "c-step-credential" for s in steps) and anchor_ids:
         steps += [Claim(claim_id=f"c-step-t{n}", text=text, kind=ClaimKind.RECOMMENDATION, evidence_ids=anchor_ids)
                   for n, text in enumerate(_TEMPLATES[fix_type], start=1)]
+    steps = fixed + steps
     if fix_type is FixType.GUIDED_MANUAL:
         steps = [s for s in steps[:MAX_STEPS - 1]]
         steps.append(Claim(claim_id="c-step-test-run", text=test_run_step(next_run_at), kind=ClaimKind.RECOMMENDATION,
@@ -270,7 +310,7 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
         investigation_cycle=report.investigation_cycles[-1].cycle if report.investigation_cycles else 1,
         remediation_id=plan.remediation_id if plan else None, headline=headline, plain_cause=plain_cause,
         fix_type=fix_type, steps=steps, suggested_change=suggested, suggested_change_suppressed=suppressed,
-        what_happens_if_accepted=render_plan_effect(plan, fix_type, execution_mode),
+        what_happens_if_accepted=render_plan_effect(plan, fix_type, execution_mode, safety_not_proven=not_proven),
         what_the_agent_will_not_do=list(WILL_NOT_DO), risks=risks, root_cause_confidence=report.confidence,
         remediation_confidence=report.remediation_confidence, rerun_safety=report.rerun_safety,
         remediation_class=report.remediation_class, verification_caveat=STATE_ONLY_CAVEAT,

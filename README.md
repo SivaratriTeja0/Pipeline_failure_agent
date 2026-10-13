@@ -239,6 +239,31 @@ Rerun safety is deterministic; the LLM never decides it. Every rule is evaluated
 
 For a DAG-run plan, safety is computed for every primary failure and the most conservative result applies.
 
+### Rerun-safety marker (for DAG authors)
+
+A retry is blocked as "safety is not proven" (rule R8) when the failed task's log doesn't say whether it wrote to its target. The Solution card then shows this explanation. To make a task eligible for an approved retry, log one marker line per stage, and only when it is true:
+
+```python
+import logging
+
+log = logging.getLogger("airflow.task")
+
+def load(**context):
+    # Before the first write: nothing has been written yet.
+    log.info("[triage] target_write=none_confirmed failure_stage=pre_write")
+    rows = extract()                      # a failure here is a safe pre-write failure
+    log.info("[triage] target_write=partial_possible failure_stage=mid_write")
+    write(rows)                           # a failure here may leave a partial write
+    log.info("[triage] target_write=committed failure_stage=post_write")
+```
+
+Rules the agent applies:
+- **Where it reads it:** only from the failed attempt's own Airflow task log. Never from other runs, other attempts or the LLM. `print(...)` works too; Airflow's prefixes (`[timestamp] {file.py:NN} INFO - `) are allowed, other text on the line is not.
+- **Which value wins:** every marker in the log is read and the most conservative wins. A later `committed` overrides an earlier `none_confirmed`, so a task that fails after its write is never treated as "nothing written".
+- **What it does not change:** the marker never makes a rerun SAFE by itself. SAFE (R12) also needs the registered task policy to say the task is idempotent, and the state mechanism to be unchanged or `none`. A non-idempotent task that logged `committed` is UNSAFE (R1).
+- **Allowed values:** `target_write` = `none_confirmed | committed | partial_confirmed | partial_possible | unknown`; `failure_stage` = `pre_write | mid_write | post_write | unknown`. Anything else is ignored.
+- **Tasks that never write:** register them with "writes: none" (write mode `none`) instead of logging a marker.
+
 ## Remediation classes and eligibility
 
 | Failure | V1 result |
