@@ -219,6 +219,13 @@ def test_approve_button_hidden_for_viewer_and_approval_through_the_ui(api_server
     assert not any(b.label == "Approve this exact plan" for b in viewer.button)
 
     at = app_for(url, "Incident Details", principal="demo-engineer")
+    # SPEC L1 (amended): the hero's cause-cleared evidence is INFERRED (other tasks in the pool), so its plan carries
+    # a condition; every condition must be ticked before approval is accepted.
+    acks = [cb for cb in at.checkbox if (cb.key or "").startswith("ack-")]
+    assert acks, "the remediation panel shows a checkbox for each condition"
+    for cb in acks:
+        cb.check()
+    at.run()
     next(b for b in at.button if b.label == "Approve this exact plan").click()
     at.run()
     assert not at.exception and any("Approval recorded" in s.value for s in at.success)

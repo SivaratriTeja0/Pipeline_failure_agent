@@ -24,12 +24,16 @@ from adapters.base.evidence import DEMO_LABEL, build_evidence
 from adapters.base.interfaces import AdapterError, PipelineAdapter
 from core.canonical import canonical_hash
 from core.evidence.conventions import (
+    BASIS_DIRECT,
+    BASIS_INFERRED,
+    CAUSE_CLEARED_BASIS,
     CAUSE_CLEARED_CANDIDATE,
     CAUSE_CLEARED_FOR,
     CONCURRENCY,
     LATER_TASK_RUNS,
     MANUAL_FIX_CATEGORIES,
     OBSERVED_TASK_STATES,
+    SHARED_RESOURCE,
     TRIAGE_MARKERS,
     parse_marker_values,
 )
@@ -281,6 +285,8 @@ class AirflowAdapter(PipelineAdapter):
             value={"later_successes": [_ti_summary(ti) for ti in successes], "later_failures": failure_signals},
             reliability=Reliability.HIGH, timestamp=newest,
             metadata={CAUSE_CLEARED_CANDIDATE: bool(successes) and not failures_after(failures, successes),
+                      # DIRECT: the failed task itself ran again (SPEC L1/L10)
+                      CAUSE_CLEARED_BASIS: BASIS_DIRECT,
                       # a later success of the same task speaks to causes a person fixes outside the system
                       CAUSE_CLEARED_FOR: sorted(MANUAL_FIX_CATEGORIES),
                       LATER_TASK_RUNS: {"successes": len(successes), "failures": failure_signals}})
@@ -382,7 +388,9 @@ class AirflowAdapter(PipelineAdapter):
                             "end_date": r.end_date.isoformat() if r.end_date else None} for r in overlapping],
                     reliability=Reliability.HIGH,
                     timestamp=max((r.end_date for r in finished if r.end_date), default=None) if all_done else None,
-                    metadata={CAUSE_CLEARED_CANDIDATE: all_done, CAUSE_CLEARED_FOR: ["CONCURRENCY"]}))
+                    # DIRECT: it observes the overlapping runs themselves reaching a terminal state
+                    metadata={CAUSE_CLEARED_CANDIDATE: all_done, CAUSE_CLEARED_BASIS: BASIS_DIRECT,
+                              CAUSE_CLEARED_FOR: ["CONCURRENCY"]}))
             later_runs = self._later_runs_of_task(req, failed_ti)
             if later_runs is not None:
                 out.append(later_runs)
@@ -397,9 +405,12 @@ class AirflowAdapter(PipelineAdapter):
                                  f"failure at {failed_ti.end_date.isoformat()}"),
                     value={"pool": failed_ti.pool, "failure_end": failed_ti.end_date.isoformat(),
                            "later_successes": [_ti_summary(ti) for ti in later]},
-                    reliability=Reliability.HIGH if later else Reliability.MEDIUM,
+                    # SPEC L1: other tasks sharing the pool only let us infer the cause cleared, so the item is
+                    # INFERRED and capped at MEDIUM, however many later successes there are.
+                    reliability=Reliability.MEDIUM,
                     timestamp=max((ti.end_date for ti in later if ti.end_date), default=None),
-                    metadata={CAUSE_CLEARED_CANDIDATE: bool(later), "shared_resource": "pool",
+                    metadata={CAUSE_CLEARED_CANDIDATE: bool(later), CAUSE_CLEARED_BASIS: BASIS_INFERRED,
+                              SHARED_RESOURCE: f"pool '{failed_ti.pool}'",
                               # later successes on a shared pool speak to transient infra causes only
                               CAUSE_CLEARED_FOR: ["NETWORK_CONNECTIVITY", "INFRASTRUCTURE", "RESOURCE_QUOTA"]}))
             return out

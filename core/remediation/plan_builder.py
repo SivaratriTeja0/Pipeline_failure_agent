@@ -5,6 +5,7 @@ from deterministic inputs. The only free text accepted is the rationale, expecte
 condition wording, which the LLM planner may supply and which cannot alter the plan's structure.
 """
 
+import re
 from datetime import datetime, timedelta
 
 from core.models.enums import ConfidenceLevel, ExecutionMode, RemediationClass, RerunSafety
@@ -14,6 +15,9 @@ from core.remediation.risk import ROLLBACK_DESCRIPTION, compute_risk_level
 from core.remediation.selector import SelectionResult
 
 _MAX_TEXT = 2000
+# The LLM planner may reword conditions that come from a rerun-safety rule (R2, R4, R7, R11) only. Conditions from
+# the cause-cleared basis or a fix confirmation (SPEC L1, L10) keep their code-generated text.
+_LLM_WORDABLE = re.compile(r"^R\d+$")
 
 
 def _clip(text: str) -> str:
@@ -75,8 +79,9 @@ def build_plan(
     if not selection.selected or selection.action_type is None or selection.recovery_scope is None:
         raise ValueError("cannot build an executable plan without a deterministic selection")
     texts = condition_text or {}
-    worded = [c.model_copy(update={"text": _clip(texts[c.condition_id])}) if texts.get(c.condition_id, "").strip()
-              else c for c in conditions]
+    worded = [c.model_copy(update={"text": _clip(texts[c.condition_id])})
+              if _LLM_WORDABLE.match(c.source_rule) and texts.get(c.condition_id, "").strip() else c
+              for c in conditions]
     return RemediationPlan(
         remediation_id=remediation_id,
         incident_id=incident_id,

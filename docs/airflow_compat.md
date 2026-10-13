@@ -139,6 +139,7 @@ Comparing the FAKE AIRFLOW (DEMO) responses with the recorded 2.10.5 responses:
 | Missing in Airflow (both versions) | Agent behaviour | Shown to the person |
 |---|---|---|
 | Whether a failed task wrote to its target before failing. The REST API has task state and logs only | Target write stays UNKNOWN unless the failed attempt's own log carries the opt-in `[triage] target_write=… failure_stage=…` line. R8 (UNKNOWN → no retry) is unchanged. On 3.x the marker is read from the JSON log rendered back to text, so the same line works on both versions (verified in both live runs) | The Solution card says "A rerun is blocked because its safety is not proven", names the deciding rules and explains the marker. The DAG-author snippet is in the README under "Rerun-safety marker (for DAG authors)". UNSAFE keeps "A retry could damage data" |
+| Whether a transient cause (network, infrastructure, throttling) has cleared. Airflow has no "connection healthy" signal | Other task instances in the failed task's pool succeeding after the failure are used, read with the `~` wildcard on both versions. Under the amended SPEC L1 they are **INFERRED**: capped at MEDIUM reliability, never enough for HIGH remediation confidence, and they add a condition the approver must tick. The overlapping-run and same-task-later-run evidence observe the thing itself and are DIRECT | The Remediation panel's "Why the cause is considered cleared" table lists each item with its basis and reliability; the condition names the pool |
 
 ## Reproducing
 

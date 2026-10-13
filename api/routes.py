@@ -38,6 +38,7 @@ from api.connections import ConnectionRequestError, RateLimiter
 from api.container import AppContainer
 from api.metrics import CONTENT_TYPE, render_metrics
 from api.webhooks import SIGNATURE_HEADER, verify_webhook
+from core.evidence.conventions import BASIS_INFERRED, cause_cleared_basis
 from core.incidents.dedup import DedupOutcome
 from core.logging_setup import get_logger
 from core.models.auth import Principal
@@ -250,7 +251,15 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         orch = c.orchestrator("airflow") or c.orchestrator("generic")
         required = orch.approvals.required(plan) if orch else 1
         approvals = c.store.approvals_for(plan.remediation_id)
+        # SPEC L1: show the approver why the cause is considered cleared, with each item's basis.
+        report = c.repo.latest_report(plan.incident_id)
+        by_id = {e.evidence_id: e for e in report.evidence} if report is not None else {}
+        cause_cleared = [{"evidence_id": i, "basis": cause_cleared_basis(by_id[i].metadata) if i in by_id else
+                          BASIS_INFERRED, "reliability": by_id[i].reliability.value if i in by_id else None,
+                          "description": by_id[i].description if i in by_id else "(evidence not found)"}
+                         for i in plan.cause_cleared_evidence_ids]
         return {"plan": plan.model_dump(mode="json"), "server_plan_hash": compute_plan_hash(plan),
+                "cause_cleared": cause_cleared,
                 "approvals_required": required,
                 "valid_approvals": len(orch.approvals.valid_approvals(plan)) if orch else 0,
                 "approval_records": [a.model_dump(mode="json") for a in approvals],

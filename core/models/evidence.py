@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any
 
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from core.models.base import StrictModel
 from core.models.enums import (
@@ -14,10 +14,13 @@ from core.models.enums import (
     StateStatus,
     TemporalLabel,
 )
+from core.models.frozen import freeze
 
 
 class Provenance(StrictModel):
     """Answers 'where did this come from?': Adapter -> Capability -> Tool -> Source."""
+
+    model_config = ConfigDict(extra="forbid", validate_default=True, frozen=True)
 
     adapter: str = Field(min_length=1)
     capability: str = Field(min_length=1)
@@ -28,7 +31,13 @@ class Provenance(StrictModel):
 
 
 class EvidenceItem(StrictModel):
-    """A collected signal. LLM output, hypotheses and recommendations are never evidence."""
+    """A collected signal. LLM output, hypotheses and recommendations are never evidence.
+
+    Immutable after collection (SPEC L1): fields cannot be reassigned, and ``value`` / ``metadata`` are
+    deeply read-only, so a cause-cleared basis or a reliability can never change once recorded.
+    """
+
+    model_config = ConfigDict(extra="forbid", validate_default=True, frozen=True)
 
     evidence_id: str = Field(min_length=1)
     category: EvidenceCategory
@@ -46,6 +55,11 @@ class EvidenceItem(StrictModel):
     temporal_label: TemporalLabel = TemporalLabel.CURRENT
     provenance: Provenance
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("value", "metadata", mode="after")
+    @classmethod
+    def _read_only(cls, value: Any) -> Any:
+        return freeze(value)
 
 
 _CONCRETE_MECHANISMS = frozenset(StateMechanism) - {StateMechanism.NONE, StateMechanism.UNKNOWN}

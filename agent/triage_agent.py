@@ -57,6 +57,7 @@ from core.remediation.classification import (
     ClassificationResult,
     check_cause_cleared,
     classify_remediation,
+    inferred_basis_condition,
 )
 from core.remediation.plan_builder import build_plan
 from core.remediation.selector import RunSnapshot, SelectionResult, select_action
@@ -497,12 +498,15 @@ class TriageAgent:
                     f"{selection.action_type.value} recovers the existing failed run.")
                 reason = _claim("c-plan", rationale, ClaimKind.INFERENCE,
                                 cleared.accepted_ids + supporting + (out.rationale_evidence_ids if out else []), by_id)
+                # SPEC L1: an INFERRED cause-cleared basis adds a code-worded condition the approver must acknowledge.
+                basis_condition = inferred_basis_condition([by_id[i] for i in cleared.accepted_ids])
+                plan_conditions = [*rerun.conditions, *([basis_condition] if basis_condition else [])]
                 plan = build_plan(
                     remediation_id=f"rem-{incident_id}-{cycle}", incident_id=incident_id, investigation_cycle=cycle,
                     selection=selection, reason=reason, supporting_evidence_ids=supporting,
                     cause_cleared_evidence_ids=cleared.accepted_ids, remediation_confidence=rem_conf.level,
                     remediation_confidence_basis=rem_conf.basis, rerun_safety=rerun.outcome,
-                    rerun_safety_rule_trace=rerun.rule_trace, conditions=rerun.conditions,
+                    rerun_safety_rule_trace=rerun.rule_trace, conditions=plan_conditions,
                     environment=registration.environment, execution_mode=self._settings.healing_execution_mode,
                     now=now, approval_ttl_minutes=self._settings.approval_ttl_minutes,
                     expected_effect=out.expected_effect if out and out.expected_effect else None,

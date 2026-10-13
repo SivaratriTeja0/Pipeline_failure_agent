@@ -1,6 +1,7 @@
 """Deterministic remediation confidence (spec L4), separate from diagnostic confidence.
 
-HIGH:   diagnostic HIGH; rerun_safety SAFE; a HIGH-reliability CURRENT cause-cleared item;
+HIGH:   diagnostic HIGH; rerun_safety SAFE; a HIGH-reliability CURRENT cause-cleared item whose basis is
+        DIRECT (SPEC L1: an INFERRED, missing or unrecognised basis caps the item at MEDIUM);
         same action not previously failed; no unavailable capability that would have tested
         whether the cause cleared.
 MEDIUM: diagnostic >= MEDIUM; rerun_safety in {SAFE, SAFE_WITH_CONDITIONS}; cause-cleared
@@ -10,6 +11,7 @@ LOW:    everything else. Only MEDIUM or HIGH may yield an AUTOMATABLE plan.
 
 from pydantic import BaseModel
 
+from core.evidence.conventions import BASIS_DIRECT, cause_cleared_basis
 from core.models.enums import ConfidenceLevel, Reliability, RerunSafety, TemporalLabel
 from core.models.evidence import EvidenceItem
 from core.models.reasoning import BasisCondition
@@ -36,8 +38,11 @@ def compute_remediation_confidence(
     llm_suggested: ConfidenceLevel | None = None,
 ) -> RemediationConfidenceResult:
     usable = [e for e in cause_cleared_items if e.temporal_label is not TemporalLabel.MISMATCHED]
+    # The cap is applied here, not trusted from the adapter: an INFERRED item never counts as HIGH.
+    inferred = sorted(e.evidence_id for e in usable if cause_cleared_basis(e.metadata) != BASIS_DIRECT)
     high_current = [
         e for e in usable if e.reliability is Reliability.HIGH and e.temporal_label is TemporalLabel.CURRENT
+        and e.evidence_id not in inferred
     ]
     medium_plus = [e for e in usable if reliability_at_least_medium(e.reliability)]
 
@@ -54,13 +59,17 @@ def compute_remediation_confidence(
             passed=rerun_safety in (RerunSafety.SAFE, RerunSafety.SAFE_WITH_CONDITIONS),
             detail=rerun_safety.value,
         ),
-        BasisCondition(name="cause_cleared_high_current", passed=bool(high_current)),
+        BasisCondition(name="cause_cleared_high_current", passed=bool(high_current),
+                       detail="needs a HIGH, CURRENT, DIRECT cause-cleared item"),
         BasisCondition(name="cause_cleared_medium_or_better", passed=bool(medium_plus)),
         BasisCondition(name="action_not_previously_failed", passed=not same_action_previously_failed),
         BasisCondition(
             name="cause_clear_testable", passed=not cause_cleared_test_capability_unavailable
         ),
     ]
+    if inferred:
+        basis.append(BasisCondition(name="inferred_basis_capped", passed=False,
+                                    detail=f"INFERRED cause-cleared evidence capped at MEDIUM: {', '.join(inferred)}"))
     p = {b.name: b.passed for b in basis}
 
     if all(

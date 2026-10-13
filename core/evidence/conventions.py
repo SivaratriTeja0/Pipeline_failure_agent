@@ -12,6 +12,10 @@ never parses platform-specific payloads:
 - ``fix_attestation``: bool - a human attested a manual fix (MEDIUM reliability; not proof).
 - ``later_task_runs``: {successes: int, failures: [{dag_run_id, try_number, end_date, signals}]} - instances
   of the failed task in other runs after the failure; used to confirm (or refute) a manual fix.
+- ``cause_cleared_basis``: "DIRECT" | "INFERRED" (SPEC L1). Set by deterministic adapter code when the item is
+  collected: DIRECT observes the failed thing or the exact thing it depended on; INFERRED observes something
+  that only shares a resource with it. Anything else, or a missing value, is INFERRED.
+- ``shared_resource``: for an INFERRED item, the shared resource in plain words (e.g. "pool 'default_pool'").
 
 Pipelines may also emit instrumentation markers in their own task logs, one per line:
 
@@ -25,6 +29,8 @@ They are an opt-in convention: a pipeline that does not emit them yields UNKNOWN
 """
 
 import re
+from collections.abc import Mapping
+from typing import Any
 
 OBSERVED_TASK_STATES = "observed_task_states"
 CONCURRENCY = "concurrency"
@@ -33,6 +39,15 @@ DQ_RESULT = "dq_result"
 CAUSE_CLEARED_FOR = "cause_cleared_for"
 FIX_ATTESTATION = "fix_attestation"
 LATER_TASK_RUNS = "later_task_runs"
+CAUSE_CLEARED_BASIS = "cause_cleared_basis"
+SHARED_RESOURCE = "shared_resource"
+BASIS_DIRECT = "DIRECT"
+BASIS_INFERRED = "INFERRED"
+
+
+def cause_cleared_basis(metadata: Mapping[str, Any]) -> str:
+    """DIRECT only for the exact value "DIRECT"; missing or unrecognised means INFERRED (SPEC L1)."""
+    return BASIS_DIRECT if metadata.get(CAUSE_CLEARED_BASIS) == BASIS_DIRECT else BASIS_INFERRED
 
 # Failure categories whose cause a person fixes outside the system (spec L1 manual rows). Fresh evidence
 # of the same task succeeding later can show such a fix worked; an attestation alone never does.

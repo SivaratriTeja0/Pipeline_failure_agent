@@ -93,7 +93,8 @@ class Precondition(StrictModel):
 
 
 class PlanCondition(StrictModel):
-    """A condition from SAFE_WITH_CONDITIONS. Each must be acknowledged by the approver."""
+    """A condition the approver must acknowledge (SPEC C9): from a SAFE_WITH_CONDITIONS rule (source_rule R<n>),
+    an INFERRED cause-cleared basis (L1) or a fix confirmed by a later run (L10). Every one must be acknowledged."""
 
     condition_id: str = Field(min_length=1)
     text: str = Field(min_length=1)

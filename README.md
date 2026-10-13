@@ -283,6 +283,15 @@ Rules the agent applies:
 
 Items can declare which categories they speak to, so a pool success never counts as evidence for CONCURRENCY. An engineer's fix attestation counts only for manual-fix categories (see [Re-investigation](#re-investigation-and-cycle-limit)).
 
+**Every cause-cleared item has a basis (SPEC L1), set by adapter code when it is collected, never by the LLM:**
+
+| Basis | Meaning | Airflow examples | Effect |
+|---|---|---|---|
+| DIRECT | Observes the failed task itself, or the exact thing it depended on | The overlapping run reached a terminal state; the same task succeeded in a later run; an upstream task in the DAG's own graph now succeeded | Can count towards HIGH remediation confidence |
+| INFERRED | Observes something that only shares a resource with the failed task | Other tasks in the same pool succeeded after the failure | Capped at MEDIUM. The plan gets a condition the approver must tick: "The cause is inferred to have cleared from other tasks sharing pool '…'; the failed task itself has not run successfully since." |
+
+A missing or unrecognised basis counts as INFERRED; this covers all Generic-adapter and manual-upload evidence. The condition text is written by code, and the LLM planner cannot reword it. The Remediation panel lists each cause-cleared item with its basis and reliability. Collected evidence is read-only, so a basis or reliability can't change after collection.
+
 ## Deterministic action selection
 
 `core/remediation/selector.py` computes the primary failed task instances in the incident's run. Cascade symptoms are `upstream_failed` tasks whose upstream chain leads to a primary failure.
@@ -325,7 +334,7 @@ Remediation confidence is separate from diagnostic confidence, and the LLM can o
 
 | Level | Requires |
 |---|---|
-| **HIGH** | Diagnostic HIGH; rerun safety SAFE; a HIGH-reliability CURRENT cause-cleared item; the same action has not failed before in this incident; no unavailable capability that could have tested whether the cause cleared |
+| **HIGH** | Diagnostic HIGH; rerun safety SAFE; a HIGH-reliability, CURRENT, **DIRECT** cause-cleared item (INFERRED evidence is capped at MEDIUM); the same action has not failed before in this incident; no unavailable capability that could have tested whether the cause cleared |
 | **MEDIUM** | Diagnostic at least MEDIUM; rerun safety SAFE or SAFE_WITH_CONDITIONS; cause-cleared evidence of MEDIUM reliability or better; the same action has not failed before |
 | **LOW** | Anything else. LOW means MANUAL_FIX_REQUIRED and never yields an executable plan. |
 

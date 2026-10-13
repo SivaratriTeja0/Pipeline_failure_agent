@@ -2,12 +2,14 @@
 
 import pytest
 
+from core.evidence.conventions import BASIS_DIRECT, CAUSE_CLEARED_BASIS
 from core.models import ConfidenceLevel, EvidenceCategory, Reliability, RerunSafety, TemporalLabel
 from core.reasoning.confidence import compute_diagnostic_confidence
 from core.reasoning.remediation_confidence import compute_remediation_confidence
 from tests.factories import evidence
 
 H, M, L = ConfidenceLevel.HIGH, ConfidenceLevel.MEDIUM, ConfidenceLevel.LOW
+DIRECT = {CAUSE_CLEARED_BASIS: BASIS_DIRECT}  # isolates the property under test from the basis cap
 
 
 def strong_support():
@@ -108,7 +110,10 @@ def test_basis_lists_every_condition():
 def rem(**kw):
     kw.setdefault("diagnostic_confidence", H)
     kw.setdefault("rerun_safety", RerunSafety.SAFE)
-    kw.setdefault("cause_cleared_items", [evidence("cc", category=EvidenceCategory.RUN_HISTORY)])
+    # SPEC L1/L4 (amended): HIGH needs a DIRECT item; an item with no basis is INFERRED and capped at MEDIUM
+    # (that case is tested in tests/remediation/test_cause_cleared_basis.py).
+    kw.setdefault("cause_cleared_items", [evidence("cc", category=EvidenceCategory.RUN_HISTORY,
+                                                   metadata=DIRECT)])
     kw.setdefault("same_action_previously_failed", False)
     kw.setdefault("cause_cleared_test_capability_unavailable", False)
     return compute_remediation_confidence(**kw)
@@ -124,7 +129,7 @@ def test_remediation_high():
     [
         {"diagnostic_confidence": M},
         {"rerun_safety": RerunSafety.SAFE_WITH_CONDITIONS},
-        {"cause_cleared_items": [evidence("cc", reliability=Reliability.MEDIUM)]},
+        {"cause_cleared_items": [evidence("cc", reliability=Reliability.MEDIUM, metadata=DIRECT)]},
         {"cause_cleared_test_capability_unavailable": True},
     ],
 )
@@ -150,7 +155,7 @@ def test_remediation_low_cases(override):
 
 
 def test_remediation_high_requires_current_high_item():
-    r = rem(cause_cleared_items=[evidence("cc", temporal_label=TemporalLabel.HISTORICAL)])
+    r = rem(cause_cleared_items=[evidence("cc", temporal_label=TemporalLabel.HISTORICAL, metadata=DIRECT)])
     assert r.level is M
 
 
