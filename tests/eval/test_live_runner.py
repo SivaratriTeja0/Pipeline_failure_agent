@@ -41,6 +41,26 @@ def test_change_detector_reports_every_changed_or_missing_task_instance():
     assert changed(before, before) == {}
 
 
+def test_pause_prompts_only_when_asked_and_never_prints_a_password(capsys):
+    from demo.live_test import run_hero_live as runner
+
+    asked: list[str] = []
+    runner.pause(False, "should not appear", prompt=lambda text: asked.append(text) or "")
+    assert asked == [] and capsys.readouterr().out == ""
+    runner.pause(True, "Show the failed DAG.", prompt=lambda text: asked.append(text) or "")
+    assert asked and "Press Enter" in asked[0] and "Show the failed DAG." in capsys.readouterr().out
+
+
+def test_the_failed_dag_message_says_where_to_look_and_how_to_sign_in():
+    from demo.live_test import run_hero_live as runner
+
+    for version, target in TARGETS.items():
+        text = runner.failed_dag_message(target, f"{target.project}-airflow-1", "scheduled__2026-01-01T00:00:00+00:00")
+        assert "http://127.0.0.1:8080" in text and "triage_live_test" in text and "load" in text
+        assert f"docker exec {target.project}-airflow-1 cat" in text  # the command, never the password itself
+        assert "do not clear, trigger or mark anything" in text.lower()
+
+
 def test_both_targets_are_local_and_pinned():
     for target in TARGETS.values():
         compose = (REPO / "demo" / "live_test" / target.compose).read_text(encoding="utf-8")

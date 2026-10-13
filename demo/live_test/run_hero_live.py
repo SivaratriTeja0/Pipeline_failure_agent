@@ -43,6 +43,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote
 
@@ -435,6 +436,30 @@ def record_fixtures(report: Report, log: list[dict[str, Any]], run_id: str) -> P
     return target
 
 
+# ----------------------------------------------------------------------------- presenting (--pause)
+
+
+def pause(enabled: bool, message: str, *, prompt: Callable[[str], str] = input) -> None:
+    """For a live presentation: show where things stand and wait for Enter. Does nothing unless --pause."""
+    if not enabled:
+        return
+    print("\n" + "=" * 78 + "\n" + message + "\n" + "=" * 78, flush=True)
+    prompt("Press Enter to continue... ")
+
+
+def failed_dag_message(target: Target, container: str, run_id: str) -> str:
+    password_file = ("/opt/airflow/simple_auth_manager_passwords.json.generated (key \"admin\")"
+                     if target.api_version == "v2" else "/opt/airflow/standalone_admin_password.txt")
+    return (f"THE PIPELINE HAS FAILED (Airflow {target.version}). Show it before the agent does anything:\n"
+            f"  Airflow UI: http://127.0.0.1:8080  user: admin\n"
+            f"  password:   docker exec {container} cat {password_file.split(' ')[0]}"
+            + (" (use the \"admin\" value)" if target.api_version == "v2" else "") + "\n"
+            f"  DAG {DAG_ID}, run {run_id}: extract success, load FAILED (try 1, connection reset),\n"
+            f"  publish upstream_failed. {PROBE_DAG} succeeded in the same pool afterwards.\n"
+            "Look only: do not clear, trigger or mark anything in Airflow (the agent would see the change and stop).\n"
+            "Next: the agent diagnoses and runs a DRY_RUN pass (nothing is changed).")
+
+
 # ----------------------------------------------------------------------------- main flow
 
 
@@ -444,6 +469,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--keep", action="store_true", help="leave the containers running afterwards")
     parser.add_argument("--record-fixtures", action="store_true")
     parser.add_argument("--skip-build", action="store_true", help="reuse the existing agent image")
+    parser.add_argument("--pause", action="store_true",
+                        help="for a presentation: stop after the DAG fails, after the dry run and after the fix")
     args = parser.parse_args(argv)
     target = TARGETS[args.airflow]
     report = Report(target)
@@ -504,6 +531,7 @@ def main(argv: list[str] | None = None) -> int:
         report.check("probe task started after load failed (valid cause-cleared evidence)",
                      probe_ti["start_date"] > tis["load"]["end_date"],
                      {"load_failed_at": tis["load"]["end_date"], "probe_started_at": probe_ti["start_date"]})
+        pause(args.pause, failed_dag_message(target, container, run_id))
 
         run(["docker", "rm", "-f", "triage-live-recorder"], check=False)
         run(["docker", "run", "-d", "--rm", "--name", "triage-live-recorder", "--network", network,
@@ -525,6 +553,11 @@ def main(argv: list[str] | None = None) -> int:
         report.check("DRY_RUN: nothing changed in Airflow", changed(a["before"], a["after"]) == {},
                      changed(a["before"], a["after"]))
         report.data["dry_run"] = {"requests": len(a["log_all"]), "audit": a["audit"]}
+        pause(args.pause, f"DRY_RUN DONE: {a['progress']['outcome']['title']}.\n"
+              f"  The agent diagnosed the failure, a person approved the exact plan, and it only recorded what it\n"
+              f"  would clear: {len(a['log_all'])} requests to Airflow, {len(non_get)} of them changes.\n"
+              f"  Airflow still shows load FAILED (refresh the Grid to check).\n"
+              "Next: the LIVE pass. After approval the agent sends ONE clear for load and publish, then verifies.")
 
         # ---------------- Phase B: LIVE
         httpx.post(f"{RECORDER}/_recorder/reset", timeout=10)
@@ -578,6 +611,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.record_fixtures:
             record_fixtures(report, a["log_all"] + log, run_id)
 
+        pause(args.pause and not args.keep,
+              f"LIVE DONE: {b['progress']['outcome']['title']}.\n"
+              "  Refresh the Airflow Grid: load shows try 1 FAILED and try 2 SUCCESS, publish SUCCESS, extract\n"
+              "  untouched, all in the same run. Event Log: one clear by triage_writer.\n"
+              "Next: Enter tears the throwaway Airflow down (use --keep to leave it running).")
         report.data["permission_probe"] = ("not run by this script (SPEC L2 forbids such code in the repository); "
                                            "see demo/live_test/results/permission_probe_2026-10-12.json and the "
                                            "manual checklist in docs/airflow_compat.md")

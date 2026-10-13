@@ -499,6 +499,13 @@ python -m demo.live_test.run_hero_live --airflow 2.10.5 --record-fixtures   # Ai
 python -m demo.live_test.run_hero_live --airflow 3.3.2  --record-fixtures   # Airflow 3.x, REST API v2
 ```
 
+For a presentation, add `--pause` (and optionally `--keep`). The run then stops three times and waits for Enter:
+1. once the DAG has failed, so you can show `load` failed in the Airflow UI (`http://127.0.0.1:8080`; it prints the command that shows the admin password, never the password);
+2. after the DRY_RUN pass, when Airflow still shows `load` failed;
+3. after the LIVE fix, when the Grid shows try 1 failed and try 2 succeeded.
+
+Only look while it waits: clearing or triggering anything in Airflow would change the run, and the agent would stop.
+
 The runner (`demo/live_test/run_hero_live.py`):
 1. builds the agent image from this checkout and starts the pinned Airflow on `127.0.0.1:8080` only;
 2. creates the least-privilege users with fresh random passwords, which are never printed: on 2.x `triage_reader` is Viewer and `triage_writer` is TriageClear; on 3.x they are viewer and user, with operator-issued JWTs;
