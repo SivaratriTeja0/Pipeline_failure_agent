@@ -288,7 +288,7 @@ Items can declare which categories they speak to, so a pool success never counts
 | Basis | Meaning | Airflow examples | Effect |
 |---|---|---|---|
 | DIRECT | Observes the failed task itself, or the exact thing it depended on | The overlapping run reached a terminal state; the same task succeeded in a later run; an upstream task in the DAG's own graph now succeeded | Can count towards HIGH remediation confidence |
-| INFERRED | Observes something that only shares a resource with the failed task | Other tasks in the same pool succeeded after the failure | Capped at MEDIUM. The plan gets a condition the approver must tick: "The cause is inferred to have cleared from other tasks sharing pool '…'; the failed task itself has not run successfully since." |
+| INFERRED | Observes something that only shares a resource with the failed task | Other tasks in the same pool succeeded after the failure | Capped at MEDIUM. The plan gets a condition the approver must tick: "The cause is inferred to have cleared from other tasks sharing pool '…'; …", followed by exactly what was read about the failed task itself: that it succeeded in N later run(s) (named), or that no later success was found among the N later runs of it read (at most 25 are read), or that this was not checked |
 
 A missing or unrecognised basis counts as INFERRED; this covers all Generic-adapter and manual-upload evidence. The condition text is written by code, and the LLM planner cannot reword it. The Remediation panel lists each cause-cleared item with its basis and reliability. Collected evidence is read-only, so a basis or reliability can't change after collection.
 

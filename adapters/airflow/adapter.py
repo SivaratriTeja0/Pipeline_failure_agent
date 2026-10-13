@@ -33,6 +33,7 @@ from core.evidence.conventions import (
     LATER_TASK_RUNS,
     MANUAL_FIX_CATEGORIES,
     OBSERVED_TASK_STATES,
+    SAME_TASK_LATER,
     SHARED_RESOURCE,
     TRIAGE_MARKERS,
     parse_marker_values,
@@ -53,6 +54,7 @@ AIRFLOW_READ_CAPABILITIES = frozenset(
 )
 _MAX_LOGS_PER_READ = 3
 _MAX_LATER_FAILURE_LOGS = 2
+_LATER_TASK_READ_LIMIT = 25  # later instances of the failed task read (stated in the INFERRED condition)
 _MAX_LATER_RUNS = 10  # later successes whose run is read to compare dates (SPEC L10), newest first
 _FAILED = ("failed",)
 
@@ -256,17 +258,24 @@ class AirflowAdapter(PipelineAdapter):
                         "has_import_errors": dag.has_import_errors, "task_ids": tasks})
         return out
 
-    def _later_runs_of_task(self, req: ReadRequest, failed_ti: AirflowTaskInstance) -> EvidenceItem | None:
+    def _later_runs_of_task(self, req: ReadRequest, failed_ti: AirflowTaskInstance
+                            ) -> tuple[EvidenceItem | None, dict[str, Any] | None]:
         """Instances of the same task in other runs that started after the failure (e.g. a test run the
         engineer triggered after fixing the cause, or the next scheduled run). A later success is fresh
-        evidence that a manual fix worked; a later failure with the same error says it did not."""
+        evidence that a manual fix worked; a later failure with the same error says it did not.
+
+        Also returns what was read about the failed task itself (``same_task_later``), so an INFERRED condition
+        can state it truthfully; None when nothing was checked."""
         if failed_ti.end_date is None or req.task_id is None:
-            return None
-        later = [ti for ti in self._client.list_task_runs_since(req.pipeline_id, req.task_id, failed_ti.end_date)
+            return None, None
+        later = [ti for ti in self._client.list_task_runs_since(req.pipeline_id, req.task_id, failed_ti.end_date,
+                                                                limit=_LATER_TASK_READ_LIMIT)
                  if ti.dag_run_id != req.execution_id]
-        if not later:
-            return None
         finished = [ti for ti in later if ti.state == "success" and ti.end_date and ti.end_date > failed_ti.end_date]
+        checked = {"task_id": req.task_id, "read": len(later), "read_limit": _LATER_TASK_READ_LIMIT,
+                   "later_successes": sorted({ti.dag_run_id for ti in finished})}
+        if not later:
+            return None, checked
         # SPEC L10: a later success counts only if its run's date is on or after the failed run's, compared like
         # with like. Each run is read once (GET, bounded); a run that cannot be read has an unreadable date.
         failed_run = self._run_dates(req.pipeline_id, req.execution_id)
@@ -302,7 +311,7 @@ class AirflowAdapter(PipelineAdapter):
             failure_signals.append({"dag_run_id": ti.dag_run_id, "try_number": ti.try_number,
                                     "end_date": ti.end_date.isoformat() if ti.end_date else None, "signals": signals})
         newest_end = max((ti.end_date for ti in later if ti.end_date), default=None)
-        return self._ev(
+        item = self._ev(
             req, capability=RC.RUN_HISTORY, tool="get_run_history", key=f"later_runs:{req.task_id}",
             source=f"airflow:task_runs_since:{req.pipeline_id}:{req.task_id}", category=EvidenceCategory.RUN_HISTORY,
             description=(f"{len(successes)} later run(s) of task {req.task_id} succeeded with a date on or after the "
@@ -319,6 +328,7 @@ class AirflowAdapter(PipelineAdapter):
                       CAUSE_CLEARED_FOR: sorted(MANUAL_FIX_CATEGORIES),
                       LATER_TASK_RUNS: {"successes": len(successes), "failures": failure_signals,
                                         "confirming_run": confirming, "not_counted": not_counted}})
+        return item, checked
 
     def _run_dates(self, dag_id: str, dag_run_id: str) -> RunDates | None:
         try:
@@ -428,7 +438,7 @@ class AirflowAdapter(PipelineAdapter):
                     # DIRECT: it observes the overlapping runs themselves reaching a terminal state
                     metadata={CAUSE_CLEARED_CANDIDATE: all_done, CAUSE_CLEARED_BASIS: BASIS_DIRECT,
                               CAUSE_CLEARED_FOR: ["CONCURRENCY"]}))
-            later_runs = self._later_runs_of_task(req, failed_ti)
+            later_runs, same_task_checked = self._later_runs_of_task(req, failed_ti)
             if later_runs is not None:
                 out.append(later_runs)
             if failed_ti.pool and failed_ti.end_date:
@@ -448,6 +458,8 @@ class AirflowAdapter(PipelineAdapter):
                     timestamp=max((ti.end_date for ti in later if ti.end_date), default=None),
                     metadata={CAUSE_CLEARED_CANDIDATE: bool(later), CAUSE_CLEARED_BASIS: BASIS_INFERRED,
                               SHARED_RESOURCE: f"pool '{failed_ti.pool}'",
+                              # what was read about the failed task itself, so the condition states only that
+                              **({SAME_TASK_LATER: same_task_checked} if same_task_checked is not None else {}),
                               # later successes on a shared pool speak to transient infra causes only
                               CAUSE_CLEARED_FOR: ["NETWORK_CONNECTIVITY", "INFRASTRUCTURE", "RESOURCE_QUOTA"]}))
             return out

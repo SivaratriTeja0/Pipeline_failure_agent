@@ -8,6 +8,7 @@ from core.evidence.conventions import (
     BASIS_DIRECT,
     CAUSE_CLEARED_FOR,
     FIX_ATTESTATION,
+    SAME_TASK_LATER,
     SHARED_RESOURCE,
     cause_cleared_basis,
 )
@@ -128,8 +129,27 @@ def inferred_basis_condition(cause_cleared_items: list[EvidenceItem]) -> PlanCon
     sharing = (f"sharing {' and '.join(resources)}" if resources
                else "that share a resource with the failed task")
     return PlanCondition(condition_id=INFERRED_CONDITION_ID, source_rule=INFERRED_SOURCE_RULE,
-                         text=(f"The cause is inferred to have cleared from other tasks {sharing}; the failed task "
-                               "itself has not run successfully since."))
+                         text=f"The cause is inferred to have cleared from other tasks {sharing}; "
+                              f"{_same_task_clause(inferred)}")
+
+
+def _same_task_clause(inferred: list[EvidenceItem]) -> str:
+    """What was checked about the failed task itself, and nothing more (no claim the reads cannot support)."""
+    checks = [e.metadata[SAME_TASK_LATER] for e in sorted(inferred, key=lambda e: e.evidence_id)
+              if isinstance(e.metadata.get(SAME_TASK_LATER), dict)]
+    if not checks:
+        return "whether the failed task itself has run successfully since was not checked."
+    check = checks[0]
+    task, read, limit = check.get("task_id") or "the failed task", int(check.get("read", 0)), int(check["read_limit"])
+    successes = sorted(str(r) for r in check.get("later_successes") or [])
+    if successes:
+        shown = ", ".join(successes[:3]) + (f" and {len(successes) - 3} more" if len(successes) > 3 else "")
+        return (f"{task} itself succeeded in {len(successes)} later run(s) ({shown}) among the {read} later run(s) "
+                f"of it read (at most {limit} are read).")
+    if read == 0:
+        return f"no later run of {task} itself was found since the failure (at most {limit} later runs of it are read)."
+    return (f"no later success of {task} itself was found among the {read} later run(s) of it read "
+            f"(at most {limit} are read).")
 
 
 # --------------------------------------------------------------------------- classification

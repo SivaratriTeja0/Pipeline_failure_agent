@@ -16,6 +16,8 @@ never parses platform-specific payloads:
   collected: DIRECT observes the failed thing or the exact thing it depended on; INFERRED observes something
   that only shares a resource with it. Anything else, or a missing value, is INFERRED.
 - ``shared_resource``: for an INFERRED item, the shared resource in plain words (e.g. "pool 'default_pool'").
+- ``same_task_later``: on an INFERRED item, what was checked about the failed task itself: {task_id, read (later
+  runs of it read), read_limit, later_successes (run ids, any interval)}. Absent means it was not checked.
 
 Pipelines may also emit instrumentation markers in their own task logs, one per line:
 
@@ -41,6 +43,7 @@ FIX_ATTESTATION = "fix_attestation"
 LATER_TASK_RUNS = "later_task_runs"
 CAUSE_CLEARED_BASIS = "cause_cleared_basis"
 SHARED_RESOURCE = "shared_resource"
+SAME_TASK_LATER = "same_task_later"
 BASIS_DIRECT = "DIRECT"
 BASIS_INFERRED = "INFERRED"
 

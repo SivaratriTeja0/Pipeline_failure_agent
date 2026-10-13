@@ -119,8 +119,10 @@ def test_inferred_condition_text_is_generated_deterministically_from_the_basis()
                                inferred_basis_condition(list(reversed(a))))
     assert first == again == reordered
     assert first.condition_id == INFERRED_CONDITION_ID and first.source_rule == "L1.inferred_basis"
+    # these items record no check of the failed task itself, so the text says so (truthful-condition follow-up)
     assert first.text == ("The cause is inferred to have cleared from other tasks sharing pool 'default_pool' and "
-                          "pool 'warehouse_pool'; the failed task itself has not run successfully since.")
+                          "pool 'warehouse_pool'; whether the failed task itself has run successfully since was not "
+                          "checked.")
     assert first.machine_check is None  # a person must acknowledge it
 
 
@@ -131,8 +133,8 @@ def test_no_inferred_condition_when_every_item_is_direct():
 def test_inferred_condition_without_a_named_resource():
     cond = inferred_basis_condition([item("e-1", basis=None)])
     assert cond is not None and cond.text == (
-        "The cause is inferred to have cleared from other tasks that share a resource with the failed task; the "
-        "failed task itself has not run successfully since.")
+        "The cause is inferred to have cleared from other tasks that share a resource with the failed task; whether "
+        "the failed task itself has run successfully since was not checked.")
 
 
 def test_llm_wording_cannot_change_the_inferred_condition(monkeypatch):
