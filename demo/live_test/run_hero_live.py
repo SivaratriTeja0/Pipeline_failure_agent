@@ -1,6 +1,11 @@
 """Hero demo, end to end, against a LOCAL throwaway Airflow in Docker (Phase 8, Y4).
 
     python -m demo.live_test.run_hero_live --airflow 2.10.5 [--keep] [--record-fixtures]
+    python -m demo.live_test.run_hero_live --airflow 2.10.5 --interactive [--skip-build] [--keep]
+
+--interactive (Airflow 2.10.5 only): after the DAG has failed, starts the agent in LIVE mode and its Streamlit UI on
+127.0.0.1:8502, asks for a presenter password (never echoed or stored), and waits while you do every step yourself
+in the browser. When you press Enter it checks real Airflow and the request log, then tears down.
 
 What it does, in order (every step is recorded in demo/live_test/results/airflow-<version>.json):
 
@@ -32,6 +37,7 @@ Only the local Airflow on 127.0.0.1 is ever contacted. Nothing here talks to a s
 """
 
 import argparse
+import getpass
 import json
 import os
 import re
@@ -56,6 +62,10 @@ IMAGE = "pipeline_failure_agent-api"
 AIRFLOW = "http://127.0.0.1:8080"
 RECORDER = "http://127.0.0.1:8099"
 API = "http://127.0.0.1:8100"
+UI = "http://127.0.0.1:8502"
+UI_CONTAINER = "triage-live-ui"
+PRESENTER = "presenter"
+MIN_PASSWORD = 12  # security/auth.py MIN_PASSWORD_LENGTH
 DAG_ID, PROBE_DAG = "triage_live_test", "triage_live_probe"
 TASKS = ("extract", "load", "publish")
 ANSWERS = {t: {"writes": "upsert", "repeat_safe": "yes", "state": "none", "overlap": "not_allowed"} for t in TASKS}
@@ -104,9 +114,9 @@ class Report:
     def ok(self) -> bool:
         return bool(self.checks) and all(c["ok"] for c in self.checks)
 
-    def write(self) -> Path:
+    def write(self, prefix: str = "") -> Path:
         RESULTS.mkdir(exist_ok=True)
-        path = RESULTS / f"airflow-{self.target.version}.json"
+        path = RESULTS / f"{prefix}airflow-{self.target.version}.json"
         payload = {"airflow_version": self.target.version, "api_version": self.target.api_version,
                    "started_at": self.started.isoformat(timespec="seconds"),
                    "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -447,7 +457,7 @@ def pause(enabled: bool, message: str, *, prompt: Callable[[str], str] = input) 
     prompt("Press Enter to continue... ")
 
 
-def failed_dag_message(target: Target, container: str, run_id: str) -> str:
+def failed_dag_message(target: Target, container: str, run_id: str, interactive: bool = False) -> str:
     password_file = ("/opt/airflow/simple_auth_manager_passwords.json.generated (key \"admin\")"
                      if target.api_version == "v2" else "/opt/airflow/standalone_admin_password.txt")
     return (f"THE PIPELINE HAS FAILED (Airflow {target.version}). Show it before the agent does anything:\n"
@@ -457,7 +467,91 @@ def failed_dag_message(target: Target, container: str, run_id: str) -> str:
             f"  DAG {DAG_ID}, run {run_id}: extract success, load FAILED (try 1, connection reset),\n"
             f"  publish upstream_failed. {PROBE_DAG} succeeded in the same pool afterwards.\n"
             "Look only: do not clear, trigger or mark anything in Airflow (the agent would see the change and stop).\n"
-            "Next: the agent diagnoses and runs a DRY_RUN pass (nothing is changed).")
+            + ("Next: the agent and its UI start; you will choose a presenter password." if interactive else
+               "Next: the agent diagnoses and runs a DRY_RUN pass (nothing is changed)."))
+
+
+# ----------------------------------------------------------------------------- interactive presentation
+
+
+def ask_presenter_password(ask: Callable[[str], str] = getpass.getpass) -> str:
+    """The presenter's agent password, typed twice without echo. Never printed, logged or written to disk."""
+    while True:
+        first = ask(f"Choose a password for '{PRESENTER}' (at least {MIN_PASSWORD} characters, not shown): ")
+        if len(first) < MIN_PASSWORD:
+            print(f"The password must be at least {MIN_PASSWORD} characters.", flush=True)
+            continue
+        if ask("Type it again: ") != first:
+            print("The two passwords do not match.", flush=True)
+            continue
+        return first
+
+
+def interactive_steps_message(target: Target, container: str, run_id: str) -> str:
+    return (f"READY. Airflow {target.version} has a failed run; the agent runs in LIVE mode. Do every step yourself:\n"
+            f"  Airflow UI (look only): http://127.0.0.1:8080  user admin, password:\n"
+            f"      docker exec {container} cat /opt/airflow/standalone_admin_password.txt\n"
+            f"  Agent UI:               {UI}  sign in as \"{PRESENTER}\" with the password you just chose\n"
+            "  1. Connect Airflow: Airflow URL http://recorder:8099, environment development,\n"
+            "     username env:LIVE_READ_USERNAME, password env:LIVE_READ_PASSWORD. Connect, then Test.\n"
+            f"  2. Same page, Import pipelines: {DAG_ID}; for extract, load and publish answer 'Upserts by key',\n"
+            "     'Yes, same result', 'Nothing', 'Not allowed'. Register this pipeline.\n"
+            "  3. Same page, Write access for healing: username env:AIRFLOW_WRITE_USERNAME,\n"
+            "     password env:AIRFLOW_WRITE_PASSWORD. Save write access.\n"
+            f"  4. Register Pipeline: Start from {DAG_ID}; healing_enabled on; Allowed actions RETRY_FAILED_TASK;\n"
+            f"     Approver ids {PRESENTER}. Register pipeline.\n"
+            f"  5. Failed Runs: Diagnose load in run {run_id}.\n"
+            "  6. Incident Details > Solution: tick every condition, then Accept & fix (one real clear of load and\n"
+            "     publish).\n"
+            "  7. Watch the tracker reach Healthy (about a minute), then refresh the Airflow Grid: load try 2 is green.\n"
+            "  Do not clear, trigger or mark anything in Airflow yourself (the agent would see the change and stop).\n"
+            "When you have finished presenting, press Enter here: the script checks real Airflow and the request log,\n"
+            "then removes the agent, the UI and (unless --keep) the throwaway Airflow.")
+
+
+def start_recorder(network: str, report: Report) -> None:
+    run(["docker", "rm", "-f", "triage-live-recorder"], check=False)
+    run(["docker", "run", "-d", "--rm", "--name", "triage-live-recorder", "--network", network,
+         "--network-alias", "recorder", "-p", "127.0.0.1:8099:8099", "-v", f"{HERE}:/live:ro", IMAGE,
+         "python", "/live/recorder.py", "--upstream", "http://airflow:8080", "--port", "8099"])
+    wait_for("the recorder", lambda: httpx.get(f"{RECORDER}/_recorder/log", timeout=3).status_code == 200, 60)
+    report.step("recording proxy started (the agent's only allowed Airflow host)")
+
+
+def interactive_session(report: Report, ops: AirflowOps, agent: Agent, network: str, run_id: str,
+                        reader: tuple[str, str], writer: tuple[str, str], container: str) -> None:
+    """LIVE agent + Streamlit UI; the presenter does every step. Afterwards, read-only checks against Airflow."""
+    agent.start()
+    agent.principal(PRESENTER, "ENGINEER,APPROVER,ADMIN", password=ask_presenter_password())
+    report.step("LIVE agent started; presenter principal created (password chosen at the prompt, not stored)")
+    run(["docker", "rm", "-f", UI_CONTAINER], check=False)
+    run(["docker", "run", "-d", "--rm", "--name", UI_CONTAINER, "--network", network, "-p", "127.0.0.1:8502:8501",
+         "-e", f"TRIAGE_API_URL=http://{agent.name}:8000", IMAGE, "streamlit", "run", "frontend/streamlit_app.py",
+         "--server.address", "0.0.0.0", "--server.port", "8501", "--server.headless", "true",
+         "--browser.gatherUsageStats", "false"])
+    wait_for("the agent UI", lambda: httpx.get(f"{UI}/_stcore/health", timeout=3).status_code == 200, 120)
+    report.step("agent UI started", url=UI)
+    httpx.post(f"{RECORDER}/_recorder/reset", timeout=10)
+    before = ops.all_task_instances()
+    pause(True, interactive_steps_message(ops.target, container, run_id))
+
+    after = ops.all_task_instances()
+    log = recorded()
+    diff = changed(before, after)
+    hero = {f"{DAG_ID}/{run_id}/{t}" for t in ("load", "publish")}
+    mutating = [e for e in log if e["method"] != "GET" and not (e.get("request") or {}).get("dry_run", False)]
+    state = ops.run_state(DAG_ID, run_id)
+    report.check("interactive: the failed run now succeeded in Airflow", state == "success", state)
+    report.check("interactive: only load and publish of that run changed", bool(diff) and set(diff) <= hero,
+                 sorted(diff))
+    report.check("interactive: exactly one mutating request (clearTaskInstances, dry_run=false)",
+                 len(mutating) == 1 and mutating[0]["path"].endswith(f"/dags/{DAG_ID}/clearTaskInstances"),
+                 [f"{e['method']} {e['path']}" for e in mutating])
+    reader_methods = sorted({e["method"] for e in log if e["user"] == reader[0]})
+    report.check("interactive: the read user sent only GET", reader_methods == ["GET"], reader_methods)
+    report.check("interactive: the write user sent only clearTaskInstances",
+                 all(e["path"].endswith("/clearTaskInstances") for e in log if e["user"] == writer[0]))
+    report.data["interactive"] = {"requests": len(log), "changed": sorted(diff)}
 
 
 # ----------------------------------------------------------------------------- main flow
@@ -471,14 +565,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-build", action="store_true", help="reuse the existing agent image")
     parser.add_argument("--pause", action="store_true",
                         help="for a presentation: stop after the DAG fails, after the dry run and after the fix")
+    parser.add_argument("--interactive", action="store_true",
+                        help="Airflow 2.10.5 only: start the LIVE agent and its UI on 127.0.0.1:8502 and do every "
+                             "step yourself in the browser")
     args = parser.parse_args(argv)
     target = TARGETS[args.airflow]
+    if args.interactive and target.api_version != "v1":
+        print("--interactive supports Airflow 2.10.5 only (the UI's Connect Airflow form uses API v1).",
+              file=sys.stderr)
+        return 2
     report = Report(target)
     if shutil.which("docker") is None:
         print("Docker is not available; the live validation was NOT run. See README 'Validating against a real "
               "Airflow' for the manual checklist.", file=sys.stderr)
         return 2
-    for port in (8080, 8099, 8100):
+    for port in (8080, 8099, 8100) + ((8502,) if args.interactive else ()):
         if not port_free(port):
             print(f"port {port} on 127.0.0.1 is in use; stop whatever is using it first", file=sys.stderr)
             return 2
@@ -531,100 +632,101 @@ def main(argv: list[str] | None = None) -> int:
         report.check("probe task started after load failed (valid cause-cleared evidence)",
                      probe_ti["start_date"] > tis["load"]["end_date"],
                      {"load_failed_at": tis["load"]["end_date"], "probe_started_at": probe_ti["start_date"]})
-        pause(args.pause, failed_dag_message(target, container, run_id))
+        pause(args.pause or args.interactive, failed_dag_message(target, container, run_id, args.interactive))
+        start_recorder(network, report)
 
-        run(["docker", "rm", "-f", "triage-live-recorder"], check=False)
-        run(["docker", "run", "-d", "--rm", "--name", "triage-live-recorder", "--network", network,
-             "--network-alias", "recorder", "-p", "127.0.0.1:8099:8099", "-v", f"{HERE}:/live:ro", IMAGE,
-             "python", "/live/recorder.py", "--upstream", "http://airflow:8080", "--port", "8099"])
-        wait_for("the recorder", lambda: httpx.get(f"{RECORDER}/_recorder/log", timeout=3).status_code == 200, 60)
-        report.step("recording proxy started (the agent's only allowed Airflow host)")
+        if args.interactive:
+            live = Agent(network, "LIVE", reader, writer, target.api_version, tokens)
+            agents.append(live)
+            interactive_session(report, ops, live, network, run_id, reader, writer, container)
+        else:
+            # ---------------- Phase A: DRY_RUN
+            dry = Agent(network, "DRY_RUN", reader, writer, target.api_version, tokens)
+            agents.append(dry)
+            a = agent_pass(report, ops, dry, run_id)
+            dry.stop()
+            non_get = [f"{e['method']} {e['path']}" for e in a["log_all"] if e["method"] != "GET"]
+            report.check("DRY_RUN: outcome is 'Dry run complete', never Healthy",
+                         a["progress"]["outcome"]["title"].startswith("Dry run complete") and not a["progress"]["healthy"]
+                         and a["plan"]["executed"] is False, a["progress"]["outcome"]["title"])
+            report.check("DRY_RUN: the agent sent no non-GET request to Airflow", non_get == [], non_get)
+            report.check("DRY_RUN: nothing changed in Airflow", changed(a["before"], a["after"]) == {},
+                         changed(a["before"], a["after"]))
+            report.data["dry_run"] = {"requests": len(a["log_all"]), "audit": a["audit"]}
+            pause(args.pause, f"DRY_RUN DONE: {a['progress']['outcome']['title']}.\n"
+                  f"  The agent diagnosed the failure, a person approved the exact plan, and it only recorded what it\n"
+                  f"  would clear: {len(a['log_all'])} requests to Airflow, {len(non_get)} of them changes.\n"
+                  f"  Airflow still shows load FAILED (refresh the Grid to check).\n"
+                  "Next: the LIVE pass. After approval the agent sends ONE clear for load and publish, then verifies.")
 
-        # ---------------- Phase A: DRY_RUN
-        dry = Agent(network, "DRY_RUN", reader, writer, target.api_version, tokens)
-        agents.append(dry)
-        a = agent_pass(report, ops, dry, run_id)
-        dry.stop()
-        non_get = [f"{e['method']} {e['path']}" for e in a["log_all"] if e["method"] != "GET"]
-        report.check("DRY_RUN: outcome is 'Dry run complete', never Healthy",
-                     a["progress"]["outcome"]["title"].startswith("Dry run complete") and not a["progress"]["healthy"]
-                     and a["plan"]["executed"] is False, a["progress"]["outcome"]["title"])
-        report.check("DRY_RUN: the agent sent no non-GET request to Airflow", non_get == [], non_get)
-        report.check("DRY_RUN: nothing changed in Airflow", changed(a["before"], a["after"]) == {},
-                     changed(a["before"], a["after"]))
-        report.data["dry_run"] = {"requests": len(a["log_all"]), "audit": a["audit"]}
-        pause(args.pause, f"DRY_RUN DONE: {a['progress']['outcome']['title']}.\n"
-              f"  The agent diagnosed the failure, a person approved the exact plan, and it only recorded what it\n"
-              f"  would clear: {len(a['log_all'])} requests to Airflow, {len(non_get)} of them changes.\n"
-              f"  Airflow still shows load FAILED (refresh the Grid to check).\n"
-              "Next: the LIVE pass. After approval the agent sends ONE clear for load and publish, then verifies.")
+            # ---------------- Phase B: LIVE
+            httpx.post(f"{RECORDER}/_recorder/reset", timeout=10)
+            live = Agent(network, "LIVE", reader, writer, target.api_version, tokens)
+            agents.append(live)
+            b = agent_pass(report, ops, live, run_id)
+            live.stop()
+            report.check("LIVE: incident reached Healthy (VERIFIED, RESOLVED)",
+                         b["progress"]["healthy"] is True and b["plan"]["verification_status"] == "VERIFIED"
+                         and b["plan"]["executed"] is True, b["progress"]["outcome"]["title"])
+            diff = changed(b["before"], b["after"])
+            hero_keys = {f"{DAG_ID}/{run_id}/{t}" for t, _, _ in b["approved_set"]}
+            report.check("LIVE: the task instances that changed are exactly the approved enumerated set",
+                         set(diff) == hero_keys, {"changed": sorted(diff), "approved": sorted(hero_keys)})
+            report.check("LIVE: every cleared task instance ran again and succeeded",
+                         all(b["after"][k]["state"] == "success" and b["after"][k]["try_number"] > b["before"][k]["try_number"]
+                             for k in hero_keys), {k: (b["before"][k], b["after"][k]) for k in hero_keys})
+            report.check("LIVE: no other task instance changed (extract, other runs, the probe DAG)",
+                         all(k in hero_keys for k in diff), sorted(set(diff) - hero_keys))
+            log = b["log_all"]
+            non_get = [e for e in log if e["method"] != "GET"]
+            mutating = [e for e in non_get if not (e.get("request") or {}).get("dry_run", False)]
+            listing = [e for e in non_get if (e.get("request") or {}).get("dry_run") is True]
+            report.check("LIVE: exactly one mutating request was sent (clearTaskInstances, dry_run=false)",
+                         len(mutating) == 1 and mutating[0]["path"].endswith(f"/dags/{DAG_ID}/clearTaskInstances")
+                         and mutating[0]["status"] == 200,
+                         [{k: e.get(k) for k in ("method", "path", "status", "request", "user")} for e in mutating])
+            if mutating:
+                req = mutating[0]["request"]
+                # The exact pinned body: only the approved tasks, in the failed run; every include_* expansion off;
+                # only_failed on; reset_dag_runs on (re-queues the EXISTING run; no new run is created).
+                expected = {"dry_run": False, "dag_run_id": run_id,
+                            "task_ids": sorted({t for t, _, _ in b["approved_set"]}), "only_failed": True,
+                            "only_running": False, "include_upstream": False, "include_downstream": False,
+                            "include_future": False, "include_past": False, "reset_dag_runs": True}
+                report.check("LIVE: the clear request is exactly the pinned body for the approved tasks in the failed run",
+                             {**req, "task_ids": sorted(req.get("task_ids", []))} == expected, req)
+            report.check("LIVE: the only other non-GET request is Airflow's own dry-run listing, just before the clear",
+                         len(listing) == 1 and len(non_get) == 2 and listing[0]["seq"] < mutating[0]["seq"]
+                         if mutating else False, [f"{e['method']} {e['path']} dry_run={e['request'].get('dry_run')}"
+                                                  for e in non_get])
+            reader_methods = sorted({e["method"] for e in log if e["user"] == reader[0]})
+            writer_requests = sorted({f"{e['method']} {e['path']}" for e in log if e["user"] == writer[0]})
+            report.check("LIVE: the read user sent only GET", reader_methods == ["GET"], reader_methods)
+            report.check("LIVE: the write user sent only clearTaskInstances", all(
+                r.startswith("POST ") and r.endswith("/clearTaskInstances") for r in writer_requests), writer_requests)
+            report.data["live"] = {"requests": len(log), "audit": b["audit"], "approved_set": b["approved_set"],
+                                   "clear_request": mutating[0]["request"] if mutating else None,
+                                   "clear_response": mutating[0]["response"] if mutating else None,
+                                   "dry_run_listing": listing[0]["response"] if listing else None}
+            if args.record_fixtures:
+                record_fixtures(report, a["log_all"] + log, run_id)
 
-        # ---------------- Phase B: LIVE
-        httpx.post(f"{RECORDER}/_recorder/reset", timeout=10)
-        live = Agent(network, "LIVE", reader, writer, target.api_version, tokens)
-        agents.append(live)
-        b = agent_pass(report, ops, live, run_id)
-        live.stop()
-        report.check("LIVE: incident reached Healthy (VERIFIED, RESOLVED)",
-                     b["progress"]["healthy"] is True and b["plan"]["verification_status"] == "VERIFIED"
-                     and b["plan"]["executed"] is True, b["progress"]["outcome"]["title"])
-        diff = changed(b["before"], b["after"])
-        hero_keys = {f"{DAG_ID}/{run_id}/{t}" for t, _, _ in b["approved_set"]}
-        report.check("LIVE: the task instances that changed are exactly the approved enumerated set",
-                     set(diff) == hero_keys, {"changed": sorted(diff), "approved": sorted(hero_keys)})
-        report.check("LIVE: every cleared task instance ran again and succeeded",
-                     all(b["after"][k]["state"] == "success" and b["after"][k]["try_number"] > b["before"][k]["try_number"]
-                         for k in hero_keys), {k: (b["before"][k], b["after"][k]) for k in hero_keys})
-        report.check("LIVE: no other task instance changed (extract, other runs, the probe DAG)",
-                     all(k in hero_keys for k in diff), sorted(set(diff) - hero_keys))
-        log = b["log_all"]
-        non_get = [e for e in log if e["method"] != "GET"]
-        mutating = [e for e in non_get if not (e.get("request") or {}).get("dry_run", False)]
-        listing = [e for e in non_get if (e.get("request") or {}).get("dry_run") is True]
-        report.check("LIVE: exactly one mutating request was sent (clearTaskInstances, dry_run=false)",
-                     len(mutating) == 1 and mutating[0]["path"].endswith(f"/dags/{DAG_ID}/clearTaskInstances")
-                     and mutating[0]["status"] == 200,
-                     [{k: e.get(k) for k in ("method", "path", "status", "request", "user")} for e in mutating])
-        if mutating:
-            req = mutating[0]["request"]
-            # The exact pinned body: only the approved tasks, in the failed run; every include_* expansion off;
-            # only_failed on; reset_dag_runs on (re-queues the EXISTING run; no new run is created).
-            expected = {"dry_run": False, "dag_run_id": run_id,
-                        "task_ids": sorted({t for t, _, _ in b["approved_set"]}), "only_failed": True,
-                        "only_running": False, "include_upstream": False, "include_downstream": False,
-                        "include_future": False, "include_past": False, "reset_dag_runs": True}
-            report.check("LIVE: the clear request is exactly the pinned body for the approved tasks in the failed run",
-                         {**req, "task_ids": sorted(req.get("task_ids", []))} == expected, req)
-        report.check("LIVE: the only other non-GET request is Airflow's own dry-run listing, just before the clear",
-                     len(listing) == 1 and len(non_get) == 2 and listing[0]["seq"] < mutating[0]["seq"]
-                     if mutating else False, [f"{e['method']} {e['path']} dry_run={e['request'].get('dry_run')}"
-                                              for e in non_get])
-        reader_methods = sorted({e["method"] for e in log if e["user"] == reader[0]})
-        writer_requests = sorted({f"{e['method']} {e['path']}" for e in log if e["user"] == writer[0]})
-        report.check("LIVE: the read user sent only GET", reader_methods == ["GET"], reader_methods)
-        report.check("LIVE: the write user sent only clearTaskInstances", all(
-            r.startswith("POST ") and r.endswith("/clearTaskInstances") for r in writer_requests), writer_requests)
-        report.data["live"] = {"requests": len(log), "audit": b["audit"], "approved_set": b["approved_set"],
-                               "clear_request": mutating[0]["request"] if mutating else None,
-                               "clear_response": mutating[0]["response"] if mutating else None,
-                               "dry_run_listing": listing[0]["response"] if listing else None}
-        if args.record_fixtures:
-            record_fixtures(report, a["log_all"] + log, run_id)
-
-        pause(args.pause and not args.keep,
-              f"LIVE DONE: {b['progress']['outcome']['title']}.\n"
-              "  Refresh the Airflow Grid: load shows try 1 FAILED and try 2 SUCCESS, publish SUCCESS, extract\n"
-              "  untouched, all in the same run. Event Log: one clear by triage_writer.\n"
-              "Next: Enter tears the throwaway Airflow down (use --keep to leave it running).")
-        report.data["permission_probe"] = ("not run by this script (SPEC L2 forbids such code in the repository); "
-                                           "see demo/live_test/results/permission_probe_2026-10-12.json and the "
-                                           "manual checklist in docs/airflow_compat.md")
+            pause(args.pause and not args.keep,
+                  f"LIVE DONE: {b['progress']['outcome']['title']}.\n"
+                  "  Refresh the Airflow Grid: load shows try 1 FAILED and try 2 SUCCESS, publish SUCCESS, extract\n"
+                  "  untouched, all in the same run. Event Log: one clear by triage_writer.\n"
+                  "Next: Enter tears the throwaway Airflow down (use --keep to leave it running).")
+            report.data["permission_probe"] = ("not run by this script (SPEC L2 forbids such code in the repository); "
+                                               "see demo/live_test/results/permission_probe_2026-10-12.json and the "
+                                               "manual checklist in docs/airflow_compat.md")
     except LiveRunError as exc:
         report.check("live run completed", False, str(exc))
     finally:
         for agent in agents:
             agent.stop()
         run(["docker", "rm", "-f", "triage-live-recorder"], check=False)
+        if args.interactive:
+            run(["docker", "rm", "-f", UI_CONTAINER], check=False)
         if not args.keep:
             try:
                 run(compose + ["down", "-v"], check=False, timeout=600)
@@ -633,7 +735,7 @@ def main(argv: list[str] | None = None) -> int:
             left = run(["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={target.project}",
                         "--format", "{{.Names}}"], check=False).stdout.split()
             report.check("teardown removed every live-test container", not left, left)
-        path = report.write()
+        path = report.write("interactive-" if args.interactive else "")
         print(f"[{target.version}] {'ALL CHECKS PASSED' if report.ok else 'SOME CHECKS FAILED'}; results: "
               f"{path.relative_to(REPO)}", flush=True)
     return 0 if report.ok else 1

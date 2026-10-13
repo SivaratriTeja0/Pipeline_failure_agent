@@ -66,3 +66,34 @@ def test_both_targets_are_local_and_pinned():
         compose = (REPO / "demo" / "live_test" / target.compose).read_text(encoding="utf-8")
         assert f"image: apache/airflow:{target.version}" in compose
         assert '"127.0.0.1:8080:8080"' in compose
+
+
+def test_interactive_password_is_asked_twice_never_echoed_and_must_be_long_enough(capsys):
+    from demo.live_test import run_hero_live as runner
+
+    answers = iter(["short", "short", "a-long-enough-pass", "different-pass-123", "a-long-enough-pass",
+                    "a-long-enough-pass"])
+    password = runner.ask_presenter_password(lambda prompt: next(answers))
+    assert password == "a-long-enough-pass"
+    out = capsys.readouterr().out
+    assert "a-long-enough-pass" not in out and "short" not in out
+    assert "at least 12" in out and "do not match" in out
+
+
+def test_interactive_steps_say_where_to_go_and_never_contain_a_secret():
+    from demo.live_test import run_hero_live as runner
+
+    text = runner.interactive_steps_message(TARGETS["2.10.5"], "triage-live-2105-airflow-1",
+                                            "scheduled__2026-01-01T00:00:00+00:00")
+    for expected in ("http://127.0.0.1:8502", "http://127.0.0.1:8080", "presenter", "http://recorder:8099",
+                     "env:LIVE_READ_USERNAME", "env:LIVE_READ_PASSWORD", "env:AIRFLOW_WRITE_USERNAME",
+                     "env:AIRFLOW_WRITE_PASSWORD", "RETRY_FAILED_TASK", "triage_live_test", "Healthy"):
+        assert expected in text, expected
+    assert "do not clear, trigger or mark anything" in text.lower()
+
+
+def test_interactive_mode_supports_only_airflow_2(capsys):
+    from demo.live_test import run_hero_live as runner
+
+    assert runner.main(["--airflow", "3.3.2", "--interactive"]) == 2
+    assert "Airflow 2.10.5" in capsys.readouterr().err
