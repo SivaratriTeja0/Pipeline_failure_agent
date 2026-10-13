@@ -715,6 +715,10 @@ def page_register(api: TriageApi) -> None:
             except ValueError:
                 st.error("Task policies must be valid JSON.")
                 return
+            if healing and not actions:
+                st.error("Turning healing on needs at least one allowed action (e.g. RETRY_FAILED_TASK); with none, "
+                         "every plan would be blocked.")
+                return
             if current:  # keep what this form does not show
                 body = {**current, **body}
             if call(api.post, "/pipelines/register", body):
@@ -1063,6 +1067,8 @@ def page_failed_runs(api: TriageApi) -> None:
                                       icon=":material/restart_alt:", on_click=_diagnose, width="stretch",
                                       args=(api, item["pipeline_id"], item["dag_run_id"], task),
                                       help="Opens a new incident with fresh evidence; the old one is marked superseded.")
+                        elif item.get("retriage_note"):
+                            st.caption(item["retriage_note"])
                     else:
                         st.button(f"Diagnose {task}", key=f"diag-{item['dag_run_id']}-{task}", type="primary",
                                   icon=":material/troubleshoot:", on_click=_diagnose, width="stretch",

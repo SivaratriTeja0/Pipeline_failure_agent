@@ -452,6 +452,9 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
 
     @app.post("/pipelines/register", status_code=201)
     def register_pipeline(body: PipelineRegistration, principal: Principal = engineer) -> dict[str, Any]:
+        if body.healing_enabled and not body.allowed_actions:
+            raise HTTPException(422, "turning healing on needs at least one allowed action (e.g. RETRY_FAILED_TASK); "
+                                     "with none, every plan would be blocked")
         existing = c.repo.get_pipeline(body.pipeline_id)
         # The Airflow connection a pipeline was imported from is set only by Connect Airflow's import. A re-register
         # that omits it keeps it (otherwise the pipeline would silently be investigated against another Airflow);

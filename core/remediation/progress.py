@@ -117,9 +117,11 @@ _TERMINAL = frozenset({S.RESOLVED, S.ESCALATED, S.BLOCKED, S.REJECTED, S.EXPIRED
                        S.NO_ACTION_REQUIRED, S.MANUAL_FIX_REQUIRED, S.SUPERSEDED})
 
 
-# Policy block reasons (actions/policy) that mean "healing is switched off", not "something is wrong".
-_HEALING_OFF_MARKERS = ("HEALING_ENABLED=false", "healing_enabled=false", "healing halted by an administrator",
-                        "not in allowed_actions")
+# Block reasons that mean "healing is switched off for this", not "something is wrong". A block reason is
+# "<check name>: <detail>; ..." (actions/policy), or "healing halted: <reason>" from the admin halt. Matched by the
+# check name at the start of each part, never by the wording of the detail.
+_HEALING_OFF_CHECKS = ("healing_enabled_global", "healing_enabled_pipeline", "not_halted",
+                       "action_allowed_for_pipeline", "healing halted")
 
 
 def stage_of(state: IncidentState) -> str:
@@ -128,7 +130,8 @@ def stage_of(state: IncidentState) -> str:
 
 def _healing_off(plan: RemediationPlan | None) -> bool:
     reason = (plan.block_reason or "") if plan is not None else ""
-    return any(marker in reason for marker in _HEALING_OFF_MARKERS)
+    parts = [p.strip() for p in reason.split(";")]
+    return any(p.startswith(f"{name}:") for p in parts for name in _HEALING_OFF_CHECKS)
 
 
 def _last(events: Sequence[AuditEvent], kinds: tuple[AuditEventType, ...]) -> datetime | None:

@@ -229,15 +229,21 @@ class ConnectionManager:
                         "registered_elsewhere": reg is not None and reg.connection_id != connection_id})
         return out
 
-    def _latest(self, incident_ids: list[str]) -> tuple[str | None, str | None, bool]:
-        """The newest incident for a failed run (following superseded_by) and whether an explicit re-triage would
-        open a new one (SPEC Part N). Read-only: nothing is blocked or recorded here."""
+    def _latest(self, incident_ids: list[str]) -> tuple[str | None, str | None, bool, str]:
+        """The newest incident for a failed run (following superseded_by), its state, whether an explicit re-triage
+        would open a new one (SPEC Part N), and why not when it would be refused. Read-only: nothing is recorded."""
         live = [i for i in incident_ids if not self._is_superseded(i)]
         if not live:
-            return (incident_ids[0] if incident_ids else None), None, False
+            return (incident_ids[0] if incident_ids else None), None, False, ""
         record = self._c.store.get_incident(live[0])
         supersedable = {"BLOCKED", "REJECTED", "EXPIRED", "CANCELLED"}
-        return record.incident_id, record.state.value, record.state.value in supersedable or self._unverifiable(record)
+        eligible = record.state.value in supersedable or self._unverifiable(record)
+        limit = self._c.settings.max_healing_cycles
+        if eligible and record.investigation_cycle + 1 > limit:
+            return (record.incident_id, record.state.value, False,
+                    f"Not offered: this run has had {record.investigation_cycle} investigation cycle(s) "
+                    f"(MAX_HEALING_CYCLES={limit}); it needs a person.")
+        return record.incident_id, record.state.value, eligible, ""
 
     def _is_superseded(self, incident_id: str) -> bool:
         try:
@@ -283,6 +289,7 @@ class ConnectionManager:
         for item in items:
             item["failed_tasks"] = sorted(set(item["failed_tasks"]))
             item["incident_exists"] = bool(item["incident_ids"])
-            item["latest_incident_id"], item["latest_state"], item["can_retriage"] = self._latest(item["incident_ids"])
+            (item["latest_incident_id"], item["latest_state"], item["can_retriage"],
+             item["retriage_note"]) = self._latest(item["incident_ids"])
         return {"items": items[offset: offset + limit], "total": len(items), "offset": offset, "limit": limit,
                 "errors": errors, "demo": adapter.is_demo, "read_at": self._c.clock().isoformat()}
