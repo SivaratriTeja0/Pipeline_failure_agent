@@ -155,9 +155,15 @@ def build_progress(incident_id: str, state: IncidentState, events: Sequence[Audi
             title="Closed manually" if any(e.event_type is E.MANUAL_CLOSE for e in events) else "Resolved",
             what_happened="The incident was closed without a verified automatic recovery.",
             what_you_can_do="Nothing, unless the pipeline fails again.", tone="ok")
-    dry_run = dry_run and state is not S.RESOLVED
     healing_off = state is S.BLOCKED and _healing_off(plan)
-    if dry_run:
+    if dry_run and state is S.RESOLVED:
+        outcome = ProgressOutcome(
+            title="Dry run: nothing sent (closed by a person)",
+            what_happened="HEALING_EXECUTION_MODE was DRY_RUN, so the agent only recorded which task instances it "
+            "would have cleared; nothing was sent to Airflow. A person then closed the incident by hand. No "
+            "automatic fix ran and nothing was verified.",
+            what_you_can_do="Nothing, unless the pipeline fails again.", tone="info")
+    elif dry_run:
         outcome = ProgressOutcome(
             title="Dry run complete: nothing was changed",
             what_happened="HEALING_EXECUTION_MODE is DRY_RUN, so the agent only recorded which task instances it "

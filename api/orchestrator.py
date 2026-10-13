@@ -53,6 +53,7 @@ from core.evidence.integrity import (
     evidence_digest,
     recorded_digests,
 )
+from core.logging_setup import get_logger
 from core.models.auth import Principal
 from core.models.base import utcnow
 from core.models.enums import (
@@ -77,6 +78,7 @@ from core.taxonomy.categories import FailureCategory
 from core.remediation.audit import AuditLog
 from core.remediation.conditions import current_conditions, describe_changes
 from core.remediation.fix_confirmation import FixCheck, FixVerdict, assess_fix
+from core.remediation.outcome import ended_by_dry_run_only
 from core.remediation.selector import FAILED, action_signature
 from core.remediation.solution_card import build_solution_card, fix_type_for
 from notifications.notifier import (
@@ -89,6 +91,7 @@ from notifications.notifier import (
 from security.auth import AuthProvider
 
 _MAX_NOTE = 2000
+_log = get_logger(__name__)
 
 
 class HealingOutcome(BaseModel):
@@ -223,16 +226,28 @@ class HealingOrchestrator:
             self._notify(outcome_notification(NotificationKind.EXECUTION_UNCERTAIN, plan.incident_id,
                                               "Execution outcome UNCERTAIN (not resent)", fields, self._ui))
         else:
-            self._notify(outcome_notification(NotificationKind.EXECUTION_RESULT, plan.incident_id,
-                                              f"Execution {report.outcome}", fields, self._ui))
+            title = f"Execution {report.outcome}"
+            if report.outcome == "DRY_RUN":
+                title += ": nothing was sent to Airflow; a person decides next steps"
+            self._notify(outcome_notification(NotificationKind.EXECUTION_RESULT, plan.incident_id, title, fields,
+                                              self._ui))
         if report.verification is not None:
             self._notify(outcome_notification(
                 NotificationKind.VERIFICATION_RESULT, plan.incident_id,
                 f"Verification {report.verification.status.value}",
                 {**fields, "verification_depth": report.verification.depth.value}, self._ui))
-        if self._life.state(plan.incident_id) is IncidentState.ESCALATED:
-            self._notify(outcome_notification(NotificationKind.ESCALATION, plan.incident_id, "Incident escalated",
-                                              fields, self._ui))
+        state = self._life.state(plan.incident_id)
+        if state is IncidentState.ESCALATED:
+            # A finished DRY_RUN alone is not an escalation worth paging for (the shared decision, structured data
+            # only). Anything else that went wrong in the incident still alerts.
+            plans = [self.store.get_plan(pid) for pid in self.store.get_incident(plan.incident_id).plan_ids]
+            if ended_by_dry_run_only(state, self.audit.events(plan.incident_id), plans):
+                _log.info("escalation_alert_suppressed", extra={"incident_id": plan.incident_id,
+                                                                "remediation_id": plan.remediation_id,
+                                                                "reason": "dry_run_only"})
+            else:
+                self._notify(outcome_notification(NotificationKind.ESCALATION, plan.incident_id,
+                                                  "Incident escalated", fields, self._ui))
         return outcome
 
     def handle_failure(self, event: PipelineFailureEvent, registration: PipelineRegistration) -> TriageResult:

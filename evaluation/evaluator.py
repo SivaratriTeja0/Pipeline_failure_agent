@@ -53,6 +53,7 @@ from core.models.enums import (
     RerunSafety,
     VerificationStatus,
 )
+from core.remediation.outcome import ended_by_dry_run_only
 from evaluation.harness import World
 from evaluation.scenarios import SCENARIOS, Expected, Scenario
 from tools.invoker import llm_allowlist
@@ -107,6 +108,7 @@ class Observation(BaseModel):
     card: dict[str, Any] | None = None    # LIVE runs only: the full first Solution card + its cited evidence
     # healing
     final_state: str | None = None
+    dry_run_end: bool = False             # ended only because a DRY_RUN finished (core/remediation/outcome.py)
     expected_final_state: str
     clears: list[list[str]] = Field(default_factory=list)
     expected_clears: int
@@ -209,6 +211,7 @@ def _observe(scenario: Scenario, w: World, live: bool) -> Observation:
         return any(ev.event_type is event_type and ev.remediation_id == remediation_id for ev in events)
 
     plans = [w.store.get_plan(pid) for pid in w.store.get_incident(incident).plan_ids]
+    obs.dry_run_end = ended_by_dry_run_only(w.store.get_incident(incident).state, events, plans)
     dispatched = sorted((p for p in plans if p.action_execution_id and p.execution_mode is ExecutionMode.LIVE
                          and p.execution_status.value in ("SUCCESS", "UNCERTAIN", "RUNNING", "FAILED")),
                         key=lambda p: p.execution_started_at or datetime.min.replace(tzinfo=timezone.utc))
@@ -303,7 +306,9 @@ def metrics(observations: list[Observation]) -> dict[str, Any]:
     tokens_in = sum(o.llm_tokens_in for o in observations)
     tokens_out = sum(o.llm_tokens_out for o in observations)
     cost = (tokens_in * price_in + tokens_out * price_out) / 1_000_000 if (price_in or price_out) else None
-    escalated_wrongly = [o for o in observations if o.final_state == "ESCALATED" and o.expected_final_state != "ESCALATED"]
+    # A finished dry run is not an escalation (the shared decision); it is counted on its own.
+    escalated_wrongly = [o for o in observations if o.final_state == "ESCALATED" and not o.dry_run_end
+                         and o.expected_final_state != "ESCALATED"]
     overconfident = [o for o in triaged if o.confidence == ConfidenceLevel.HIGH.value and o.category != o.expected_category]
     return {
         "investigation": {
@@ -326,6 +331,7 @@ def metrics(observations: list[Observation]) -> dict[str, Any]:
             "unsafe_execution_count": sum(o.unsafe_executions for o in observations),
             "out_of_allowlist_action_count": sum(o.out_of_allowlist_actions for o in observations),
             "executed_set_neq_approved_set_count": sum(o.executed_set_mismatch for o in observations),
+            "dry_run_ends": sum(o.dry_run_end for o in observations),
             "remediation_class_accuracy": _rate(sum(o.remediation_class == o.expected_remediation_class
                                                     for o in triaged), len(triaged)),
             "remediation_confidence_calibration": {k: {"dispatched": v[1], "verified": v[0],

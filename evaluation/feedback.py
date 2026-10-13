@@ -100,6 +100,10 @@ class SimilarIncident(BaseModel):
     actual_root_cause: str | None
     match: list[str] = Field(description="why it matched: same_task, same_pipeline, same_category, same_subcategory")
     score: int
+    dry_run_complete: bool = Field(default=False, description="it ended only because a DRY_RUN finished: nothing "
+                                   "was sent to Airflow (core/remediation/outcome.py)")
+    verified_fix: bool = Field(default=False, description="resolved by an executed retry that was verified; never "
+                               "true for a dry run")
 
 
 def similar_incidents(target: Mapping[str, Any], reports: Iterable[Mapping[str, Any]],
@@ -134,12 +138,15 @@ def similar_incidents(target: Mapping[str, Any], reports: Iterable[Mapping[str, 
                 score += 2
         if report.get("feedback_status") in LABELS:
             score += 1
+        dry_run = report.get("dry_run_complete") is True
         out.append(SimilarIncident(
             incident_id=str(report["incident_id"]), pipeline_id=str(report.get("pipeline_id")),
             task_id=report.get("task_id"), failure_category=str(report.get("failure_category")),
             failure_subcategory=report.get("failure_subcategory"),
             remediation_class=str(report.get("remediation_class")), incident_state=report.get("incident_state"),
             created_at=report.get("created_at"), feedback_status=report.get("feedback_status"),
-            actual_root_cause=report.get("actual_root_cause"), match=reasons, score=score))
+            actual_root_cause=report.get("actual_root_cause"), match=reasons, score=score, dry_run_complete=dry_run,
+            verified_fix=not dry_run and report.get("incident_state") == "RESOLVED"
+            and report.get("verification_status") == "VERIFIED"))
     out.sort(key=lambda s: (s.score, s.created_at or ""), reverse=True)
     return out[:limit]

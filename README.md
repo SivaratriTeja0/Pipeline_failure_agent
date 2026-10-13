@@ -826,6 +826,7 @@ The audit chain is hash-linked; `chain valid: True` is printed, and `GET /audit/
 4. As **demo-engineer**, open *Run Triage* and submit the prefilled hero payload.
 5. Open *Incident Details* to see the confidence trio, AUTOMATABLE, the remediation panel and NOT EXECUTED. Click **Approve this exact plan**.
 6. In DRY_RUN the plan records "would have cleared 2 task instance(s)" and the incident is escalated for a human to decide. Nothing is sent to Airflow. Check *Audit Log*, then *Verify the whole chain*.
+   Every page shows this as **Dry run: nothing sent**, in a neutral colour, and Overview counts it under *Dry runs*, not *Needs a human*. No "Incident escalated" alert is sent; the result message says nothing was sent to Airflow. One function decides this from structured data (`core/remediation/outcome.py`). It is neutral only when the dry run is the sole reason the incident ended; anything else that went wrong keeps it red and alerts. A dry run is never shown or counted as resolved, even after a person closes it.
 
 ## Evaluation
 
@@ -841,7 +842,7 @@ The evaluator runs the 29-scenario catalog (`evaluation/scenarios.py`: every Par
 
 **Investigation metrics:**
 - root-cause accuracy, rerun-safety accuracy, evidence coverage;
-- overconfidence rate, false escalation rate;
+- overconfidence rate, false escalation rate (a finished dry run is not an escalation; it is counted as `dry_run_ends`);
 - time to diagnosis, tool calls and LLM calls per incident;
 - approximate tokens and LLM cost per incident. Cost is computed only if `LLM_PRICE_INPUT_PER_MTOK` and `LLM_PRICE_OUTPUT_PER_MTOK` are set.
 

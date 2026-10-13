@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ui_kit as ui  # noqa: E402
 from api_client import ApiError, TriageApi, version_warning  # noqa: E402
 from report_export import incident_markdown  # noqa: E402
-from status_view import DRY_RUN_HINT, split_attention  # noqa: E402
+from status_view import DRY_RUN_HINT, resolved_count, split_attention  # noqa: E402
 
 PAGES = ["Overview", "Connect Airflow", "Failed Runs", "Pipelines", "Register Pipeline", "Run Triage",
          "Incident Details", "Approvals Queue", "Evidence Explorer", "Audit Log", "Reports", "Evaluation", "Settings"]
@@ -512,14 +512,13 @@ def page_overview(api: TriageApi) -> None:
     incidents = call(api.get, "/incidents") or []
     reports = {r["incident_id"]: r for r in (call(api.get, "/reports") or [])}
     pending = call(api.get, "/approvals/pending") or []
-    states = [i["state"] for i in incidents]
     urgent, dry_runs = split_attention(incidents)
     ui.kpis([
         ("Incidents", len(incidents), "inventory_2", "blue", "all time"),
         ("Awaiting approval", len(pending), "pending_actions", "orange", "plans waiting for a human"),
         ("Needs a human", len(urgent), "warning", "red" if urgent else "green", "escalated, blocked or uncertain"),
         ("Dry runs", len(dry_runs), "science", "blue", "finished; nothing sent to Airflow"),
-        ("Resolved", states.count("RESOLVED"), "task_alt", "green", "by an approved retry"),
+        ("Resolved", resolved_count(incidents), "task_alt", "green", "not counting closed dry runs"),
     ])
 
     left, right = st.columns([2, 1], gap="medium")
@@ -792,9 +791,12 @@ def page_run_triage(api: TriageApi) -> None:
             incident_id = result.get("incident_id")
             st.session_state["incident_id"] = incident_id
             report = result.get("report") or {}
+            # A deduplicated request can return an incident whose dry run already finished: same label as elsewhere.
+            dry_run_complete = (call(api.get, f"/incidents/{incident_id}/progress") or {}).get("dry_run", False)
             with ui.card("triage-result"):
                 ui.section("Triage complete", "task_alt")
-                st.markdown(ui.badge(report.get("remediation_class", "?")) + ui.badge(report.get("incident_state", "?"))
+                st.markdown(ui.badge(report.get("remediation_class", "?"))
+                            + ui.state_badge(report.get("incident_state", "?"), dry_run_complete)
                             + ui.badge(report.get("failure_category", "?"), tone_name="blue")
                             + (ui.badge("deduplicated", tone_name="gray") if result.get("deduplicated") else ""),
                             unsafe_allow_html=True)
@@ -1311,7 +1313,9 @@ def page_incident(api: TriageApi) -> None:
         else:
             st.dataframe([{"incident": s["incident_id"], "pipeline": s["pipeline_id"], "task": s["task_id"],
                            "category": s["failure_category"], "class": s["remediation_class"],
-                           "state": ui.dot(s["incident_state"]), "engineer said": s["feedback_status"] or "-",
+                           "state": ui.state_dot(s["incident_state"], s.get("dry_run_complete")),
+                           "verified fix": "yes" if s.get("verified_fix") else "no",
+                           "engineer said": s["feedback_status"] or "-",
                            "actual root cause": s["actual_root_cause"] or "-", "match": ", ".join(s["match"]),
                            "created": ui.short_time(s["created_at"])} for s in similar],
                          width="stretch", hide_index=True)

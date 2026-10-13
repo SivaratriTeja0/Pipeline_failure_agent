@@ -563,7 +563,8 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         report = c.repo.latest_report(incident_id)
         if report is None:
             raise HTTPException(404, f"no report for incident {incident_id}")
-        matches = similar_incidents(live_report(report), all_live_reports())
+        reports = [{**r, "dry_run_complete": dry_run_complete_for(r["incident_id"])} for r in all_live_reports()]
+        matches = similar_incidents(live_report(report), reports)
         return {"incident_id": incident_id, "similar": [m.model_dump(mode="json") for m in matches],
                 "note": "Reference only: past incidents are not evidence for this diagnosis."}
 

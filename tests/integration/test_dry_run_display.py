@@ -136,6 +136,7 @@ def test_overview_counts_a_dry_run_separately_and_keeps_real_escalations_red():
     urgent, dry_runs = split_attention(incidents)
     assert [i["incident_id"] for i in urgent] == ["b", "c", "d"]
     assert [i["incident_id"] for i in dry_runs] == ["a"]
-    assert state_label("ESCALATED", True) == ("ESCALATED (dry run complete)", "blue")
+    assert state_label("ESCALATED", True) == ("Dry run: nothing sent (ESCALATED)", "blue")
+    assert state_label("RESOLVED", True) == ("Dry run: nothing sent (closed by a person)", "blue")
     assert state_label("ESCALATED", False) == ("ESCALATED", "red")
     assert state_label("BLOCKED", True) == ("BLOCKED", "red")
