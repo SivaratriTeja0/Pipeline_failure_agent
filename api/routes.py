@@ -672,10 +672,22 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         if action is not None and action.label == "Accept & fix" and not may_approve:
             action = action.model_copy(update={"label": "Request approval",
                                                "endpoint": f"/remediation/{plan.remediation_id}/request-approval"})
+        # Shown before approval so nobody approves expecting a fix that policy will block (display only; the
+        # policy engine still decides at execution time).
+        healing_off: list[str] = []
+        if not c.settings.healing_enabled:
+            healing_off.append("HEALING_ENABLED is false")
+        if not reg.healing_enabled:
+            healing_off.append(f"healing is off for pipeline {reg.pipeline_id}")
+        if plan is not None and plan.action_type is not None and plan.action_type not in reg.allowed_actions:
+            healing_off.append(f"{plan.action_type.value} is not in this pipeline's allowed actions")
+        if c.store.is_halted():
+            healing_off.append("healing was halted by an administrator")
         return {"card": card.model_copy(update={"primary_action": action}).model_dump(mode="json"),
                 "incident_state": record.state.value, "caller_may_approve": bool(may_approve),
                 "plan": plan_view(plan) if plan is not None and pending else None,
-                "dry_run": c.settings.healing_execution_mode.value == "DRY_RUN"}
+                "dry_run": c.settings.healing_execution_mode.value == "DRY_RUN",
+                "healing_off_reasons": healing_off}
 
     @app.get("/incidents/{incident_id}/progress")
     def progress(incident_id: str, principal: Principal = reader) -> dict[str, Any]:

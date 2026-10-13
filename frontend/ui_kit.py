@@ -238,7 +238,8 @@ def stepper(stages: list[dict[str, Any]]) -> None:
         when = short_time(stage.get("at"))[11:16] if stage.get("at") else ""
         items.append(f'<div class="tr-step {html.escape(status)}"><div class="n">{mark}</div>'
                      f'<div class="l">{html.escape(stage.get("label", ""))}</div>'
-                     f'<div class="t">{html.escape(when)}</div></div>')
+                     f'<div class="t">{html.escape(when)}</div>'
+                     f'<div class="t">{html.escape(stage.get("detail") or "")}</div></div>')
     st.markdown(f'<div class="tr-steps">{"".join(items)}</div>', unsafe_allow_html=True)
 
 

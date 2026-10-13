@@ -368,6 +368,52 @@ def test_dry_run_accept_never_shows_healthy_and_says_would_have_cleared():
     assert api.state.clears() == []
 
 
+def test_dry_run_tracker_reads_as_finished_not_failed():
+    api, _ = guided_api(live=False)
+    incident_id = diagnose(api)
+    assert accept(api, card_of(api, incident_id)).status_code == 200
+    progress = api.get(f"/incidents/{incident_id}/progress").json()
+    stages = {s["key"]: s for s in progress["stages"]}
+    assert progress["dry_run"] is True and progress["outcome"]["tone"] == "info"
+    assert "nothing failed" in progress["outcome"]["what_happened"]
+    assert stages["fixing"]["label"] == "Dry run" and stages["fixing"]["status"] == "done"
+    assert stages["verifying"]["status"] == stages["healthy"]["status"] == "skipped"
+    assert not any(s["status"] == "failed" for s in progress["stages"])
+    assert not any(s["label"] == "Fixing" for s in progress["stages"])
+
+
+def test_healing_off_is_warned_before_approval_and_never_shown_as_fixing():
+    api, _ = guided_api(live=False)
+    reg = api.get("/pipelines/sales_etl").json()
+    reg.update(healing_enabled=False)
+    assert api.post("/pipelines/register", who="human-admin", json=reg).status_code == 201
+    incident_id = diagnose(api)
+    solution = card_of(api, incident_id)
+    assert solution["healing_off_reasons"] == ["healing is off for pipeline sales_etl"]
+    assert accept(api, solution).status_code == 200
+    progress = api.get(f"/incidents/{incident_id}/progress").json()
+    stages = {s["key"]: s for s in progress["stages"]}
+    assert progress["incident_state"] == "BLOCKED" and progress["healing_off"] is True
+    assert progress["outcome"]["title"] == "Healing is turned off: nothing was changed"
+    assert "healing_enabled=false" in progress["outcome"]["what_happened"]
+    assert stages["fixing"]["label"] == "Not fixed: healing off" and stages["fixing"]["status"] == "skipped"
+    assert stages["healthy"]["status"] == "pending"
+    assert api.state.clears() == []
+
+
+def test_healing_on_has_no_healing_off_reasons():
+    api, _ = guided_api(live=False)
+    assert card_of(api, diagnose(api))["healing_off_reasons"] == []
+
+
+def test_other_blocks_show_the_reason_and_not_fixing():
+    plan = _plan(execution_status=ExecutionStatus.BLOCKED, block_reason="task load is no longer failed")
+    progress = build_progress(plan.incident_id, IncidentState.BLOCKED, [], plan)
+    fixing = next(s for s in progress.stages if s.key == "fixing")
+    assert progress.healing_off is False and fixing.label == "Not fixed: blocked" and fixing.status.value == "failed"
+    assert "Reason: task load is no longer failed." in progress.outcome.what_happened
+
+
 # ---------------------------------------------------------------- the card carries nothing executable
 
 

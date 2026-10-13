@@ -75,7 +75,7 @@ Script: same HTTP calls and demo headers the Streamlit UI makes (`hero_ui_flow.p
 | Solution card | `AUTO_RETRY`, primary action **Accept & fix**; "I would only record that I would clear these 2 task instance(s) ... load (try 1, failed), publish (try 0, upstream_failed) ... DRY_RUN: nothing in Airflow will change." |
 | Accept dialog | plan `RETRY_FAILED_TASK` / `FAILED_TASK`, tasks `load`, `publish`, risk LOW, 1 approval; shows **"DRY_RUN: the agent will only record what it would have cleared. Nothing in Airflow changes."** |
 | Approve (the dialog's request, as demo-admin) | 200, `complete`, `decided_by demo-admin`, audit `APPROVAL_GRANTED` by `HUMAN:demo-admin` |
-| Tracker | **BLOCKED**, "Blocked (nothing was changed)"; Fixing *failed*, Healthy *pending*; `healthy false` |
+| Tracker | **BLOCKED**, "Healing is turned off: nothing was changed"; stage shown as "Not fixed: healing off" (skipped), Healthy *pending*; the outcome names the block reason; `healthy false` |
 | Plan | `execution_status BLOCKED`, `executed false`; block reason `HEALING_ENABLED=false; pipeline healing_enabled=false; RETRY_FAILED_TASK not in allowed_actions` (fail closed, as the ground rules require) |
 | Fake Airflow request log | 53 requests, **0 non-GET** (nothing reached the clear endpoint, not even a dry-run listing) |
 | Audit chain | valid |
@@ -106,7 +106,7 @@ docker exec -w /app pipeline_failure_agent-api-1 python -m demo.scenarios.run_gu
 
 Scenarios: 1 hero transient connection reset; 2 code bug, guided fix, confirmed, approved rerun; 3 fix claimed but
 not applied; 4 expired credentials; 5 poisoned log tries to put code on the card. DRY_RUN tracker:
-`... Fixing:done -> Verifying:failed -> Healthy:failed` (never Healthy in DRY_RUN).
+`... Dry run:done -> Verifying:skipped -> Healthy:skipped` (never Healthy in DRY_RUN; shown as finished, not failed).
 
 ### Shutdown
 
@@ -132,7 +132,7 @@ used instead of the desktop PostgreSQL so no demo data lands in it.)
 |---|---|
 | `/health`, UI `/_stcore/health` | ok / ok; `api_version 0.7.0`; MOCK, DEMO MODE, DRY_RUN, FAKE AIRFLOW, DEMO CLOCK |
 | Phase 7 routes | present (same list as Docker) |
-| Hero (in-process fake `http://fake-airflow`) | connect `demo: true`; Failed Runs 1 run, no 404; Diagnose AUTOMATABLE; card Accept & fix + DRY_RUN wording; approve → **BLOCKED** at policy, tracker "Blocked (nothing was changed)", `healthy false`, `executed false`; audit chain valid |
+| Hero (in-process fake `http://fake-airflow`) | connect `demo: true`; Failed Runs 1 run, no 404; Diagnose AUTOMATABLE; card Accept & fix + DRY_RUN wording; approve â†’ **BLOCKED** at policy, tracker "Blocked (nothing was changed)", `healthy false`, `executed false`; audit chain valid |
 | UI pages (AppTest against the host API) | same as Docker: 0 exceptions, no errors, no "Not Found", all banners |
 | `python -m demo.scenarios.run_guided_fix` / `--live` | exit 0 / exit 0, five scenarios each |
 | Shutdown | both host servers stopped; 8000 / 8501 / 8080 / 8081 free |

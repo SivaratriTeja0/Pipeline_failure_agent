@@ -1049,6 +1049,9 @@ def progress_tracker(api: TriageApi, incident_id: str) -> None:
     progress = call(api.get, f"/incidents/{incident_id}/progress")
     if not progress:
         return
+    if progress.get("dry_run"):
+        st.markdown(ui.badge("DRY RUN", tone_name="gray", label="DRY RUN: nothing was sent to Airflow"),
+                    unsafe_allow_html=True)
     ui.stepper(progress["stages"])
     o = progress["outcome"]
     ui.outcome(o["title"], o["what_happened"], o["what_you_can_do"], o["tone"])
@@ -1070,7 +1073,11 @@ def accept_dialog(api: TriageApi, solution: dict[str, Any]) -> None:
     ui.section("Exactly these task instances, nothing else", "checklist")
     st.dataframe(plan["task_instances_to_clear"], width="stretch", hide_index=True)
     st.info(solution["card"]["what_happens_if_accepted"], icon=":material/info:")
-    if solution.get("dry_run"):
+    healing_off = solution.get("healing_off_reasons") or []
+    if healing_off:
+        st.warning("Healing is turned off (" + "; ".join(healing_off) + "). Your approval will be recorded, but the "
+                   "plan will be blocked and nothing in Airflow changes.", icon=":material/block:")
+    elif solution.get("dry_run"):
         st.warning("DRY_RUN: the agent will only record what it would have cleared. Nothing in Airflow changes.")
     acknowledged = [c["condition_id"] for c in plan["conditions"]
                     if st.checkbox(f"I confirm: {c['text']}", key=f"dlg-ack-{c['condition_id']}")]
@@ -1082,9 +1089,15 @@ def accept_dialog(api: TriageApi, solution: dict[str, Any]) -> None:
                 "conditions_acknowledged": acknowledged}
         result = call(api.post, solution["card"]["primary_action"]["endpoint"], body)
         if result:
-            st.session_state["accept_result"] = ("Approved. " + (
-                "Fixing now: the agent re-checks Airflow, clears exactly these tasks and verifies."
-                if result["complete"] else "Waiting for a second approver."))
+            if not result["complete"]:
+                next_step = "Waiting for a second approver."
+            elif healing_off:
+                next_step = "Healing is turned off, so nothing will run. The tracker shows the block reason."
+            elif solution.get("dry_run"):
+                next_step = "DRY_RUN: the agent records what it would clear; nothing in Airflow changes."
+            else:
+                next_step = "The agent checks policy, re-checks Airflow, clears exactly these tasks and verifies."
+            st.session_state["accept_result"] = "Approved. " + next_step
             st.rerun()
 
 
