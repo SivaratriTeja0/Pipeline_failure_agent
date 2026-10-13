@@ -401,6 +401,20 @@ def test_healing_off_is_warned_before_approval_and_never_shown_as_fixing():
     assert api.state.clears() == []
 
 
+def test_re_registering_keeps_the_airflow_connection_link():
+    api, cid = guided_api(live=False)
+    reg = api.get("/pipelines/sales_etl").json()
+    assert reg["connection_id"] == cid
+    bare = {k: v for k, v in reg.items() if k != "connection_id"}  # what the Register Pipeline form used to send
+    assert api.post("/pipelines/register", who="human-admin", json=bare).status_code == 201
+    assert api.get("/pipelines/sales_etl").json()["connection_id"] == cid
+    other = {**reg, "connection_id": "conn-000000000000"}
+    assert api.post("/pipelines/register", who="human-admin", json=other).status_code == 409
+    new = {**reg, "pipeline_id": "fresh_dag", "connection_id": cid, "healing_enabled": False}
+    assert api.post("/pipelines/register", who="human-admin", json=new).status_code == 409
+    assert api.get("/pipelines/sales_etl").json()["connection_id"] == cid
+
+
 def test_healing_on_has_no_healing_off_reasons():
     api, _ = guided_api(live=False)
     assert card_of(api, diagnose(api))["healing_off_reasons"] == []

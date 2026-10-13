@@ -417,6 +417,17 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
     @app.post("/pipelines/register", status_code=201)
     def register_pipeline(body: PipelineRegistration, principal: Principal = engineer) -> dict[str, Any]:
         existing = c.repo.get_pipeline(body.pipeline_id)
+        # The Airflow connection a pipeline was imported from is set only by Connect Airflow's import. A re-register
+        # that omits it keeps it (otherwise the pipeline would silently be investigated against another Airflow);
+        # pointing it at a different connection is refused.
+        if existing is not None and existing.connection_id:
+            if body.connection_id is None:
+                body = body.model_copy(update={"connection_id": existing.connection_id})
+            elif body.connection_id != existing.connection_id:
+                raise HTTPException(409, f"pipeline {body.pipeline_id} belongs to connection {existing.connection_id}; "
+                                         "import it from the other connection instead")
+        elif body.connection_id is not None:
+            raise HTTPException(409, "connection_id is set only by importing the pipeline from Connect Airflow")
         changes_healing = body.healing_enabled and not (existing and existing.healing_enabled)
         changes_approvers = existing is not None and set(existing.approver_ids) != set(body.approver_ids)
         if (changes_healing or changes_approvers) and not (

@@ -674,24 +674,38 @@ def page_register(api: TriageApi) -> None:
         ui.section("Task policy fields", "data_object")
         st.caption("task_type · write_mode · idempotent (true/false/null) · state_mechanism (none, watermark, "
                    "checkpoint, …) · concurrency_behavior")
-    with form_col, ui.card("register-form"), st.form("register", border=False):
+    existing = {p["pipeline_id"]: p for p in (call(api.get, "/pipelines") or [])}
+    with form_col:
+        start = st.selectbox("Start from", ["New pipeline", *sorted(existing)],
+                             help="Pick a registered pipeline to edit its current settings instead of replacing them.")
+    current = existing.get(start, {})
+    if current.get("connection_id"):
+        form_col.caption(f":material/link: Imported from Airflow connection {current['connection_id']}; saving keeps "
+                         "that link.")
+    suffix = start  # new widget keys per choice, so the defaults below are applied
+    with form_col, ui.card("register-form"), st.form(f"register-{suffix}", border=False):
         ui.section("Identity", "badge")
         a, b = st.columns(2)
-        pipeline_id = a.text_input("Pipeline id", "sales_etl", help="For Airflow, the dag_id.")
-        name = b.text_input("Name", "Sales ETL")
+        pipeline_id = a.text_input("Pipeline id", current.get("pipeline_id", "sales_etl"), help="For Airflow, the dag_id.",
+                                   disabled=bool(current))
+        name = b.text_input("Name", current.get("pipeline_name") or "Sales ETL")
         a, b = st.columns(2)
-        platform = a.selectbox("Platform", ["airflow", "generic"])
-        environment = b.text_input("Environment", "production",
+        platforms = ["airflow", "generic"]
+        platform = a.selectbox("Platform", platforms, index=platforms.index(current.get("platform", "airflow")),
+                               disabled=bool(current))
+        environment = b.text_input("Environment", current.get("environment") or "production",
                                    help="'production' raises plan risk; non-production FAILED_TASK plans are LOW risk.")
         ui.section("Healing and approvals", "verified_user")
-        healing = st.toggle("healing_enabled (requires a HUMAN ADMIN)", value=False)
+        healing = st.toggle("healing_enabled (requires a HUMAN ADMIN)", value=bool(current.get("healing_enabled")))
         a, b = st.columns(2)
         actions = a.multiselect("Allowed actions", ["RETRY_FAILED_TASK", "RETRY_FAILED_DAG_RUN"],
-                                default=["RETRY_FAILED_TASK"])
-        approvers = b.text_input("Approver ids (comma-separated)", "", placeholder="alice, bob")
+                                default=current.get("allowed_actions", ["RETRY_FAILED_TASK"]))
+        approvers = b.text_input("Approver ids (comma-separated)", ", ".join(current.get("approver_ids") or []),
+                                 placeholder="alice, bob")
         ui.section("Task execution policies", "tune", "JSON: task_id → policy")
-        policies = st.text_area("Task execution policies (JSON: task_id -> policy)", json.dumps(POLICY_TEMPLATE,
-                                indent=2), height=200, label_visibility="collapsed")
+        policies = st.text_area("Task execution policies (JSON: task_id -> policy)",
+                                json.dumps(current.get("task_policies") or POLICY_TEMPLATE, indent=2), height=200,
+                                label_visibility="collapsed")
         if st.form_submit_button("Register pipeline", type="primary", icon=":material/check:"):
             try:
                 body = {"pipeline_id": pipeline_id, "pipeline_name": name, "platform": platform,
@@ -701,8 +715,10 @@ def page_register(api: TriageApi) -> None:
             except ValueError:
                 st.error("Task policies must be valid JSON.")
                 return
+            if current:  # keep what this form does not show
+                body = {**current, **body}
             if call(api.post, "/pipelines/register", body):
-                st.success(f"Registered {pipeline_id}.")
+                st.success(f"{'Updated' if current else 'Registered'} {pipeline_id}.")
 
 
 def _failure_template(pipeline_id: str) -> str:
