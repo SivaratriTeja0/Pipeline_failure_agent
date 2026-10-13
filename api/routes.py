@@ -58,6 +58,7 @@ from core.onboarding import QUESTION_HELP, OnboardingError, registration_from_an
 from core.models.remediation import RemediationPlan, compute_plan_hash
 from core.models.report import UniversalTriageReport
 from core.remediation.audit import verify_audit_chain
+from core.remediation.outcome import ended_by_dry_run_only
 from core.remediation.progress import build_progress
 from core.remediation.solution_card import primary_action_for
 from evaluation.feedback import feedback_accuracy, similar_incidents
@@ -276,6 +277,17 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                 "valid_approvals": len(orch.approvals.valid_approvals(plan)) if orch else 0,
                 "approval_records": [a.model_dump(mode="json") for a in approvals],
                 "executed": plan.executed, "not_executed_banner": not plan.executed}
+
+    def dry_run_complete(record: Any) -> bool:
+        """Display only: the incident ended solely because a DRY_RUN finished (structured data; nothing written)."""
+        return ended_by_dry_run_only(record.state, c.audit_store.for_incident(record.incident_id),
+                                     c.store.plans_for_incident(record.incident_id))
+
+    def dry_run_complete_for(incident_id: str) -> bool:
+        try:
+            return dry_run_complete(c.store.get_incident(incident_id))
+        except StoreError:
+            return False
 
     def live_report(report: UniversalTriageReport) -> dict[str, Any]:
         """The stored report overlaid with live incident and plan state."""
@@ -537,11 +549,12 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
             if pipeline_id and report.pipeline_id != pipeline_id:
                 continue
             live = live_report(report)
-            out.append({k: live[k] for k in (
+            row = {k: live[k] for k in (
                 "incident_id", "pipeline_id", "task_id", "execution_id", "platform", "failure_category",
                 "confidence", "remediation_class", "remediation_confidence", "rerun_safety", "incident_state",
                 "status", "llm_mode", "created_at", "approval_status", "healing_status", "verification_status",
-                "feedback_status")})
+                "feedback_status")}
+            out.append({**row, "dry_run_complete": dry_run_complete_for(report.incident_id)})
         return out
 
     @app.get("/incidents/{incident_id}/similar")
@@ -759,7 +772,8 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         return [{"incident_id": r.incident_id, "pipeline_id": r.event.pipeline_id, "task_id": r.event.task_id,
                  "execution_id": r.event.execution_id, "platform": r.registration.platform,
                  "state": r.state.value, "investigation_cycle": r.investigation_cycle,
-                 "category": r.category.value if r.category else None} for r in c.store.list_incidents()]
+                 "category": r.category.value if r.category else None,
+                 "dry_run_complete": dry_run_complete(r)} for r in c.store.list_incidents()]
 
     # ------------------------------------------------------------------ audit
 

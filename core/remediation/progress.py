@@ -10,9 +10,10 @@ from collections.abc import Sequence
 from datetime import datetime
 
 from core.models.audit import AuditEvent
-from core.models.enums import AuditEventType, ExecutionMode, IncidentState, VerificationStatus
+from core.models.enums import AuditEventType, IncidentState, VerificationStatus
 from core.models.guided import Progress, ProgressOutcome, ProgressStage, StageStatus
 from core.models.remediation import RemediationPlan
+from core.remediation.outcome import ended_by_dry_run_only
 
 S = IncidentState
 E = AuditEventType
@@ -145,8 +146,8 @@ def build_progress(incident_id: str, state: IncidentState, events: Sequence[Audi
     verified = plan is not None and plan.verification_status is VerificationStatus.VERIFIED
     resolved_by_verification = state is S.RESOLVED and verified and plan is not None and plan.executed
     healthy = resolved_by_verification and any(e.event_type is E.INCIDENT_RESOLVED for e in events)
-    dry_run = plan is not None and plan.execution_mode is ExecutionMode.DRY_RUN and any(
-        e.event_type is E.EXECUTION_DRY_RUN for e in events if e.remediation_id == plan.remediation_id)
+    # Shown as a finished dry run only when that was the sole reason the incident ended (structured data only).
+    dry_run = ended_by_dry_run_only(state, events, [plan] if plan is not None else [])
 
     if state is S.RESOLVED and not healthy:
         reached = "verifying"

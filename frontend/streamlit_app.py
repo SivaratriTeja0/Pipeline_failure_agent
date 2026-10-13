@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ui_kit as ui  # noqa: E402
 from api_client import ApiError, TriageApi, version_warning  # noqa: E402
 from report_export import incident_markdown  # noqa: E402
+from status_view import DRY_RUN_HINT, split_attention  # noqa: E402
 
 PAGES = ["Overview", "Connect Airflow", "Failed Runs", "Pipelines", "Register Pipeline", "Run Triage",
          "Incident Details", "Approvals Queue", "Evidence Explorer", "Audit Log", "Reports", "Evaluation", "Settings"]
@@ -422,7 +423,6 @@ def page_login(health: dict[str, Any]) -> None:
 # ----------------------------------------------------------------------------- pages
 
 
-URGENT_STATES = ("EXECUTION_UNCERTAIN", "RECONCILING", "ESCALATED", "BLOCKED")
 URGENT_HINTS = {"EXECUTION_UNCERTAIN": "Dispatch outcome unknown; being reconciled, never resent.",
                 "RECONCILING": "Reading Airflow state to learn whether the clear was applied.",
                 "ESCALATED": "The agent stopped; a human must decide.",
@@ -472,7 +472,8 @@ def _incident_rows(incidents: list[dict[str, Any]], reports: dict[str, dict[str,
                      "remediation class": r.get("remediation_class"),
                      "root-cause conf.": ui.dot(r.get("confidence")),
                      "remediation conf.": ui.dot(r.get("remediation_confidence")),
-                     "rerun safety": ui.dot(r.get("rerun_safety")), "state": ui.dot(incident["state"]),
+                     "rerun safety": ui.dot(r.get("rerun_safety")),
+                     "state": ui.state_dot(incident["state"], incident.get("dry_run_complete")),
                      "verification": r.get("verification_status"), "created": ui.short_time(r.get("created_at"))})
     rows.sort(key=lambda row: row["created"], reverse=True)
     return rows
@@ -512,11 +513,12 @@ def page_overview(api: TriageApi) -> None:
     reports = {r["incident_id"]: r for r in (call(api.get, "/reports") or [])}
     pending = call(api.get, "/approvals/pending") or []
     states = [i["state"] for i in incidents]
-    urgent = [i for i in incidents if i["state"] in URGENT_STATES]
+    urgent, dry_runs = split_attention(incidents)
     ui.kpis([
         ("Incidents", len(incidents), "inventory_2", "blue", "all time"),
         ("Awaiting approval", len(pending), "pending_actions", "orange", "plans waiting for a human"),
         ("Needs a human", len(urgent), "warning", "red" if urgent else "green", "escalated, blocked or uncertain"),
+        ("Dry runs", len(dry_runs), "science", "blue", "finished; nothing sent to Airflow"),
         ("Resolved", states.count("RESOLVED"), "task_alt", "green", "by an approved retry"),
     ])
 
@@ -550,6 +552,16 @@ def page_overview(api: TriageApi) -> None:
                                  ui.badge(incident["state"]) + html.escape(URGENT_HINTS[incident["state"]])
                                  + f" · <code>{html.escape(incident['incident_id'])}</code>")
             action.button("Open", key=f"ov-open-{incident['incident_id']}", on_click=go_to,
+                          args=("Incident Details", incident["incident_id"]))
+        if dry_runs:
+            ui.section("Finished dry runs", "science", f"{len(dry_runs)} item(s) · nothing failed")
+        for incident in dry_runs:
+            row, action = st.columns([5, 1], vertical_alignment="center")
+            with row:
+                ui.attention_row("science", "blue", f"{incident['pipeline_id']} · {incident['task_id']}",
+                                 ui.state_badge(incident["state"], True) + html.escape(DRY_RUN_HINT)
+                                 + f" · <code>{html.escape(incident['incident_id'])}</code>")
+            action.button("Open", key=f"ov-dry-{incident['incident_id']}", on_click=go_to,
                           args=("Incident Details", incident["incident_id"]))
     with right, ui.card("breakdown"):
         ui.section("Remediation classes", "donut_large")
@@ -1053,7 +1065,10 @@ def page_failed_runs(api: TriageApi) -> None:
                     "error", "red", f"{item['pipeline_id']} · {item['dag_run_id']}",
                     ui.badge("failed", label=f"{len(item['failed_tasks'])} failed task(s)", tone_name="red")
                     + (ui.badge(item.get("latest_state") or "incident",
-                                label=f"incident {item.get('latest_state') or 'open'}") if item["incident_exists"] else "")
+                                label=f"incident {item.get('latest_state') or 'open'}"
+                                + (" (dry run complete)" if item.get("latest_dry_run_complete") else ""),
+                                tone_name="blue" if item.get("latest_dry_run_complete") else None)
+                       if item["incident_exists"] else "")
                     + f"failed at {html.escape(ui.short_time(item['failed_at']))} UTC · tasks "
                     + html.escape(", ".join(item["failed_tasks"])))
             with actions:
@@ -1240,10 +1255,13 @@ def page_incident(api: TriageApi) -> None:
     if not report:
         return
     pending = {v["plan"]["remediation_id"]: v["caller_may_approve"] for v in (call(api.get, "/approvals/pending") or [])}
+    progress = call(api.get, f"/incidents/{incident_id}/progress") or {}
+    dry_run_complete = progress.get("dry_run", False)
     with ui.card("incident-summary"):
         st.markdown(f"<div class='tr-row-title' style='font-size:18px'>{html.escape(report['pipeline_id'])} · "
                     f"{html.escape(report['task_id'] or '-')}</div>"
-                    + ui.badge(report["incident_state"]) + ui.badge(report["remediation_class"])
+                    + ui.state_badge(report["incident_state"], dry_run_complete)
+                    + ui.badge(report["remediation_class"])
                     + ui.badge(report["failure_category"], tone_name="blue") + ui.badge(report["status"])
                     + ui.badge(report["llm_mode"], label=f"LLM {report['llm_mode']}", tone_name="gray"),
                     unsafe_allow_html=True)
@@ -1252,7 +1270,7 @@ def page_incident(api: TriageApi) -> None:
                ("State mechanism", report["state_mechanism"]), ("Created", f"{ui.short_time(report['created_at'])} UTC")])
         audit = (call(api.get, f"/incidents/{incident_id}/audit") or {}).get("events", [])
         st.download_button("Download report (Markdown)", icon=":material/download:",
-                           data=incident_markdown(report, audit, _server_now().strftime("%Y-%m-%d %H:%M")),
+                           data=incident_markdown({**report, "dry_run_complete": dry_run_complete}, audit, _server_now().strftime("%Y-%m-%d %H:%M")),
                            file_name=f"incident-{incident_id}.md", mime="text/markdown")
     trio = st.columns(3)
     trio[0].metric("Root-cause confidence", report["confidence"])
@@ -1262,7 +1280,7 @@ def page_incident(api: TriageApi) -> None:
     remediation = call(api.get, f"/incidents/{incident_id}/remediation") or {}
     with ui.card("tracker"):
         ui.section("Progress", "route", "refreshes by itself while the agent is working")
-        active = (call(api.get, f"/incidents/{incident_id}/progress") or {}).get("active", False)
+        active = progress.get("active", False)
         st.fragment(run_every=4 if active else None)(progress_tracker)(api, incident_id)
     solution_tab, summary, evidence_tab, safety, plans_tab, review = st.tabs(
         ["Solution", "Summary", "Evidence trail", "Rerun safety", f"Remediation ({len(remediation.get('plans', []))})",
@@ -1458,7 +1476,8 @@ def page_reports(api: TriageApi) -> None:
     with ui.card("report-table"):
         ui.section("Reports", "table", f"{len(shown)} of {len(reports)}")
         st.dataframe([{**r, "confidence": ui.dot(r["confidence"]), "rerun_safety": ui.dot(r["rerun_safety"]),
-                       "incident_state": ui.dot(r["incident_state"]), "created_at": ui.short_time(r["created_at"])}
+                       "incident_state": ui.state_dot(r["incident_state"], r.get("dry_run_complete")),
+                       "created_at": ui.short_time(r["created_at"])}
                       for r in shown], width="stretch", hide_index=True)
         st.download_button("Download JSON", json.dumps(shown, indent=2), file_name="reports.json",
                            icon=":material/download:")

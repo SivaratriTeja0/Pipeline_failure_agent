@@ -39,7 +39,8 @@ def incident_markdown(report: dict[str, Any], audit: list[dict[str, Any]] | None
     lines += _table(["field", "value"], [
         ["Incident", r["incident_id"]], ["Platform", r["platform"]], ["Pipeline", r["pipeline_id"]],
         ["Task", r.get("task_id")], ["Execution", r["execution_id"]], ["Attempt", r.get("attempt_number")],
-        ["Incident state", r["incident_state"]], ["Report status", r["status"]],
+        ["Incident state", r["incident_state"] + (" (dry run complete: nothing was sent to Airflow)"
+                                                  if r.get("dry_run_complete") else "")], ["Report status", r["status"]],
         ["Failure category", f"{r['failure_category']} / {r.get('failure_subcategory') or '-'}"],
         ["Remediation class", r["remediation_class"]], ["State mechanism", r["state_mechanism"]],
         ["Created", r.get("created_at")]])

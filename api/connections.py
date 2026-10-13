@@ -31,6 +31,7 @@ from core.logging_setup import get_logger
 from core.models.auth import Principal
 from core.models.enums import AuditEventType
 from core.models.guided import AirflowConnectionView
+from core.remediation.outcome import ended_by_dry_run_only
 from database.repository import ConnectionRepository, StoredConnection
 from security.secret_store import SecretStore, SecretStoreError
 from security.url_safety import Resolver, UnsafeUrlError, UrlPolicy, check_base_url, system_resolver
@@ -245,6 +246,14 @@ class ConnectionManager:
                     f"(MAX_HEALING_CYCLES={limit}); it needs a person.")
         return record.incident_id, record.state.value, eligible, ""
 
+    def _dry_run_complete(self, incident_id: str | None, state: str | None) -> bool:
+        """Display only: the latest incident ended solely because a DRY_RUN finished (core/remediation/outcome.py)."""
+        if incident_id is None or state is None:
+            return False
+        record = self._c.store.get_incident(incident_id)
+        return ended_by_dry_run_only(record.state, self._c.audit.events(incident_id),
+                                     self._c.store.plans_for_incident(incident_id))
+
     def _is_superseded(self, incident_id: str) -> bool:
         try:
             return self._c.store.get_incident(incident_id).superseded_by is not None
@@ -291,5 +300,6 @@ class ConnectionManager:
             item["incident_exists"] = bool(item["incident_ids"])
             (item["latest_incident_id"], item["latest_state"], item["can_retriage"],
              item["retriage_note"]) = self._latest(item["incident_ids"])
+            item["latest_dry_run_complete"] = self._dry_run_complete(item["latest_incident_id"], item["latest_state"])
         return {"items": items[offset: offset + limit], "total": len(items), "offset": offset, "limit": limit,
                 "errors": errors, "demo": adapter.is_demo, "read_at": self._c.clock().isoformat()}

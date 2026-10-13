@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from typing import Any
 
 import streamlit as st
+from status_view import state_label
 
 ORANGE = "#F15A22"
 
@@ -150,6 +151,19 @@ def tone(value: Any, *, risk: bool = False) -> str:
 def badge(value: Any, *, label: str | None = None, risk: bool = False, tone_name: str | None = None) -> Html:
     text = label if label is not None else str(value).replace("_", " ")
     return Html(f'<span class="tr-badge tone-{tone_name or tone(value, risk=risk)}">{html.escape(text)}</span>')
+
+
+def state_badge(state: Any, dry_run_complete: Any = False) -> Html:
+    """An incident state; a finished DRY_RUN (sole reason it ended) reads neutral, with the real state kept."""
+    text, tone_name = state_label(str(state), dry_run_complete)
+    return badge(state, label=text.replace("_", " "), tone_name=tone_name or None)
+
+
+def state_dot(state: Any, dry_run_complete: Any = False) -> str:
+    if state in (None, ""):
+        return ""
+    text, tone_name = state_label(str(state), dry_run_complete)
+    return f"{DOTS[tone_name or tone(state)]} {text.replace('_', ' ')}"
 
 
 def dot(value: Any, *, risk: bool = False) -> str:
