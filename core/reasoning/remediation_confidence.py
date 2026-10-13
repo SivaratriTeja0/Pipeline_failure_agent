@@ -1,7 +1,8 @@
 """Deterministic remediation confidence (spec L4), separate from diagnostic confidence.
 
 HIGH:   diagnostic HIGH; rerun_safety SAFE; a HIGH-reliability CURRENT cause-cleared item whose basis is
-        DIRECT (SPEC L1: an INFERRED, missing or unrecognised basis caps the item at MEDIUM);
+        DIRECT (SPEC L1: an INFERRED, missing or unrecognised basis caps the item at MEDIUM) and that is not a
+        later run confirming a manual fix (SPEC L10: capped at MEDIUM);
         same action not previously failed; no unavailable capability that would have tested
         whether the cause cleared.
 MEDIUM: diagnostic >= MEDIUM; rerun_safety in {SAFE, SAFE_WITH_CONDITIONS}; cause-cleared
@@ -11,7 +12,7 @@ LOW:    everything else. Only MEDIUM or HIGH may yield an AUTOMATABLE plan.
 
 from pydantic import BaseModel
 
-from core.evidence.conventions import BASIS_DIRECT, cause_cleared_basis
+from core.evidence.conventions import BASIS_DIRECT, LATER_TASK_RUNS, cause_cleared_basis
 from core.models.enums import ConfidenceLevel, Reliability, RerunSafety, TemporalLabel
 from core.models.evidence import EvidenceItem
 from core.models.reasoning import BasisCondition
@@ -40,9 +41,11 @@ def compute_remediation_confidence(
     usable = [e for e in cause_cleared_items if e.temporal_label is not TemporalLabel.MISMATCHED]
     # The cap is applied here, not trusted from the adapter: an INFERRED item never counts as HIGH.
     inferred = sorted(e.evidence_id for e in usable if cause_cleared_basis(e.metadata) != BASIS_DIRECT)
+    # SPEC L10: a later run confirms a fix in another interval, not the failed one, so it is capped at MEDIUM too.
+    later_run = sorted(e.evidence_id for e in usable if LATER_TASK_RUNS in e.metadata)
     high_current = [
         e for e in usable if e.reliability is Reliability.HIGH and e.temporal_label is TemporalLabel.CURRENT
-        and e.evidence_id not in inferred
+        and e.evidence_id not in inferred and e.evidence_id not in later_run
     ]
     medium_plus = [e for e in usable if reliability_at_least_medium(e.reliability)]
 
@@ -70,6 +73,10 @@ def compute_remediation_confidence(
     if inferred:
         basis.append(BasisCondition(name="inferred_basis_capped", passed=False,
                                     detail=f"INFERRED cause-cleared evidence capped at MEDIUM: {', '.join(inferred)}"))
+    if later_run:
+        basis.append(BasisCondition(name="later_run_capped", passed=False,
+                                    detail="a later run confirms the fix, not the original interval; capped at "
+                                           f"MEDIUM: {', '.join(later_run)}"))
     p = {b.name: b.passed for b in basis}
 
     if all(

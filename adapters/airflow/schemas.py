@@ -86,7 +86,8 @@ class AirflowTaskCollection(_AirflowModel):
 class AirflowDagRun(_AirflowModel):
     dag_run_id: str
     dag_id: str
-    logical_date: datetime | None = None
+    logical_date: datetime | None = None  # null for Airflow 3 manual runs
+    run_after: datetime | None = None  # Airflow 3 only: when the run became due
     start_date: datetime | None = None
     end_date: datetime | None = None
     run_type: str | None = None

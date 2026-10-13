@@ -1,0 +1,35 @@
+{
+  "bundle_version": null,
+  "conf": {},
+  "dag_display_name": "rec_run_types",
+  "dag_id": "rec_run_types",
+  "dag_run_id": "backfill__2026-09-15T00:00:00+00:00",
+  "dag_versions": [
+    {
+      "bundle_name": "dags-folder",
+      "bundle_url": null,
+      "bundle_version": null,
+      "created_at": "2026-10-13T07:30:41.324147Z",
+      "dag_display_name": "rec_run_types",
+      "dag_id": "rec_run_types",
+      "id": "01a1342b-b22c-7c63-a602-08099d04332e",
+      "version_number": 1
+    }
+  ],
+  "data_interval_end": "2026-09-15T00:00:00Z",
+  "data_interval_start": "2026-09-15T00:00:00Z",
+  "duration": 1.044378,
+  "end_date": "2026-10-13T07:30:58.248037Z",
+  "last_scheduling_decision": "2026-10-13T07:30:58.247167Z",
+  "logical_date": "2026-09-15T00:00:00Z",
+  "note": null,
+  "partition_date": null,
+  "partition_key": null,
+  "queued_at": "2026-10-13T07:30:56.586826Z",
+  "run_after": "2026-09-15T00:00:00Z",
+  "run_type": "backfill",
+  "start_date": "2026-10-13T07:30:57.203659Z",
+  "state": "success",
+  "triggered_by": "backfill",
+  "triggering_user_name": "airflow"
+}

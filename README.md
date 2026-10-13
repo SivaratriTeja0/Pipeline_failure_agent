@@ -643,6 +643,14 @@ a note).
 - **CONFIRMED** means the task succeeded in a later run, such as Ravi's test run or the next scheduled one. Only then
   does a full re-investigation run. It may propose a rerun of the original failed run, at MEDIUM remediation confidence
   at most, and that rerun goes through the normal approval path.
+- **The later run's date must be on or after the failed run's (SPEC L10).** The agent reads each later run's id,
+  type and date, read-only and limited to the newest 10. Dates are compared like with like: logical date with
+  logical date, or, when Airflow 3 gives a manual run no logical date, `run_after` with `run_after`. A backfill of
+  an older interval, a manual run with an older date, or a run whose date can't be read **does not count**, and the
+  re-check names the run and the reason.
+- **What the approver sees.** The rerun plan always carries a condition, written by code, that must be ticked:
+  "The later run `<id>` (`<type>`, `<date source> <date>`) confirms the fix, not the original interval
+  (`<date source> <failed run's date>`); re-running the failed run processes that interval again."
 - **REFUTED** means the same error appeared again. **UNCONFIRMED** means nothing new. In both cases the incident stays
   in `AWAITING_FIX_CONFIRMATION`, shows what was checked and what is still unknown, and offers **Re-check**. Nothing
   runs.
@@ -983,7 +991,7 @@ The core stays untouched; the ExamplePlatform test proves this with checksums.
 - **Solution card quality depends on the model** and has been reviewed by a person on **0 cards** so far: the capped live evaluation and its review pack (Phase 8, Y5) have not been run yet. Until then, card prose has been seen only from the scripted MOCK.
 - **Spec deviation (OpenAI):** SPEC B3 names Anthropic and the mock as the providers; `OpenAIProvider` was added at the project owner's request. It sits behind the same `LLMProvider` interface, so the trust boundary is unchanged: the model gets only masked, delimited evidence, is offered no tools, and returns text that is parsed into strict schemas; deterministic code still decides confidence, rerun safety, the action and the task list. Evidence text (masked) is sent to whichever provider is configured.
 - **Verification:** state only. A task reaching success is not proof that its data is correct.
-- **Code-fix confirmation:** a manual fix counts as confirmed only when a later run of the same task succeeds after the failure. The agent cannot trigger that run: the engineer triggers a test run (or waits for the next scheduled one) and clicks Re-check.
+- **Code-fix confirmation:** a manual fix counts as confirmed only when a later run of the same task succeeds after the failure, for the same or a later interval than the failed run. The agent cannot trigger that run: the engineer triggers a test run (or waits for the next scheduled one) and clicks Re-check. A success in a later interval shows the fix works, not that the failed interval's data will. A data-dependent bug can still fail on the rerun, which is why the approver must acknowledge that condition.
 - **Write credentials are broader than the agent uses:** Airflow has no clear-only permission (see [Airflow least-privilege roles](#airflow-least-privilege-roles)).
 - **Target-write safety:** depends on the opt-in `[triage]` log marker. Pipelines that don't emit it get UNKNOWN, which is BLOCKED. This trusts the pipeline's own log, from the current attempt only. Markers are read from the whole fetched log (not the excerpt shown to the LLM), and when markers disagree the most conservative value wins (e.g. `committed` over an earlier `none_confirmed`).
 - **State evidence and rerun safety:** `get_state` evidence is shown in the report but not yet fed into the rerun-safety engine, so a task that declares a concrete state mechanism (watermark, checkpoint, ...) always gets rule R9 (UNKNOWN, blocked) rather than R12 SAFE. This is conservative by design until state reads are wired in.

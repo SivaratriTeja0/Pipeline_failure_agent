@@ -44,6 +44,7 @@ from core.models.enums import EvidenceCategory, ReadCapability, Reliability
 from core.models.events import PipelineFailureEvent
 from core.models.evidence import EvidenceItem
 from core.models.reads import ReadRequest, ReadResult, ReadStatus
+from core.remediation.fix_confirmation import RunDates, compare_run_dates
 from core.remediation.selector import RunSnapshot, TaskInstanceSnapshot
 
 RC = ReadCapability
@@ -52,6 +53,7 @@ AIRFLOW_READ_CAPABILITIES = frozenset(
 )
 _MAX_LOGS_PER_READ = 3
 _MAX_LATER_FAILURE_LOGS = 2
+_MAX_LATER_RUNS = 10  # later successes whose run is read to compare dates (SPEC L10), newest first
 _FAILED = ("failed",)
 
 
@@ -264,7 +266,30 @@ class AirflowAdapter(PipelineAdapter):
                  if ti.dag_run_id != req.execution_id]
         if not later:
             return None
-        successes = [ti for ti in later if ti.state == "success" and ti.end_date and ti.end_date > failed_ti.end_date]
+        finished = [ti for ti in later if ti.state == "success" and ti.end_date and ti.end_date > failed_ti.end_date]
+        # SPEC L10: a later success counts only if its run's date is on or after the failed run's, compared like
+        # with like. Each run is read once (GET, bounded); a run that cannot be read has an unreadable date.
+        failed_run = self._run_dates(req.pipeline_id, req.execution_id)
+        newest = sorted(finished, key=lambda ti: ti.end_date or failed_ti.end_date, reverse=True)[:_MAX_LATER_RUNS]
+        runs = {ti.dag_run_id: self._run_dates(req.pipeline_id, ti.dag_run_id) for ti in newest}
+        successes: list[AirflowTaskInstance] = []
+        not_counted: list[dict[str, Any]] = []
+        confirming: dict[str, Any] | None = None
+        for ti in newest:
+            comparison = compare_run_dates(failed_run, runs[ti.dag_run_id])
+            run = runs[ti.dag_run_id]
+            if comparison.counts and comparison.later_date is not None and comparison.failed_date is not None:
+                successes.append(ti)
+                confirming = confirming or {
+                    "dag_run_id": ti.dag_run_id, "run_type": run.run_type if run else None,
+                    "date_source": comparison.date_source, "date": comparison.later_date.isoformat(),
+                    "failed_date": comparison.failed_date.isoformat()}
+            else:
+                not_counted.append({"dag_run_id": ti.dag_run_id, "run_type": run.run_type if run else None,
+                                    "reason": comparison.reason})
+        not_counted += [{"dag_run_id": ti.dag_run_id, "run_type": None,
+                         "reason": f"not checked: only the newest {_MAX_LATER_RUNS} later successes are read"}
+                        for ti in finished if ti not in newest]
         failures = sorted((ti for ti in later if ti.state == "failed"), key=lambda ti: ti.end_date or failed_ti.end_date,
                           reverse=True)
         failure_signals = []
@@ -276,20 +301,32 @@ class AirflowAdapter(PipelineAdapter):
                 signals = []
             failure_signals.append({"dag_run_id": ti.dag_run_id, "try_number": ti.try_number,
                                     "end_date": ti.end_date.isoformat() if ti.end_date else None, "signals": signals})
-        newest = max((ti.end_date for ti in later if ti.end_date), default=None)
+        newest_end = max((ti.end_date for ti in later if ti.end_date), default=None)
         return self._ev(
             req, capability=RC.RUN_HISTORY, tool="get_run_history", key=f"later_runs:{req.task_id}",
             source=f"airflow:task_runs_since:{req.pipeline_id}:{req.task_id}", category=EvidenceCategory.RUN_HISTORY,
-            description=(f"{len(successes)} later run(s) of task {req.task_id} succeeded and {len(failures)} failed "
-                         f"after the failure at {failed_ti.end_date.isoformat()}"),
-            value={"later_successes": [_ti_summary(ti) for ti in successes], "later_failures": failure_signals},
-            reliability=Reliability.HIGH, timestamp=newest,
+            description=(f"{len(successes)} later run(s) of task {req.task_id} succeeded with a date on or after the "
+                         f"failed run's, {len(not_counted)} other later success(es) do not count, and {len(failures)} "
+                         f"failed after the failure at {failed_ti.end_date.isoformat()}"),
+            value={"later_successes": [_ti_summary(ti) for ti in successes], "not_counted": not_counted,
+                   "later_failures": failure_signals},
+            # SPEC L10: it confirms the fix in another interval, not the failed one, so it is capped at MEDIUM
+            reliability=Reliability.MEDIUM, timestamp=newest_end,
             metadata={CAUSE_CLEARED_CANDIDATE: bool(successes) and not failures_after(failures, successes),
                       # DIRECT: the failed task itself ran again (SPEC L1/L10)
                       CAUSE_CLEARED_BASIS: BASIS_DIRECT,
                       # a later success of the same task speaks to causes a person fixes outside the system
                       CAUSE_CLEARED_FOR: sorted(MANUAL_FIX_CATEGORIES),
-                      LATER_TASK_RUNS: {"successes": len(successes), "failures": failure_signals}})
+                      LATER_TASK_RUNS: {"successes": len(successes), "failures": failure_signals,
+                                        "confirming_run": confirming, "not_counted": not_counted}})
+
+    def _run_dates(self, dag_id: str, dag_run_id: str) -> RunDates | None:
+        try:
+            run = self._client.get_dag_run(dag_id, dag_run_id)
+        except (AdapterError, ValueError):
+            return None
+        return RunDates(dag_run_id=run.dag_run_id, run_type=run.run_type, logical_date=run.logical_date,
+                        run_after=run.run_after)
 
     # ------------------------------------------------------------------ reads
 

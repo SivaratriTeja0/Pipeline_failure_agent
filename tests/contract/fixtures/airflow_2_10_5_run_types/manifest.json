@@ -1,0 +1,46 @@
+{
+  "provenance": "RECORDED FROM A LIVE AIRFLOW 2.10.5 (local Docker, 2026-10-13): real scheduled, manual, old-date manual and backfill runs of a throwaway DAG, created with the Airflow CLI in the throwaway container (no repository code triggers runs); GET responses only; secrets scrubbed; Authorization headers never recorded",
+  "airflow_version": "2.10.5",
+  "api_version": "v1",
+  "dag_id": "rec_run_types",
+  "old_manual_logical_date": "2026-09-01T00:00:00+00:00",
+  "backfill_interval": [
+    "2026-09-15T00:00:00+00:00",
+    "2026-09-15T00:04:00+00:00"
+  ],
+  "files": {
+    "dag_runs.json": {
+      "path": "/api/v1/dags/rec_run_types/dagRuns",
+      "query": "limit=100"
+    },
+    "dag_run_01_backfill.json": {
+      "path": "/api/v1/dags/rec_run_types/dagRuns/backfill__2026-09-15T00%3A00%3A00%2B00%3A00",
+      "query": "",
+      "dag_run_id": "backfill__2026-09-15T00:00:00+00:00"
+    },
+    "dag_run_02_manual.json": {
+      "path": "/api/v1/dags/rec_run_types/dagRuns/manual__2026-09-01T00%3A00%3A00%2B00%3A00",
+      "query": "",
+      "dag_run_id": "manual__2026-09-01T00:00:00+00:00"
+    },
+    "dag_run_03_manual.json": {
+      "path": "/api/v1/dags/rec_run_types/dagRuns/manual__2026-10-13T07%3A28%3A54%2B00%3A00",
+      "query": "",
+      "dag_run_id": "manual__2026-10-13T07:28:54+00:00"
+    },
+    "dag_run_04_scheduled.json": {
+      "path": "/api/v1/dags/rec_run_types/dagRuns/scheduled__2026-10-13T07%3A20%3A00%2B00%3A00",
+      "query": "",
+      "dag_run_id": "scheduled__2026-10-13T07:20:00+00:00"
+    },
+    "dag_run_05_scheduled.json": {
+      "path": "/api/v1/dags/rec_run_types/dagRuns/scheduled__2026-10-13T07%3A25%3A00%2B00%3A00",
+      "query": "",
+      "dag_run_id": "scheduled__2026-10-13T07:25:00+00:00"
+    },
+    "task_instances.json": {
+      "path": "/api/v1/dags/rec_run_types/dagRuns/~/taskInstances",
+      "query": "limit=100"
+    }
+  }
+}

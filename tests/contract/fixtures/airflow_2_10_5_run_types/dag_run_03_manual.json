@@ -1,0 +1,16 @@
+{
+  "conf": {},
+  "dag_id": "rec_run_types",
+  "dag_run_id": "manual__2026-10-13T07:28:54+00:00",
+  "data_interval_end": "2026-10-13T07:25:00+00:00",
+  "data_interval_start": "2026-10-13T07:20:00+00:00",
+  "end_date": "2026-10-13T07:28:59.027949+00:00",
+  "execution_date": "2026-10-13T07:28:54+00:00",
+  "external_trigger": true,
+  "last_scheduling_decision": "2026-10-13T07:28:59.026906+00:00",
+  "logical_date": "2026-10-13T07:28:54+00:00",
+  "note": null,
+  "run_type": "manual",
+  "start_date": "2026-10-13T07:28:55.713743+00:00",
+  "state": "success"
+}

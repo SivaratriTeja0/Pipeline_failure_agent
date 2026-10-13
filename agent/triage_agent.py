@@ -19,7 +19,7 @@ from agent.remediation import write_rationale
 from agent.schemas import LLMHypothesis
 from core.canonical import canonical_hash
 from core.config import Settings
-from core.evidence.conventions import CAUSE_CLEARED_CANDIDATE
+from core.evidence.conventions import CAUSE_CLEARED_CANDIDATE, LATER_TASK_RUNS
 from core.evidence.freshness import FreshnessContext
 from core.evidence.normalizer import NormalizedSignal
 from core.models.base import utcnow
@@ -59,6 +59,7 @@ from core.remediation.classification import (
     classify_remediation,
     inferred_basis_condition,
 )
+from core.remediation.fix_confirmation import fix_confirmation_condition
 from core.remediation.plan_builder import build_plan
 from core.remediation.selector import RunSnapshot, SelectionResult, select_action
 from core.remediation.state_machine import IncidentStateMachine
@@ -478,6 +479,13 @@ class TriageAgent:
             elif _ACTION_CAPABILITY[selection.action_type] not in self._actions:
                 lower(RemediationClass.MANUAL_FIX_REQUIRED, "action_capability",
                       f"executor does not support {selection.action_type.value}")
+            elif fix_attested and not any(
+                    isinstance(by_id[i].metadata.get(LATER_TASK_RUNS), dict)
+                    and isinstance(by_id[i].metadata[LATER_TASK_RUNS].get("confirming_run"), dict)
+                    for i in cleared.accepted_ids):
+                # SPEC L10 (fail closed): a rerun after a manual fix must name the later run that confirmed it.
+                lower(RemediationClass.MANUAL_FIX_REQUIRED, "fix_confirmation_unnamed",
+                      "the later run that confirmed the fix could not be identified; no rerun is proposed")
 
         # ---------------------------------------------------------- plan (rationale-only LLM)
         plan: RemediationPlan | None = None
@@ -501,6 +509,13 @@ class TriageAgent:
                 # SPEC L1: an INFERRED cause-cleared basis adds a code-worded condition the approver must acknowledge.
                 basis_condition = inferred_basis_condition([by_id[i] for i in cleared.accepted_ids])
                 plan_conditions = [*rerun.conditions, *([basis_condition] if basis_condition else [])]
+                # SPEC L10: a rerun resting on a fix confirmed by a later run always carries the code-worded
+                # "confirms the fix, not the original interval" condition, naming that run.
+                confirming = next((info["confirming_run"] for info in (by_id[i].metadata.get(LATER_TASK_RUNS)
+                                                                      for i in cleared.accepted_ids)
+                                   if isinstance(info, dict) and isinstance(info.get("confirming_run"), dict)), None)
+                if confirming is not None:
+                    plan_conditions.append(fix_confirmation_condition(confirming))
                 plan = build_plan(
                     remediation_id=f"rem-{incident_id}-{cycle}", incident_id=incident_id, investigation_cycle=cycle,
                     selection=selection, reason=reason, supporting_evidence_ids=supporting,

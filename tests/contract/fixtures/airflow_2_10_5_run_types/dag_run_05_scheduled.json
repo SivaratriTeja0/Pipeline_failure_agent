@@ -1,0 +1,16 @@
+{
+  "conf": {},
+  "dag_id": "rec_run_types",
+  "dag_run_id": "scheduled__2026-10-13T07:25:00+00:00",
+  "data_interval_end": "2026-10-13T07:30:00+00:00",
+  "data_interval_start": "2026-10-13T07:25:00+00:00",
+  "end_date": "2026-10-13T07:30:04.758962+00:00",
+  "execution_date": "2026-10-13T07:25:00+00:00",
+  "external_trigger": false,
+  "last_scheduling_decision": "2026-10-13T07:30:04.757869+00:00",
+  "logical_date": "2026-10-13T07:25:00+00:00",
+  "note": null,
+  "run_type": "scheduled",
+  "start_date": "2026-10-13T07:30:01.770150+00:00",
+  "state": "success"
+}

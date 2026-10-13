@@ -150,14 +150,21 @@ class FakeAirflowState(BaseModel):
                 "operator": "PythonOperator"})
 
 
+_AT = object()  # sentinel: the run's logical date defaults to ``at``
+
+
 def simulate_test_run(state: FakeAirflowState, dag_id: str, task_id: str, *, succeeded: bool, at: str,
-                      log: str | None = None) -> str:
-    """DEMO ONLY: the engineer triggers a test run in Airflow after (claiming to) fix the cause. Adds a manual
-    DAG run in which ``task_id`` succeeded (the fix worked) or failed again (it did not). Returns the run id."""
-    run_id = f"manual__{at}"
-    state.dag_runs.append({"dag_id": dag_id, "dag_run_id": run_id, "run_type": "manual", "logical_date": at,
+                      log: str | None = None, run_type: str = "manual", logical_date: object = _AT,
+                      run_id: str | None = None) -> str:
+    """DEMO ONLY: the engineer triggers a test run in Airflow after (claiming to) fix the cause. Adds a DAG run
+    (``run_type``, default manual) that starts at ``at`` and in which ``task_id`` succeeded (the fix worked) or
+    failed again (it did not). ``logical_date`` defaults to ``at``; pass an older date for a backfill or a wrongly
+    dated run, or None for a run whose date cannot be read. Returns the run id."""
+    run_id = run_id or f"{run_type}__{at}"
+    state.dag_runs.append({"dag_id": dag_id, "dag_run_id": run_id, "run_type": run_type,
+                           "logical_date": at if logical_date is _AT else logical_date,
                            "start_date": at, "end_date": at, "state": "success" if succeeded else "failed",
-                           "external_trigger": True})
+                           "external_trigger": run_type == "manual"})
     template = next((t for t in state.task_instances if t["dag_id"] == dag_id and t["task_id"] == task_id), {})
     state.task_instances.append({**template, "dag_id": dag_id, "dag_run_id": run_id, "task_id": task_id,
                                  "map_index": -1, "try_number": 1, "state": "success" if succeeded else "failed",
