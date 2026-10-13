@@ -22,7 +22,14 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from actions.approval.service import ApprovalOutcome, ApprovalService, ForbiddenError, PlanStateError, UnauthenticatedError
+from actions.approval.service import (
+    ApprovalOutcome,
+    ApprovalService,
+    ForbiddenError,
+    PlanStateError,
+    StaleViewError,
+    UnauthenticatedError,
+)
 from actions.executor.executor import ExecutionReport, HealingExecutor
 from actions.lifecycle import Lifecycle
 from actions.policy.engine import PolicyEngine
@@ -67,6 +74,7 @@ from core.models.reads import ReadRequest, ReadStatus
 from core.models.report import UniversalTriageReport
 from core.taxonomy.categories import FailureCategory
 from core.remediation.audit import AuditLog
+from core.remediation.conditions import current_conditions
 from core.remediation.fix_confirmation import FixCheck, FixVerdict, assess_fix
 from core.remediation.selector import FAILED, action_signature
 from core.remediation.solution_card import build_solution_card, fix_type_for
@@ -231,6 +239,10 @@ class HealingOrchestrator:
 
     def approve(self, remediation_id: str, principal: Principal | None, body: Mapping[str, Any], *,
                 execute: bool = True) -> HealingOutcome:
+        if self._regenerate_if_outdated(remediation_id):
+            plan = self.store.get_plan(remediation_id)
+            raise StaleViewError(f"the plan was regenerated with the current conditions (version {plan.plan_version}); "
+                                 "review it and approve again")
         outcome = self.approvals.approve(remediation_id, principal, body)
         plan = outcome.plan
         if outcome.complete and execute:
@@ -252,8 +264,36 @@ class HealingOrchestrator:
 
     # ------------------------------------------------------------------ execution + loop
 
+    def _regenerate_if_outdated(self, remediation_id: str) -> bool:
+        """SPEC C9/L1/L10: an unexecuted plan must carry exactly the code-generated conditions its cause-cleared
+        evidence requires today. If it does not (e.g. created before those conditions existed), the system revises
+        it (new version, approvals void) and returns True. Evidence that fails its integrity check blocks approval."""
+        plan = self.store.get_plan(remediation_id)
+        if plan.execution_status is not ExecutionStatus.NOT_EXECUTED or plan.approval_status not in (
+                ApprovalStatus.PENDING, ApprovalStatus.APPROVED):
+            return False
+        trusted = {e.evidence_id: e for e in self.trusted_evidence(plan.incident_id)}
+        untrusted = sorted(set(plan.cause_cleared_evidence_ids) - set(trusted))
+        if untrusted:
+            raise PlanStateError(f"cannot approve: cause-cleared evidence {untrusted} failed its integrity check "
+                                 "(not found, edited, or stored before digests were recorded); re-run triage")
+        conditions = current_conditions(plan, [trusted[i] for i in plan.cause_cleared_evidence_ids])
+        if conditions is None:
+            return False
+        self.approvals.regenerate_conditions(remediation_id, conditions,
+                                             "code-generated conditions (SPEC L1/L10) were missing or out of date")
+        return True
+
     def execute(self, remediation_id: str) -> HealingOutcome:
         plan = self.store.get_plan(remediation_id)
+        try:
+            regenerated = self._regenerate_if_outdated(remediation_id)
+        except PlanStateError as exc:
+            self._life.record(plan.incident_id, AuditEventType.EXECUTION_BLOCKED, {"reason": str(exc)},
+                              remediation_id=remediation_id)
+            return HealingOutcome(incident_state=self._life.state(plan.incident_id))
+        if regenerated:  # an approval under the old conditions never leads to execution
+            return HealingOutcome(incident_state=self._life.state(plan.incident_id))
         if self._executor is None:
             self._life.record(plan.incident_id, AuditEventType.EXECUTION_BLOCKED,
                               {"reason": "no remediation executor for this platform (healing NOT_APPLICABLE)"},

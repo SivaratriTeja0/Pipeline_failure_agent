@@ -57,9 +57,8 @@ from core.remediation.classification import (
     ClassificationResult,
     check_cause_cleared,
     classify_remediation,
-    inferred_basis_condition,
 )
-from core.remediation.fix_confirmation import fix_confirmation_condition
+from core.remediation.conditions import code_conditions
 from core.remediation.plan_builder import build_plan
 from core.remediation.selector import RunSnapshot, SelectionResult, select_action
 from core.remediation.state_machine import IncidentStateMachine
@@ -506,16 +505,9 @@ class TriageAgent:
                     f"{selection.action_type.value} recovers the existing failed run.")
                 reason = _claim("c-plan", rationale, ClaimKind.INFERENCE,
                                 cleared.accepted_ids + supporting + (out.rationale_evidence_ids if out else []), by_id)
-                # SPEC L1: an INFERRED cause-cleared basis adds a code-worded condition the approver must acknowledge.
-                basis_condition = inferred_basis_condition([by_id[i] for i in cleared.accepted_ids])
-                plan_conditions = [*rerun.conditions, *([basis_condition] if basis_condition else [])]
-                # SPEC L10: a rerun resting on a fix confirmed by a later run always carries the code-worded
-                # "confirms the fix, not the original interval" condition, naming that run.
-                confirming = next((info["confirming_run"] for info in (by_id[i].metadata.get(LATER_TASK_RUNS)
-                                                                      for i in cleared.accepted_ids)
-                                   if isinstance(info, dict) and isinstance(info.get("confirming_run"), dict)), None)
-                if confirming is not None:
-                    plan_conditions.append(fix_confirmation_condition(confirming))
+                # SPEC L1/L10: an INFERRED basis, or a fix confirmed by a later run, adds a code-worded condition the
+                # approver must acknowledge (the same function re-checks unexecuted plans before approval).
+                plan_conditions = [*rerun.conditions, *code_conditions([by_id[i] for i in cleared.accepted_ids])]
                 plan = build_plan(
                     remediation_id=f"rem-{incident_id}-{cycle}", incident_id=incident_id, investigation_cycle=cycle,
                     selection=selection, reason=reason, supporting_evidence_ids=supporting,
