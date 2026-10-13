@@ -237,7 +237,7 @@ class HealingExecutor:
                 plan, approvals, incident.registration,
                 PolicyContext(incident_id=incident.incident_id, pipeline_id=incident.event.pipeline_id,
                               execution_id=incident.event.execution_id, category=incident.category,
-                              executions_for_incident=self._store.executions_for_incident(plan.incident_id),
+                              executions_for_incident=self._store.executions_for_chain(plan.incident_id),
                               actions_for_dag_last_hour=self._store.actions_for_dag_last_hour(
                                   plan.target.dag_id if plan.target else "", now),
                               halted=self._store.is_halted()),

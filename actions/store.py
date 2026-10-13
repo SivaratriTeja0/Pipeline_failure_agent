@@ -40,6 +40,9 @@ class IncidentRecord(BaseModel):
     evidence: list[EvidenceItem] = Field(default_factory=list)
     # Human fix attestations (user-provided evidence, MEDIUM; never proof), kept for later re-checks.
     attestations: list[EvidenceItem] = Field(default_factory=list)
+    # Re-triage of the same failed run (SPEC Part N): links between an incident and the one it replaced.
+    supersedes: str | None = None
+    superseded_by: str | None = None
 
 
 class ExecutionRecord(BaseModel):
@@ -120,6 +123,23 @@ class HealingStore(ABC):
     # ---------------------------------------------------------------- derived counts
     def executions_for_incident(self, incident_id: str) -> int:
         return sum(1 for e in self.executions() if e.incident_id == incident_id)
+
+    def incident_chain(self, incident_id: str) -> list[str]:
+        """The incident and every incident it supersedes, newest first (SPEC Part N, L6)."""
+        chain: list[str] = []
+        current: str | None = incident_id
+        while current is not None and current not in chain:
+            chain.append(current)
+            try:
+                current = self.get_incident(current).supersedes
+            except StoreError:
+                current = None
+        return chain
+
+    def executions_for_chain(self, incident_id: str) -> int:
+        """Executions across the incident chain: MAX_HEALING_CYCLES is per chain, not per incident (SPEC L6)."""
+        chain = set(self.incident_chain(incident_id))
+        return sum(1 for e in self.executions() if e.incident_id in chain)
 
     def actions_for_dag_since(self, dag_id: str, since: datetime) -> int:
         return sum(1 for e in self.executions() if e.dag_id == dag_id and e.queued_at > since)

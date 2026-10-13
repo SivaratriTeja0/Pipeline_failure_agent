@@ -24,7 +24,9 @@ from adapters.airflow.adapter import AirflowAdapter
 from adapters.airflow.client import AirflowReadClient, AirflowReadConfig
 from adapters.airflow.safe_http import build_guarded_client, client_auth
 from adapters.base.interfaces import AdapterError, RemediationExecutor
+from actions.store import StoreError
 from api.orchestrator import HealingOrchestrator
+from core.evidence.integrity import IntegrityStatus, check_integrity, recorded_digests
 from core.logging_setup import get_logger
 from core.models.auth import Principal
 from core.models.enums import AuditEventType
@@ -227,6 +229,33 @@ class ConnectionManager:
                         "registered_elsewhere": reg is not None and reg.connection_id != connection_id})
         return out
 
+    def _latest(self, incident_ids: list[str]) -> tuple[str | None, str | None, bool]:
+        """The newest incident for a failed run (following superseded_by) and whether an explicit re-triage would
+        open a new one (SPEC Part N). Read-only: nothing is blocked or recorded here."""
+        live = [i for i in incident_ids if not self._is_superseded(i)]
+        if not live:
+            return (incident_ids[0] if incident_ids else None), None, False
+        record = self._c.store.get_incident(live[0])
+        supersedable = {"BLOCKED", "REJECTED", "EXPIRED", "CANCELLED"}
+        return record.incident_id, record.state.value, record.state.value in supersedable or self._unverifiable(record)
+
+    def _is_superseded(self, incident_id: str) -> bool:
+        try:
+            return self._c.store.get_incident(incident_id).superseded_by is not None
+        except StoreError:
+            return True
+
+    def _unverifiable(self, record: Any) -> bool:
+        """A pending plan resting on evidence that fails its integrity check (e.g. legacy data): re-triage blocks it."""
+        status = check_integrity(record.evidence, recorded_digests(self._c.audit.events(record.incident_id)))
+        bad = {i for i, s in status.items() if s is not IntegrityStatus.OK}
+        for remediation_id in record.plan_ids:
+            plan = self._c.store.get_plan(remediation_id)
+            if (plan.execution_status.value == "NOT_EXECUTED" and plan.approval_status.value in ("PENDING", "APPROVED")
+                    and set(plan.cause_cleared_evidence_ids) & bad):
+                return True
+        return False
+
     def failed_runs(self, connection_id: str, *, limit: int, offset: int, per_pipeline: int = 10) -> dict[str, Any]:
         adapter = self.runtime(connection_id).adapter
         incidents: dict[tuple[str, str], list[str]] = defaultdict(list)
@@ -254,5 +283,6 @@ class ConnectionManager:
         for item in items:
             item["failed_tasks"] = sorted(set(item["failed_tasks"]))
             item["incident_exists"] = bool(item["incident_ids"])
+            item["latest_incident_id"], item["latest_state"], item["can_retriage"] = self._latest(item["incident_ids"])
         return {"items": items[offset: offset + limit], "total": len(items), "offset": offset, "limit": limit,
                 "errors": errors, "demo": adapter.is_demo, "read_at": self._c.clock().isoformat()}

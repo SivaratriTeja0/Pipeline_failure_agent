@@ -300,7 +300,10 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
     # ------------------------------------------------------------------ intake (triage + webhook + poller)
 
     def intake(reg: PipelineRegistration, failure: dict[str, Any], manual: list[ManualEvidence],
-               source: str) -> dict[str, Any]:
+               source: str, *, retriage: bool = False) -> dict[str, Any]:
+        """``retriage`` is set only for an explicit, human re-triage (POST /triage, Diagnose). Then a duplicate of an
+        incident with no active plan opens a new incident that supersedes it (SPEC Part N). Webhook and poller
+        intake never supersede, so they cannot undo a person's rejection or a block by re-triaging on every sweep."""
         orch = orchestrator_for(reg)
         adapter = orch.adapter
         payload = {**failure, "environment": reg.environment}
@@ -314,9 +317,21 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
             raise HTTPException(422, "failure payload belongs to a different pipeline")
         with c.lock:
             decision = c.index.classify(event, c.clock())
-            if decision.outcome is not DedupOutcome.NEW:
+            if decision.outcome is not DedupOutcome.NEW and decision.incident_id is not None:
+                head = orch.chain_head(decision.incident_id)  # a SUPERSEDED incident leads to its successor
+                if retriage and decision.outcome is DedupOutcome.DUPLICATE:
+                    outcome = orch.supersede(head, event, reg)
+                    if isinstance(outcome, str):
+                        return {"deduplicated": decision.outcome.value, "incident_id": head, "reason": outcome,
+                                "retriage_refused": True, "source": source}
+                    if outcome is not None:
+                        report = outcome.report
+                        symptoms = {s.claim_id.removeprefix("c-symptom-") for s in report.downstream_symptoms}
+                        c.index.register(report.incident_id, event, c.clock(), symptoms)
+                        return {"incident_id": report.incident_id, "deduplicated": None, "supersedes": head,
+                                "related_incident_ids": [head], "source": source, "report": live_report(report)}
                 c.index.link(decision, event)
-                return {"deduplicated": decision.outcome.value, "incident_id": decision.incident_id,
+                return {"deduplicated": decision.outcome.value, "incident_id": head,
                         "reason": decision.reason, "source": source}
             if manual and isinstance(adapter, GenericAdapter):
                 adapter.upload(event.pipeline_id, event.execution_id, manual)
@@ -491,13 +506,14 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         if (body.failure is None) == (body.airflow_ref is None):
             raise HTTPException(422, "send exactly one of 'failure' or 'airflow_ref'")
         if body.airflow_ref is None:
-            return intake(reg, body.failure or {}, body.manual_evidence, source=f"api:{principal.principal_id}")
+            return intake(reg, body.failure or {}, body.manual_evidence, source=f"api:{principal.principal_id}",
+                          retriage=True)
         ref = body.airflow_ref
         try:
             failure = orchestrator_for(reg).adapter.failure_payload(reg.pipeline_id, ref.dag_run_id, ref.task_id)
         except AdapterError as exc:
             raise HTTPException(409, f"cannot diagnose: {exc}") from exc
-        result = intake(reg, failure, [], source=f"diagnose:{principal.principal_id}")
+        result = intake(reg, failure, [], source=f"diagnose:{principal.principal_id}", retriage=True)
         c.audit.record(incident_id=result["incident_id"] or f"pipeline:{reg.pipeline_id}", actor=principal.audit_actor,
                        event_type=AuditEventType.DIAGNOSE_REQUESTED,
                        payload={"dag_run_id": ref.dag_run_id, "task_id": ref.task_id,

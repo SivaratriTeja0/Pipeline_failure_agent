@@ -1048,14 +1048,21 @@ def page_failed_runs(api: TriageApi) -> None:
                 ui.attention_row(
                     "error", "red", f"{item['pipeline_id']} · {item['dag_run_id']}",
                     ui.badge("failed", label=f"{len(item['failed_tasks'])} failed task(s)", tone_name="red")
-                    + (ui.badge("incident", label="incident open", tone_name="orange") if item["incident_exists"] else "")
+                    + (ui.badge(item.get("latest_state") or "incident",
+                                label=f"incident {item.get('latest_state') or 'open'}") if item["incident_exists"] else "")
                     + f"failed at {html.escape(ui.short_time(item['failed_at']))} UTC · tasks "
                     + html.escape(", ".join(item["failed_tasks"])))
             with actions:
                 for task in item["failed_tasks"]:
                     if item["incident_exists"]:
-                        st.button(f"Open incident ({task})", key=f"open-{item['dag_run_id']}-{task}",
-                                  on_click=go_to, args=("Incident Details", item["incident_ids"][0]), width="stretch")
+                        st.button(f"Open incident ({task})", key=f"open-{item['dag_run_id']}-{task}", on_click=go_to,
+                                  args=("Incident Details", item.get("latest_incident_id") or item["incident_ids"][0]),
+                                  width="stretch")
+                        if item.get("can_retriage"):  # the newest incident has no active plan (SPEC Part N)
+                            st.button(f"Diagnose {task} again", key=f"rediag-{item['dag_run_id']}-{task}",
+                                      icon=":material/restart_alt:", on_click=_diagnose, width="stretch",
+                                      args=(api, item["pipeline_id"], item["dag_run_id"], task),
+                                      help="Opens a new incident with fresh evidence; the old one is marked superseded.")
                     else:
                         st.button(f"Diagnose {task}", key=f"diag-{item['dag_run_id']}-{task}", type="primary",
                                   icon=":material/troubleshoot:", on_click=_diagnose, width="stretch",

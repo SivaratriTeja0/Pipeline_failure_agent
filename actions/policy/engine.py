@@ -52,7 +52,7 @@ class PolicyContext(BaseModel):
     pipeline_id: str
     execution_id: str
     category: FailureCategory | None = None
-    executions_for_incident: int = 0
+    executions_for_incident: int = 0  # across the incident chain (SPEC L6: an incident and those it supersedes)
     actions_for_dag_last_hour: int = 0
     halted: bool = False
 

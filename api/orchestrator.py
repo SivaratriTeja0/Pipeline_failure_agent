@@ -42,6 +42,7 @@ from agent.evidence_pipeline import EvidencePipeline
 from agent.llm_provider import LLMProvider
 from agent.solution import write_solution
 from agent.triage_agent import TriageAgent, TriageContext, TriageResult
+from core.canonical import canonical_hash
 from core.config import Settings
 from core.evidence.conventions import CAUSE_CLEARED_CANDIDATE, FIX_ATTESTATION
 from core.evidence.freshness import FreshnessContext
@@ -156,7 +157,7 @@ class HealingOrchestrator:
     # ------------------------------------------------------------------ intake
 
     def _persist(self, result: TriageResult, event: PipelineFailureEvent, registration: PipelineRegistration,
-                 previous: IncidentRecord | None) -> TriageResult:
+                 previous: IncidentRecord | None, *, supersedes: str | None = None) -> TriageResult:
         report = result.report
         record = IncidentRecord(
             incident_id=report.incident_id, event=event, registration=registration, state=report.incident_state,
@@ -164,7 +165,9 @@ class HealingOrchestrator:
             category=report.failure_category, evidence=report.evidence,
             plan_ids=(previous.plan_ids if previous else []) + ([result.plan.remediation_id] if result.plan else []),
             failed_signatures=previous.failed_signatures if previous else [],
-            attestations=previous.attestations if previous else [])
+            attestations=previous.attestations if previous else [],
+            supersedes=previous.supersedes if previous else supersedes,
+            superseded_by=previous.superseded_by if previous else None)
         self.store.save_incident(record)
         self._record_evidence_digests(report.incident_id)
         if self._report_sink is not None:
@@ -234,6 +237,68 @@ class HealingOrchestrator:
 
     def handle_failure(self, event: PipelineFailureEvent, registration: PipelineRegistration) -> TriageResult:
         return self._persist(self._agent.triage(event, registration), event, registration, None)
+
+    # ------------------------------------------------------------------ re-triage of a failed run (SPEC Part N)
+
+    SUPERSEDABLE = frozenset({IncidentState.BLOCKED, IncidentState.REJECTED, IncidentState.EXPIRED,
+                              IncidentState.CANCELLED})
+
+    def chain_head(self, incident_id: str) -> str:
+        """Follow superseded_by links to the newest incident for this failed run."""
+        seen: set[str] = set()
+        current = incident_id
+        while current not in seen:
+            seen.add(current)
+            successor = self.store.get_incident(current).superseded_by
+            if successor is None:
+                return current
+            current = successor
+        return current
+
+    def _block_unverifiable_open_plans(self, incident: IncidentRecord) -> None:
+        """A pending plan resting on cause-cleared evidence that fails its integrity check is BLOCKED (fail closed)."""
+        trusted = {e.evidence_id for e in self.trusted_evidence(incident.incident_id)}
+        for remediation_id in incident.plan_ids:
+            plan = self.store.get_plan(remediation_id)
+            if (plan.execution_status is not ExecutionStatus.NOT_EXECUTED or plan.action_execution_id is not None
+                    or plan.approval_status not in (ApprovalStatus.PENDING, ApprovalStatus.APPROVED)):
+                continue
+            untrusted = sorted(set(plan.cause_cleared_evidence_ids) - trusted)
+            if not untrusted:
+                continue
+            reason = f"cause-cleared evidence {untrusted} failed its integrity check; superseded by a re-triage"
+            if self.store.save_plan_if_unexecuted(revalidated(plan, execution_status=ExecutionStatus.BLOCKED,
+                                                              block_reason=reason)):
+                self._life.record(incident.incident_id, AuditEventType.EXECUTION_BLOCKED, {"reason": reason},
+                                  remediation_id=remediation_id)
+                self._life.move_if_legal(incident.incident_id, IncidentState.BLOCKED, reason=reason,
+                                         remediation_id=remediation_id)
+
+    def supersede(self, incident_id: str, event: PipelineFailureEvent,
+                  registration: PipelineRegistration) -> TriageResult | str | None:
+        """Explicit re-triage of the same failed run. Returns the new incident's result, a refusal reason (str), or
+        None when the existing incident is still open and the request deduplicates to it."""
+        incident = self.store.get_incident(incident_id)
+        self._block_unverifiable_open_plans(incident)
+        incident = self.store.get_incident(incident_id)
+        if incident.state not in self.SUPERSEDABLE:
+            return None
+        cycle = incident.investigation_cycle + 1
+        if cycle > self.settings.max_healing_cycles:
+            reason = (f"re-triage refused: this failed run has had {incident.investigation_cycle} investigation "
+                      f"cycle(s) (MAX_HEALING_CYCLES={self.settings.max_healing_cycles}); it needs a person")
+            self._life.record(incident_id, AuditEventType.RETRIAGE_REFUSED, {"reason": reason})
+            return reason
+        new_id = "inc-" + canonical_hash([event.platform, event.event_id, "supersedes", incident_id])[:12]
+        ctx = TriageContext(incident_id=new_id, investigation_cycle=cycle,
+                            previously_failed_signatures=frozenset(incident.failed_signatures))
+        result = self._persist(self._agent.triage(event, registration, ctx), event, registration, None,
+                               supersedes=incident_id)
+        self._life.move(incident_id, IncidentState.SUPERSEDED, reason=f"superseded by {new_id} (re-triage)")
+        self.store.save_incident(self.store.get_incident(incident_id).model_copy(update={"superseded_by": new_id}))
+        self._life.record(incident_id, AuditEventType.INCIDENT_SUPERSEDED, {"superseded_by": new_id})
+        self._life.record(new_id, AuditEventType.INCIDENT_SUPERSEDED, {"supersedes": incident_id, "cycle": cycle})
+        return result
 
     # ------------------------------------------------------------------ approval API
 
@@ -336,7 +401,7 @@ class HealingOrchestrator:
         signature = action_signature(plan.action_type, plan.target, plan.task_instances_to_clear)
         incident = incident.model_copy(update={"failed_signatures": [*incident.failed_signatures, signature]})
         self.store.save_incident(incident)
-        cycles = self.store.executions_for_incident(plan.incident_id)
+        cycles = self.store.executions_for_chain(plan.incident_id)  # per incident chain (SPEC L6)
         if cycles >= self.settings.max_healing_cycles:
             self._life.escalate(plan.incident_id, f"recovery failed after {cycles} healing cycle(s) "
                                 f"(MAX_HEALING_CYCLES={self.settings.max_healing_cycles})",

@@ -21,7 +21,8 @@ class IllegalTransitionError(RuntimeError):
 
 
 # Where a plan-terminal state may lead: never back into approval or execution.
-_PLAN_TERMINAL_EXITS = frozenset({S.MANUAL_FIX_REQUIRED, S.RE_INVESTIGATING, S.ESCALATED, S.RESOLVED})
+# SUPERSEDED: a re-triage of the same failed run replaced this incident (Part N); still never approval or execution.
+_PLAN_TERMINAL_EXITS = frozenset({S.MANUAL_FIX_REQUIRED, S.RE_INVESTIGATING, S.ESCALATED, S.RESOLVED, S.SUPERSEDED})
 
 TRANSITIONS: MappingProxyType[IncidentState, frozenset[IncidentState]] = MappingProxyType(
     {
@@ -59,6 +60,7 @@ TRANSITIONS: MappingProxyType[IncidentState, frozenset[IncidentState]] = Mapping
         ),
         S.RESOLVED: frozenset(),
         S.ESCALATED: frozenset({S.RESOLVED}),
+        S.SUPERSEDED: frozenset(),
     }
 )
 

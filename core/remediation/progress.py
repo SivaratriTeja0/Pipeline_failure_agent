@@ -90,6 +90,10 @@ _OUTCOMES: dict[IncidentState, tuple[str, ProgressOutcome]] = {
         title="Your fix is needed", what_happened="The cause needs a change only a person can make (code, data, "
         "configuration or access).", what_you_can_do="Follow the steps on the Solution card, then click "
         "I applied the fix.", tone="info")),
+    S.SUPERSEDED: ("accepted", ProgressOutcome(
+        title="Replaced by a newer diagnosis", what_happened="This failed run was diagnosed again, so a new incident "
+        "replaced this one. Nothing from this incident's plan ran or will run.",
+        what_you_can_do="Open the newer incident for this run.", tone="info")),
     S.AWAITING_FIX_CONFIRMATION: ("accepted", ProgressOutcome(
         title=WAITING_FOR_SUCCESSFUL_RUN, what_happened="You said a fix was applied. The agent is waiting for "
         "Airflow to show a newer, successful run of the failed task. Until then the fix is unproven.", what_you_can_do="Trigger a test run of this task in Airflow (this agent cannot "
@@ -110,7 +114,7 @@ _STAGE_EVENTS: dict[str, tuple[AuditEventType, ...]] = {
 }
 _FAILED_STATES = frozenset({S.BLOCKED, S.REJECTED, S.EXPIRED, S.CANCELLED, S.ESCALATED})
 _TERMINAL = frozenset({S.RESOLVED, S.ESCALATED, S.BLOCKED, S.REJECTED, S.EXPIRED, S.CANCELLED,
-                       S.NO_ACTION_REQUIRED, S.MANUAL_FIX_REQUIRED})
+                       S.NO_ACTION_REQUIRED, S.MANUAL_FIX_REQUIRED, S.SUPERSEDED})
 
 
 # Policy block reasons (actions/policy) that mean "healing is switched off", not "something is wrong".

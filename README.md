@@ -651,6 +651,13 @@ a note).
 - **What the approver sees.** The rerun plan always carries a condition, written by code, that must be ticked:
   "The later run `<id>` (`<type>`, `<date source> <date>`) confirms the fix, not the original interval
   (`<date source> <failed run's date>`); re-running the failed run processes that interval again."
+- **Diagnosing a run again (SPEC Part N).** If the newest incident for a failed run is BLOCKED, REJECTED, EXPIRED or
+  CANCELLED (for example healing was off, or the plan was rejected), **Diagnose again** on Failed Runs (or
+  `POST /triage`) opens a new incident with freshly collected evidence. The old incident is marked SUPERSEDED and
+  linked to the new one, and its plan never runs. Any other incident for the run still opens as before. A pending
+  plan resting on evidence that fails its integrity check is blocked first. The healing-cycle limit counts across
+  the chain, so with the default `MAX_HEALING_CYCLES=2` a run can be re-diagnosed once; after that the agent refuses
+  and a person takes over. The webhook and poller never do this, so they cannot undo a rejection on every sweep.
 - **REFUTED** means the same error appeared again. **UNCONFIRMED** means nothing new. In both cases the incident stays
   in `AWAITING_FIX_CONFIRMATION`, shows what was checked and what is still unknown, and offers **Re-check**. Nothing
   runs.

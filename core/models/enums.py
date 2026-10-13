@@ -315,6 +315,7 @@ class IncidentState(str, Enum):
     NO_ACTION_REQUIRED = "NO_ACTION_REQUIRED"
     MANUAL_FIX_REQUIRED = "MANUAL_FIX_REQUIRED"
     AWAITING_FIX_CONFIRMATION = "AWAITING_FIX_CONFIRMATION"
+    SUPERSEDED = "SUPERSEDED"  # replaced by a newer incident for the same failed run (Part N); terminal
 
 
 class AuditEventType(str, Enum):
@@ -358,6 +359,8 @@ class AuditEventType(str, Enum):
     VERIFICATION_FAILED = "VERIFICATION_FAILED"
     VERIFICATION_INCONCLUSIVE = "VERIFICATION_INCONCLUSIVE"
     INCIDENT_ESCALATED = "INCIDENT_ESCALATED"
+    INCIDENT_SUPERSEDED = "INCIDENT_SUPERSEDED"  # re-triage replaced an incident with no active plan (Part N)
+    RETRIAGE_REFUSED = "RETRIAGE_REFUSED"  # re-triage refused: the incident chain reached MAX_HEALING_CYCLES
     FIX_APPLIED = "FIX_APPLIED"
     MANUAL_CLOSE = "MANUAL_CLOSE"
     HEALING_HALTED = "HEALING_HALTED"
