@@ -74,7 +74,7 @@ from core.models.reads import ReadRequest, ReadStatus
 from core.models.report import UniversalTriageReport
 from core.taxonomy.categories import FailureCategory
 from core.remediation.audit import AuditLog
-from core.remediation.conditions import current_conditions
+from core.remediation.conditions import current_conditions, describe_changes
 from core.remediation.fix_confirmation import FixCheck, FixVerdict, assess_fix
 from core.remediation.selector import FAILED, action_signature
 from core.remediation.solution_card import build_solution_card, fix_type_for
@@ -239,10 +239,13 @@ class HealingOrchestrator:
 
     def approve(self, remediation_id: str, principal: Principal | None, body: Mapping[str, Any], *,
                 execute: bool = True) -> HealingOutcome:
+        before = self.store.get_plan(remediation_id)
         if self._regenerate_if_outdated(remediation_id):
             plan = self.store.get_plan(remediation_id)
-            raise StaleViewError(f"the plan was regenerated with the current conditions (version {plan.plan_version}); "
-                                 "review it and approve again")
+            raise StaleViewError(
+                f"The plan was regenerated with the current conditions (version {plan.plan_version}; your approval "
+                f"was not recorded). {describe_changes(before.conditions, plan.conditions)} Review the new version "
+                "and approve it if it is still right.")
         outcome = self.approvals.approve(remediation_id, principal, body)
         plan = outcome.plan
         if outcome.complete and execute:

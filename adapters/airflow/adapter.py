@@ -54,8 +54,9 @@ AIRFLOW_READ_CAPABILITIES = frozenset(
 )
 _MAX_LOGS_PER_READ = 3
 _MAX_LATER_FAILURE_LOGS = 2
-_LATER_TASK_READ_LIMIT = 25  # later instances of the failed task read (stated in the INFERRED condition)
-_MAX_LATER_RUNS = 10  # later successes whose run is read to compare dates (SPEC L10), newest first
+# At most this many later runs of the failed task are read (SPEC L1/L10). The same bound covers the date check of
+# their successes, and it is the number the INFERRED condition states.
+_LATER_TASK_READ_LIMIT = 25
 _FAILED = ("failed",)
 
 
@@ -277,9 +278,10 @@ class AirflowAdapter(PipelineAdapter):
         if not later:
             return None, checked
         # SPEC L10: a later success counts only if its run's date is on or after the failed run's, compared like
-        # with like. Each run is read once (GET, bounded); a run that cannot be read has an unreadable date.
+        # with like. The run of each later success read above (at most _LATER_TASK_READ_LIMIT) is read once (GET);
+        # a run that cannot be read has an unreadable date.
         failed_run = self._run_dates(req.pipeline_id, req.execution_id)
-        newest = sorted(finished, key=lambda ti: ti.end_date or failed_ti.end_date, reverse=True)[:_MAX_LATER_RUNS]
+        newest = sorted(finished, key=lambda ti: ti.end_date or failed_ti.end_date, reverse=True)
         runs = {ti.dag_run_id: self._run_dates(req.pipeline_id, ti.dag_run_id) for ti in newest}
         successes: list[AirflowTaskInstance] = []
         not_counted: list[dict[str, Any]] = []
@@ -296,9 +298,6 @@ class AirflowAdapter(PipelineAdapter):
             else:
                 not_counted.append({"dag_run_id": ti.dag_run_id, "run_type": run.run_type if run else None,
                                     "reason": comparison.reason})
-        not_counted += [{"dag_run_id": ti.dag_run_id, "run_type": None,
-                         "reason": f"not checked: only the newest {_MAX_LATER_RUNS} later successes are read"}
-                        for ti in finished if ti not in newest]
         failures = sorted((ti for ti in later if ti.state == "failed"), key=lambda ti: ti.end_date or failed_ti.end_date,
                           reverse=True)
         failure_signals = []

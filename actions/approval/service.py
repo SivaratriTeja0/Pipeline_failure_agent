@@ -34,7 +34,7 @@ from core.models.enums import (
     Role,
 )
 from core.models.remediation import HASH_PATTERN, ApprovalRecord, PlanCondition, RemediationPlan, compute_plan_hash
-from core.remediation.conditions import CODE_CONDITION_RULES
+from core.remediation.conditions import CODE_CONDITION_RULES, condition_changes
 from core.remediation.audit import AuditLog
 from core.remediation.hashing import revise_plan
 from core.remediation.risk import compute_risk_level, required_approvals
@@ -370,7 +370,9 @@ class ApprovalService:
         self._life.record(plan.incident_id, AuditEventType.PLAN_REVISED,
                           {"from_version": plan.plan_version, "to_version": revised.plan_version,
                            "old_hash": compute_plan_hash(plan), "new_hash": compute_plan_hash(revised),
-                           "fields": ["conditions"], "reason": reason}, remediation_id=plan.remediation_id)
+                           "fields": ["conditions"], "reason": reason,
+                           "changes": condition_changes(plan.conditions, revised.conditions)},
+                          remediation_id=plan.remediation_id)
         self._life.record(plan.incident_id, AuditEventType.APPROVAL_VOIDED,
                           {"voided_approval_ids": voided, "reason": "conditions regenerated"},
                           remediation_id=plan.remediation_id)

@@ -644,7 +644,7 @@ a note).
   does a full re-investigation run. It may propose a rerun of the original failed run, at MEDIUM remediation confidence
   at most, and that rerun goes through the normal approval path.
 - **The later run's date must be on or after the failed run's (SPEC L10).** The agent reads each later run's id,
-  type and date, read-only and limited to the newest 10. Dates are compared like with like: logical date with
+  type and date, read-only, for at most 25 later runs of the task (the same window the inferred-basis condition states). Dates are compared like with like: logical date with
   logical date, or, when Airflow 3 gives a manual run no logical date, `run_after` with `run_after`. A backfill of
   an older interval, a manual run with an older date, or a run whose date can't be read **does not count**, and the
   re-check names the run and the reason.
