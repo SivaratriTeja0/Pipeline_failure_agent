@@ -57,7 +57,8 @@ class ExecutionRecord(BaseModel):
 class HealingStore(ABC):
     # ---------------------------------------------------------------- incidents
     @abstractmethod
-    def save_incident(self, record: IncidentRecord) -> None: ...
+    def save_incident(self, record: IncidentRecord) -> None:
+        """Save the incident. Evidence is append-only per evidence id: the first stored version is kept."""
 
     @abstractmethod
     def get_incident(self, incident_id: str) -> IncidentRecord: ...
@@ -149,7 +150,15 @@ class InMemoryHealingStore(HealingStore):
 
     def save_incident(self, record: IncidentRecord) -> None:
         with self._lock:
-            self._incidents[record.incident_id] = record.model_copy(deep=True)
+            # Evidence is append-only per id, as in the SQL store: the first stored version of an item is kept.
+            existing = self._incidents.get(record.incident_id)
+            evidence = list(existing.evidence) if existing is not None else []
+            known = {e.evidence_id for e in evidence}
+            for item in record.evidence:
+                if item.evidence_id not in known:
+                    known.add(item.evidence_id)
+                    evidence.append(item)
+            self._incidents[record.incident_id] = record.model_copy(update={"evidence": evidence}, deep=True)
 
     def get_incident(self, incident_id: str) -> IncidentRecord:
         with self._lock:

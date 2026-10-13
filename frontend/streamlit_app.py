@@ -831,7 +831,8 @@ def remediation_panel(api: TriageApi, view: dict[str, Any], may_approve: bool, a
                 ui.section("Why the cause is considered cleared", "fact_check",
                            "DIRECT observes the failed task or its exact dependency; INFERRED is capped at MEDIUM")
                 st.dataframe([{"evidence": c["evidence_id"], "basis": c["basis"], "reliability": c["reliability"],
-                               "what was observed": c["description"]} for c in view["cause_cleared"]],
+                               "stored copy": c.get("integrity", "-"), "what was observed": c["description"]}
+                              for c in view["cause_cleared"]],
                              width="stretch", hide_index=True)
         with right:
             ui.section("Preconditions", "rule")

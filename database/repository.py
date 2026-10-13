@@ -480,7 +480,14 @@ class Repository:
             s.flush()
             return row.id
 
+    # The only report fields a person may change after triage (feedback). Evidence, the plan and every computed
+    # verdict in a stored report are never rewritten.
+    REPORT_FEEDBACK_FIELDS = frozenset({"feedback_status", "actual_root_cause", "human_note"})
+
     def update_latest_report(self, incident_id: str, **fields: Any) -> UniversalTriageReport | None:
+        refused = set(fields) - self.REPORT_FEEDBACK_FIELDS
+        if refused:
+            raise ValueError(f"report fields {sorted(refused)} cannot be changed after triage")
         with self._db.session() as s:
             row = s.scalars(select(ReportRow).where(ReportRow.incident_id == incident_id)
                             .order_by(ReportRow.id.desc()).limit(1)).first()

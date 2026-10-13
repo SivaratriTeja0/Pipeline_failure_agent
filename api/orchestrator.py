@@ -38,6 +38,13 @@ from agent.triage_agent import TriageAgent, TriageContext, TriageResult
 from core.config import Settings
 from core.evidence.conventions import CAUSE_CLEARED_CANDIDATE, FIX_ATTESTATION
 from core.evidence.freshness import FreshnessContext
+from core.evidence.integrity import (
+    EVIDENCE_DIGESTS,
+    IntegrityStatus,
+    check_integrity,
+    evidence_digest,
+    recorded_digests,
+)
 from core.models.auth import Principal
 from core.models.base import utcnow
 from core.models.enums import (
@@ -151,6 +158,7 @@ class HealingOrchestrator:
             failed_signatures=previous.failed_signatures if previous else [],
             attestations=previous.attestations if previous else [])
         self.store.save_incident(record)
+        self._record_evidence_digests(report.incident_id)
         if self._report_sink is not None:
             self._report_sink(report)
         self._solution_card(result)
@@ -319,13 +327,35 @@ class HealingOrchestrator:
             "attempt_number": ti.try_number, "failure_time": ti.end_date, "end_time": ti.end_date,
             "metadata": {**event.metadata, "try_number": ti.try_number}})
 
+    # ------------------------------------------------------------------ stored-evidence integrity (SPEC L1)
+
+    def _record_evidence_digests(self, incident_id: str) -> None:
+        """Record, in the hash-chained audit log, a digest of each stored evidence item not yet recorded."""
+        stored = self.store.get_incident(incident_id).evidence
+        known = recorded_digests(self.audit.events(incident_id))
+        new = {e.evidence_id: evidence_digest(e) for e in stored if e.evidence_id not in known}
+        if new:
+            self._life.record(incident_id, AuditEventType.EVIDENCE_STORED, {EVIDENCE_DIGESTS: new})
+
+    def trusted_evidence(self, incident_id: str) -> list[EvidenceItem]:
+        """Stored evidence whose content still matches the digest recorded when it was stored. Anything edited in
+        the database, or stored before digests were recorded, is left out (fail closed) and the audit says so."""
+        stored = self.store.get_incident(incident_id).evidence
+        status = check_integrity(stored, recorded_digests(self.audit.events(incident_id)))
+        bad = {i: s.value for i, s in status.items() if s is not IntegrityStatus.OK}
+        if bad:
+            self._life.record(incident_id, AuditEventType.EVIDENCE_INTEGRITY_FAILED,
+                              {"evidence_ids": sorted(bad), "status": bad, "action": "excluded"})
+        return [e for e in stored if e.evidence_id not in bad]
+
     def _reinvestigate(self, incident: IncidentRecord, event: PipelineFailureEvent,
                        attestations: list[EvidenceItem]) -> TriageResult:
         ctx = TriageContext(
             incident_id=incident.incident_id, investigation_cycle=incident.investigation_cycle + 1,
             start_state=IncidentState.RE_INVESTIGATING,
             previously_failed_signatures=frozenset(incident.failed_signatures),
-            evidence_after=event.failure_time, historical_evidence=incident.evidence, attestations=attestations)
+            evidence_after=event.failure_time, historical_evidence=self.trusted_evidence(incident.incident_id),
+            attestations=attestations)
         result = self._agent.triage(event, incident.registration, ctx)
         self._persist(result, event, incident.registration, incident)
         if result.report.incident_state is IncidentState.BLOCKED and incident.failed_signatures:

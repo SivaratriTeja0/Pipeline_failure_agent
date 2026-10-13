@@ -39,6 +39,7 @@ from api.container import AppContainer
 from api.metrics import CONTENT_TYPE, render_metrics
 from api.webhooks import SIGNATURE_HEADER, verify_webhook
 from core.evidence.conventions import BASIS_INFERRED, cause_cleared_basis
+from core.evidence.integrity import IntegrityStatus, check_integrity, recorded_digests
 from core.incidents.dedup import DedupOutcome
 from core.logging_setup import get_logger
 from core.models.auth import Principal
@@ -251,13 +252,24 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         orch = c.orchestrator("airflow") or c.orchestrator("generic")
         required = orch.approvals.required(plan) if orch else 1
         approvals = c.store.approvals_for(plan.remediation_id)
-        # SPEC L1: show the approver why the cause is considered cleared, with each item's basis.
-        report = c.repo.latest_report(plan.incident_id)
-        by_id = {e.evidence_id: e for e in report.evidence} if report is not None else {}
-        cause_cleared = [{"evidence_id": i, "basis": cause_cleared_basis(by_id[i].metadata) if i in by_id else
-                          BASIS_INFERRED, "reliability": by_id[i].reliability.value if i in by_id else None,
-                          "description": by_id[i].description if i in by_id else "(evidence not found)"}
-                         for i in plan.cause_cleared_evidence_ids]
+        # SPEC L1: show the approver why the cause is considered cleared, with each item's basis. Read from the
+        # evidence store and checked against the digest recorded when it was stored; anything not verified is shown
+        # as such and never as DIRECT.
+        try:
+            stored = c.store.get_incident(plan.incident_id).evidence
+        except StoreError:
+            stored = []
+        by_id = {e.evidence_id: e for e in stored}
+        integrity = check_integrity(stored, recorded_digests(c.audit.events(plan.incident_id)))
+        cause_cleared = []
+        for i in plan.cause_cleared_evidence_ids:
+            item, status = by_id.get(i), integrity.get(i, IntegrityStatus.NOT_RECORDED)
+            trusted = item is not None and status is IntegrityStatus.OK
+            cause_cleared.append({
+                "evidence_id": i, "integrity": status.value if item is not None else "NOT_FOUND",
+                "basis": cause_cleared_basis(item.metadata) if trusted else BASIS_INFERRED,
+                "reliability": item.reliability.value if item is not None else None,
+                "description": item.description if item is not None else "(evidence not found)"})
         return {"plan": plan.model_dump(mode="json"), "server_plan_hash": compute_plan_hash(plan),
                 "cause_cleared": cause_cleared,
                 "approvals_required": required,

@@ -1,5 +1,6 @@
 """Evidence models (spec C2-C4): EvidenceItem, Provenance, StateEvidence."""
 
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
@@ -60,6 +61,11 @@ class EvidenceItem(StrictModel):
     @classmethod
     def _read_only(cls, value: Any) -> Any:
         return freeze(value)
+
+    def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> "EvidenceItem":
+        """A changed item is a new, validated and frozen item (pydantic's model_copy skips validation)."""
+        copied = super().model_copy(update=update, deep=deep)
+        return type(self).model_validate(copied.model_dump(mode="python"))
 
 
 _CONCRETE_MECHANISMS = frozenset(StateMechanism) - {StateMechanism.NONE, StateMechanism.UNKNOWN}
