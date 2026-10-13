@@ -67,7 +67,7 @@ _OUTCOMES: dict[IncidentState, tuple[str, ProgressOutcome]] = {
         tone="warn")),
     S.ESCALATED: ("verifying", ProgressOutcome(
         title="Needs a person", what_happened="The agent stopped and handed over (for example, recovery failed twice, "
-        "the outcome could not be verified, or this was a DRY_RUN).",
+        "or the outcome could not be verified).",
         what_you_can_do="Read the timeline and evidence, fix what is needed in Airflow yourself, then close the "
         "incident manually.", tone="bad")),
     S.BLOCKED: ("fixing", ProgressOutcome(
@@ -113,8 +113,18 @@ _TERMINAL = frozenset({S.RESOLVED, S.ESCALATED, S.BLOCKED, S.REJECTED, S.EXPIRED
                        S.NO_ACTION_REQUIRED, S.MANUAL_FIX_REQUIRED})
 
 
+# Policy block reasons (actions/policy) that mean "healing is switched off", not "something is wrong".
+_HEALING_OFF_MARKERS = ("HEALING_ENABLED=false", "healing_enabled=false", "healing halted by an administrator",
+                        "not in allowed_actions")
+
+
 def stage_of(state: IncidentState) -> str:
     return _OUTCOMES[state][0]
+
+
+def _healing_off(plan: RemediationPlan | None) -> bool:
+    reason = (plan.block_reason or "") if plan is not None else ""
+    return any(marker in reason for marker in _HEALING_OFF_MARKERS)
 
 
 def _last(events: Sequence[AuditEvent], kinds: tuple[AuditEventType, ...]) -> datetime | None:
@@ -137,17 +147,31 @@ def build_progress(incident_id: str, state: IncidentState, events: Sequence[Audi
             title="Closed manually" if any(e.event_type is E.MANUAL_CLOSE for e in events) else "Resolved",
             what_happened="The incident was closed without a verified automatic recovery.",
             what_you_can_do="Nothing, unless the pipeline fails again.", tone="ok")
-    if dry_run and state is not S.RESOLVED:
+    dry_run = dry_run and state is not S.RESOLVED
+    healing_off = state is S.BLOCKED and _healing_off(plan)
+    if dry_run:
         outcome = ProgressOutcome(
             title="Dry run complete: nothing was changed",
             what_happened="HEALING_EXECUTION_MODE is DRY_RUN, so the agent only recorded which task instances it "
-            "would have cleared.", what_you_can_do="Re-run the tasks yourself in Airflow, or ask an admin to enable "
-            "LIVE mode for this environment.", tone="warn")
+            "would have cleared (see the Remediation tab). Nothing was sent to Airflow. The incident is marked "
+            "ESCALATED only because a person takes it from here; nothing failed.",
+            what_you_can_do="Re-run the tasks yourself in Airflow, or ask an admin to enable LIVE mode for this "
+            "environment.", tone="info")
+    elif healing_off:
+        outcome = ProgressOutcome(
+            title="Healing is turned off: nothing was changed",
+            what_happened="The plan was approved, but automatic healing is switched off, so the agent stopped before "
+            f"contacting Airflow. Reason: {plan.block_reason}.",
+            what_you_can_do="Re-run the failed tasks yourself in Airflow, or ask an admin to turn healing on "
+            "(HEALING_ENABLED, this pipeline's healing switch and its allowed actions) and re-run triage.",
+            tone="warn")
+    elif state is S.BLOCKED and plan is not None and plan.block_reason:
+        outcome = outcome.model_copy(update={"what_happened": f"{outcome.what_happened} Reason: {plan.block_reason}."})
     if state is S.EXECUTION_UNCERTAIN or (plan is not None and plan.execution_status.value == "UNCERTAIN"):
         healthy = False
 
     reached_index = _ORDER.index(reached)
-    failed = state in _FAILED_STATES or dry_run
+    failed = state in _FAILED_STATES and not dry_run
     stages: list[ProgressStage] = []
     for index, key in enumerate(_ORDER):
         at = _last(events, _STAGE_EVENTS[key])
@@ -166,11 +190,22 @@ def build_progress(incident_id: str, state: IncidentState, events: Sequence[Audi
             detail = "fix applied by an engineer (attestation)"
             if state is S.AWAITING_FIX_CONFIRMATION:
                 detail += "; waiting for a successful run"
-        stages.append(ProgressStage(key=key, label=_LABELS[key], status=status, at=at, detail=detail))
+        label = _LABELS[key]
+        # Never leave "Fixing" on screen when no fix ran: say what actually happened instead.
+        if dry_run and key == "fixing":
+            label, status, detail = "Dry run", StageStatus.DONE, "recorded what it would clear; nothing sent"
+        elif dry_run and key in ("verifying", "healthy"):
+            status, at, detail = StageStatus.SKIPPED, None, "not applicable in DRY_RUN"
+        elif healing_off and key == "fixing":
+            label, status, detail = "Not fixed: healing off", StageStatus.SKIPPED, "nothing sent to Airflow"
+        elif state is S.BLOCKED and key == "fixing":
+            label, detail = "Not fixed: blocked", "nothing sent to Airflow"
+        stages.append(ProgressStage(key=key, label=label, status=status, at=at, detail=detail))
     if healthy:
         outcome = ProgressOutcome(title="Healthy", what_happened="The approved tasks were cleared, ran again and "
                                   "succeeded; the run succeeded.", what_you_can_do="Nothing. " + STATE_ONLY_CAVEAT,
                                   tone="ok")
     return Progress(incident_id=incident_id, incident_state=state, stages=stages, outcome=outcome, healthy=healthy,
                     active=state not in _TERMINAL and state is not S.AWAITING_APPROVAL
-                    and state is not S.AWAITING_FIX_CONFIRMATION, verification_caveat=STATE_ONLY_CAVEAT)
+                    and state is not S.AWAITING_FIX_CONFIRMATION, verification_caveat=STATE_ONLY_CAVEAT,
+                    dry_run=dry_run, healing_off=healing_off)

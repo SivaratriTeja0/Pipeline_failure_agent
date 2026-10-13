@@ -136,6 +136,8 @@ class Progress(StrictModel):
     healthy: bool
     active: bool = Field(description="True while the UI should keep polling")
     verification_caveat: str
+    dry_run: bool = Field(default=False, description="The plan ran in DRY_RUN: nothing was sent to Airflow")
+    healing_off: bool = Field(default=False, description="Blocked only because healing is switched off")
 
 
 # --------------------------------------------------------------------------- LLM draft (untrusted prose)
