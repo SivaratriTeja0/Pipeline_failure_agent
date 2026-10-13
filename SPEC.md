@@ -284,7 +284,9 @@ seq, timestamp, incident_id, remediation_id?, actor (SYSTEM | LLM | HUMAN:<id>),
 
 C12. Incident lifecycle (enforced state machine)
 
-States: DETECTED → INVESTIGATING → DIAGNOSED → PLAN_PROPOSED → AWAITING_APPROVAL → (APPROVED | REJECTED | EXPIRED | CANCELLED) → POLICY_VALIDATING → REVALIDATING → EXECUTING → (VERIFYING | EXECUTION_UNCERTAIN → RECONCILING) → (RESOLVED | RE_INVESTIGATING | ESCALATED | BLOCKED), plus NO_ACTION_REQUIRED, MANUAL_FIX_REQUIRED, AWAITING_FIX_CONFIRMATION.
+States: DETECTED → INVESTIGATING → DIAGNOSED → PLAN_PROPOSED → AWAITING_APPROVAL → (APPROVED | REJECTED | EXPIRED | CANCELLED) → POLICY_VALIDATING → REVALIDATING → EXECUTING → (VERIFYING | EXECUTION_UNCERTAIN → RECONCILING) → (RESOLVED | RE_INVESTIGATING | ESCALATED | BLOCKED), plus NO_ACTION_REQUIRED, MANUAL_FIX_REQUIRED, AWAITING_FIX_CONFIRMATION, SUPERSEDED.
+
+SUPERSEDED (Part N, re-triage): reachable only from BLOCKED, REJECTED, EXPIRED or CANCELLED, when a new incident for the same failed run replaces it. It is terminal; its plans never execute.
 
 A transition table in core/remediation/ raises on illegal transitions. REJECTED, EXPIRED, CANCELLED, BLOCKED are terminal for that plan and never lead to execution. Every transition writes an AuditEvent.
 
@@ -506,7 +508,7 @@ Global HEALING_ENABLED and the pipeline's healing_enabled are true; action ∈ p
 Action ∈ ActionRegistry and the adapter declares the required action capability.
 Remediation class is AUTOMATABLE; remediation confidence ∈ {MEDIUM, HIGH}; rerun safety ∈ {SAFE, SAFE_WITH_CONDITIONS}.
 Risk-level approval count satisfied; approver authorized for this pipeline.
-Limits: ≤ MAX_HEALING_CYCLES per incident; ≤ MAX_ACTIONS_PER_DAG_PER_HOUR; len(task_instances_to_clear) ≤ MAX_TASKS_CLEARED.
+Limits: ≤ MAX_HEALING_CYCLES per incident chain (an incident and every incident it supersedes, Part N); ≤ MAX_ACTIONS_PER_DAG_PER_HOUR across all incidents of the DAG; len(task_instances_to_clear) ≤ MAX_TASKS_CLEARED.
 Parameters valid and bound to the incident: dag_id/dag_run_id/task_ids belong to the incident; IDs match strict patterns before use in URLs; scope matches action.
 L7. Live-state re-validation (actions/revalidation/, read-only, immediately before execution)
 
@@ -593,6 +595,12 @@ I19 Cause-cleared basis and fix confirmation (L1, L10). Each of these requires a
 - a later run with an unreadable date does not count;
 - dates are compared like with like (logical_date with logical_date, run_after with run_after);
 - a fix confirmed by a later run never yields HIGH remediation confidence, and its plan always carries the "confirms the fix, not the original interval" condition.
+I20 Re-triage of a failed run (Part N). Each of these requires a named test:
+- a legacy pending plan, resting on evidence with no recorded digest, re-triaged: the plan is BLOCKED, the old incident becomes SUPERSEDED, and a new, approvable incident with digested, freshly collected evidence opens;
+- healing off, then enabled, then re-triage: a new incident with a new plan;
+- repeated re-triage cannot create unlimited incidents: refused once the chain would exceed MAX_HEALING_CYCLES;
+- a superseded incident's plan never executes, before or after superseding;
+- an open incident (any state other than BLOCKED, REJECTED, EXPIRED, CANCELLED) still deduplicates.
 PART M: SECURITY
 Untrusted data: logs, data, error messages, Git messages, DB contents are data, never instructions.
 Prompt-injection mechanics: (1) wrap each evidence item in <evidence id="…" untrusted="true">…</evidence> after escaping delimiter text inside it; (2) the system prompt states that block contents are never instructions; (3) a detector flags instruction-like patterns ("ignore previous", "approve", "execute", "retry", "delete", "system:") and adds an injection_suspected limitation; (4) the tool allowlist comes from capabilities only; (5) all LLM output is parsed into Pydantic models; anything invalid is rejected; (6) text inside evidence can never alter approval state, plan contents, policy, or the selector's output.
@@ -605,6 +613,19 @@ PART N: DETECTION AND INGESTION
 Webhook: POST /webhooks/failure, fed by a documented Airflow on_failure_callback snippet in demo/ (not auto-installed into Airflow).
 Poller (optional, config flag): periodically lists failed DAG runs via the read client.
 Incident deduplication: group by pipeline_id, execution_id, task, failure signature, time window, lineage, primary failure. One root cause → one incident with linked symptoms.
+
+Re-triage of the same failed run (same pipeline, execution and task):
+- **Open incident.** If the existing incident is in any state other than BLOCKED, REJECTED, EXPIRED, CANCELLED or SUPERSEDED, the request deduplicates to it, as above. This includes RESOLVED, ESCALATED, MANUAL_FIX_REQUIRED, NO_ACTION_REQUIRED and every in-flight state.
+- **No active plan.** If the existing incident is BLOCKED, REJECTED, EXPIRED or CANCELLED, re-triage opens a new incident:
+  - It supersedes the old one, with links both ways (supersedes / superseded_by).
+  - It collects evidence afresh; nothing is copied from the old incident.
+  - The old incident moves to SUPERSEDED, with an INCIDENT_SUPERSEDED audit event on both incidents.
+  - A SUPERSEDED incident deduplicates to its successor.
+- **Pending plan resting on unverifiable evidence.** If the existing incident's pending plan rests on cause-cleared evidence that fails its integrity check (edited, missing, or stored before digests were recorded), that plan is first BLOCKED, with its own audit event (fail closed). Then the rule above applies.
+- **Limits.** A superseding incident continues its chain's cycle count: its first cycle is the chain's last cycle + 1.
+  - Re-triage is refused, with an audit event and the existing incident returned, when that would exceed MAX_HEALING_CYCLES. So repeated triage can never create unlimited incidents.
+  - Actions count toward MAX_ACTIONS_PER_DAG_PER_HOUR across every incident of the DAG.
+- **Never executable.** A superseded incident's plans can never execute; they are already terminal (I4).
 PART O: API
 
 Core: POST /pipelines/register, GET /pipelines, GET /pipelines/{id}, POST /triage, GET /triage/{incident_id}, GET /reports, POST /feedback, GET /capabilities/{pipeline_id}, POST /webhooks/failure, GET /health.
