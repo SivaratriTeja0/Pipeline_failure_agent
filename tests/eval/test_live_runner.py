@@ -97,3 +97,13 @@ def test_interactive_mode_supports_only_airflow_2(capsys):
 
     assert runner.main(["--airflow", "3.3.2", "--interactive"]) == 2
     assert "Airflow 2.10.5" in capsys.readouterr().err
+
+
+def test_interactive_session_ends_only_on_done_never_on_a_stray_enter(capsys):
+    from demo.live_test import run_hero_live as runner
+
+    typed = iter(["", "", "yes", "  DONE  "])
+    asked: list[str] = []
+    runner.wait_until_done("Do the steps.", prompt=lambda text: asked.append(text) or next(typed))
+    assert len(asked) == 4 and all("done" in text for text in asked)
+    assert "Do the steps." in capsys.readouterr().out

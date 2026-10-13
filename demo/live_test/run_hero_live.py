@@ -487,6 +487,13 @@ def ask_presenter_password(ask: Callable[[str], str] = getpass.getpass) -> str:
         return first
 
 
+def wait_until_done(message: str, *, prompt: Callable[[str], str] = input) -> None:
+    """Show the steps and wait until the presenter types "done": a stray Enter must never end the session."""
+    print("\n" + "=" * 78 + "\n" + message + "\n" + "=" * 78, flush=True)
+    while prompt("Type done and press Enter when you have finished presenting: ").strip().lower() != "done":
+        pass
+
+
 def interactive_steps_message(target: Target, container: str, run_id: str) -> str:
     return (f"READY. Airflow {target.version} has a failed run; the agent runs in LIVE mode. Do every step yourself:\n"
             f"  Airflow UI (look only): http://127.0.0.1:8080  user admin, password:\n"
@@ -505,7 +512,7 @@ def interactive_steps_message(target: Target, container: str, run_id: str) -> st
             "     publish).\n"
             "  7. Watch the tracker reach Healthy (about a minute), then refresh the Airflow Grid: load try 2 is green.\n"
             "  Do not clear, trigger or mark anything in Airflow yourself (the agent would see the change and stop).\n"
-            "When you have finished presenting, press Enter here: the script checks real Airflow and the request log,\n"
+            "When you have finished presenting, type done here: the script checks real Airflow and the request log,\n"
             "then removes the agent, the UI and (unless --keep) the throwaway Airflow.")
 
 
@@ -533,7 +540,7 @@ def interactive_session(report: Report, ops: AirflowOps, agent: Agent, network: 
     report.step("agent UI started", url=UI)
     httpx.post(f"{RECORDER}/_recorder/reset", timeout=10)
     before = ops.all_task_instances()
-    pause(True, interactive_steps_message(ops.target, container, run_id))
+    wait_until_done(interactive_steps_message(ops.target, container, run_id))
 
     after = ops.all_task_instances()
     log = recorded()

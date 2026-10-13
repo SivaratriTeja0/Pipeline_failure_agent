@@ -506,7 +506,7 @@ For a presentation, add `--pause` (and optionally `--keep`). The run then stops 
 
 Only look while it waits: clearing or triggering anything in Airflow would change the run, and the agent would stop.
 
-To drive the fix yourself through the Streamlit UI instead, use `--interactive` (Airflow 2.10.5 only). After the DAG has failed it starts the agent in LIVE mode and its UI on `http://127.0.0.1:8502`. It asks you to choose a password for the `presenter` principal; the password is typed twice without echo and never stored. The terminal then lists every step (Connect Airflow with `env:` credential references, import, write access, Register Pipeline, Diagnose, Accept & fix) and waits. When you press Enter it checks real Airflow and the request log, writes `demo/live_test/results/interactive-airflow-2.10.5.json`, and tears down. With `--keep`, only the throwaway Airflow is left running.
+To drive the fix yourself through the Streamlit UI instead, use `--interactive` (Airflow 2.10.5 only). After the DAG has failed it starts the agent in LIVE mode and its UI on `http://127.0.0.1:8502`. It asks you to choose a password for the `presenter` principal; the password is typed twice without echo and never stored. The terminal then lists every step (Connect Airflow with `env:` credential references, import, write access, Register Pipeline, Diagnose, Accept & fix) and waits until you type `done` (a stray Enter does not end it). It then checks real Airflow and the request log, writes `demo/live_test/results/interactive-airflow-2.10.5.json`, and tears down. With `--keep`, only the throwaway Airflow is left running.
 
 The runner (`demo/live_test/run_hero_live.py`):
 1. builds the agent image from this checkout and starts the pinned Airflow on `127.0.0.1:8080` only;
