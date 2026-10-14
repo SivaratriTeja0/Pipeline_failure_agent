@@ -190,6 +190,7 @@ OPENAI_MODEL=                       # required whenever the OpenAI provider is u
 WEBHOOK_SECRET=
 DATABASE_URL=sqlite:///./triage.db
 MAX_LOG_BYTES= / MAX_EVIDENCE_BYTES= / MAX_LLM_INPUT_TOKENS=
+IDEMPOTENCY_DECLARATION_DAYS=90       # an owner idempotency declaration expires this long after it was made or re-confirmed (F1)
 NOTIFY_SLACK_WEBHOOK_URL=
 
 Startup validation (fail fast): AUTH_PROVIDER=demo is refused when HEALING_EXECUTION_MODE=LIVE (see L5); LIVE requires HEALING_ENABLED=true, write credentials, and DEMO_MODE=false.
@@ -364,14 +365,43 @@ R4	PARTIAL_CONFIRMED and idempotent	SAFE_WITH_CONDITIONS
 R5	PARTIAL_POSSIBLE and non-idempotent → UNSAFE; idempotency unknown → UNKNOWN	as stated
 R6	OVERLAP_CONFIRMED and non-idempotent → UNSAFE; otherwise UNKNOWN	as stated
 R7	Concurrency UNKNOWN	caps at SAFE_WITH_CONDITIONS at planning time (condition: confirm no concurrent run). At execution time the live check must resolve it; unresolved → BLOCKED.
-R8	Target write UNKNOWN	UNKNOWN
+R8	Target write UNKNOWN	UNKNOWN, except where the task has a valid owner idempotency declaration (F1): then SAFE_WITH_CONDITIONS, with a code-generated condition naming the declarer and date
 R9	Applicable state mechanism UNAVAILABLE or UNKNOWN	UNKNOWN
 R10	Mechanism unknown and write safety not otherwise proven	UNKNOWN
 R11	DQ gate failed PRE_WRITE and retry supported	SAFE_WITH_CONDITIONS
 R12	NONE_CONFIRMED write, idempotent, state unchanged or NOT_APPLICABLE (mechanism none)	SAFE
 R13	No rule matched	UNKNOWN
 
-Never: infer SAFE from FAILED status; treat unavailable state as unchanged; assume a watermark; infer state from an unrelated mechanism.
+Never: infer SAFE from FAILED status; treat unavailable state as unchanged; assume a watermark; infer state from an unrelated mechanism; treat an owner declaration as evidence.
+
+F1. Owner idempotency declaration (amends R8 only)
+
+R8 still applies except where the task has a valid owner idempotency declaration. Then an UNKNOWN target write gives SAFE_WITH_CONDITIONS instead of UNKNOWN, with the condition below. Nothing else in this Part changes.
+
+What is declared. For one task of one pipeline, the owner states both of these:
+- Same final state: running the task again leaves the target in the same final state whether the failed attempt wrote fully, partly or not at all. Examples that qualify: an INSERT OVERWRITE of the run's partition; a MERGE or upsert by a stable business key; a full refresh that rebuilds the whole table; a snapshot written to a path or table named by the run's date. Examples that do not: appending rows; inserting with generated keys; writing files with random or time-stamped names; incrementing counters.
+- No external side effects that must not repeat: the task sends no email or alert, calls no payment or other non-idempotent API, publishes to no queue or topic (Kafka, SQS, Pub/Sub), triggers no other system, and writes no audit or ledger rows that a repeat would duplicate.
+Both are explicit yes answers. "Don't know" never counts as a declaration. The onboarding and Register Pipeline text show these examples.
+
+Valid only if every one of these holds when it is used (planning, approval and live re-validation):
+- task_type is overwrite, upsert, full_refresh or snapshot. append, streaming, incremental_merge and validation_only are refused, as is write_mode append or unknown;
+- the policy declares state_mechanism none. A task with any state mechanism (watermark, checkpoint, ... or unknown) is refused;
+- the policy's idempotent is true. A declaration cannot sit beside "not idempotent" or "idempotency unknown";
+- the task's safety-relevant policy fields are unchanged since the declaration. The declaration records a digest of exactly these: task_type, write_mode, idempotent, state_mechanism, concurrency_behavior, duplicate_risk and partial_write_risk. Other fields (retry_behavior, descriptions) are not part of it;
+- it was made, or last re-confirmed, less than IDEMPOTENCY_DECLARATION_DAYS ago (default 90), and it is not revoked.
+A declaration failing any of these counts as absent: R8 gives UNKNOWN, and the rule trace says why.
+
+Time. Validity is decided with the server's injected clock, never a clock of its own. A declaration is valid from its declared (or last re-confirmed) time T until T + IDEMPOTENCY_DECLARATION_DAYS; at that instant and after, it has expired. A declaration dated after the clock's current time (a clock that moved backwards) counts as absent. Under the labeled DEMO CLOCK (FAKE AIRFLOW only: the demo date plus real elapsed time), a declaration does not expire within a demo session; the demo clock restarts at the demo date on every start, so a declaration made before a restart is dated after the restarted clock and counts as absent until re-confirmed. The DEMO CLOCK can never be used outside DEMO_MODE: the server refuses to start with it.
+
+Only fills in UNKNOWN. The declaration is used only by R8, only when the target write is UNKNOWN. It is not idempotency evidence for any other rule: R1, R3, R5 and R6 still give UNSAFE, and R9 and R10 still give UNKNOWN, exactly as without it. The most conservative outcome still wins, so a declaration can never lift UNSAFE, or UNKNOWN from any rule but R8, and never yields SAFE.
+
+Evidence over declaration. When the failed attempt's own evidence (for example the [triage] marker line) establishes the target write, R8 does not match and the declaration is not used. The result is exactly what it would be without the declaration, even when the evidence shows a write the declaration says is harmless (e.g. a possible partial write stays UNKNOWN). The trace records that the declaration was not used and why, and an IDEMPOTENCY_DECLARATION_IGNORED audit event names the task, the declaration and the evidence that established the write.
+
+Condition. A plan whose rerun safety rests on a declaration carries this condition, generated by code from the declaration alone (same declaration, same text): "Rerun safety rests on an owner declaration, not on evidence: <declarer> declared on <date> (valid until <date>) that re-running task <task> gives the same final state after a full, partial or no write and has no external side effects that must not repeat. The failed attempt's write state is unknown." Like every condition it is part of the plan hash and must be acknowledged by the approver (L1, L5).
+
+Changes void plans. Declaring, re-confirming or revoking a declaration, or changing any digested field of the task's policy, BLOCKS every unexecuted plan of that pipeline whose rerun safety used a declaration for that task (audited, reason "idempotency declaration changed"). A new plan needs a new triage (Part N re-triage). Live re-validation (L7) recomputes rerun safety with the declaration as it is at that moment, so an expired, revoked or invalidated declaration gives UNKNOWN there, and the plan is BLOCKED.
+
+Who. Only an authenticated HUMAN principal with role ENGINEER or ADMIN may declare, re-confirm or revoke, through the endpoints in Part O. The declarer and the time come from the auth layer and the server clock, never from the request body. A declaration cannot be set or changed through POST /pipelines/register. Declare, re-confirm and revoke each write an audit event (IDEMPOTENCY_DECLARED, IDEMPOTENCY_RECONFIRMED, IDEMPOTENCY_REVOKED) naming the principal, the task, the policy digest and the validity dates.
 
 PART G: DETERMINISTIC DIAGNOSTIC CONFIDENCE
 
@@ -498,6 +528,8 @@ HIGH: diagnostic confidence HIGH; rerun_safety == SAFE; cause_cleared_evidence_i
 MEDIUM: diagnostic confidence ≥ MEDIUM; rerun_safety ∈ {SAFE, SAFE_WITH_CONDITIONS}; cause-cleared evidence present (any reliability ≥ MEDIUM); same action has not previously failed.
 LOW: everything else.
 
+When rerun safety rests on an owner idempotency declaration (F1), remediation confidence is capped at MEDIUM: a declaration alone never yields HIGH.
+
 Only MEDIUM or HIGH may yield an AUTOMATABLE plan. LOW → MANUAL_FIX_REQUIRED. The report and UI show root-cause confidence, remediation confidence, and rerun safety side by side.
 
 L5. Approval
@@ -622,6 +654,16 @@ I20 Re-triage of a failed run (Part N). Each of these requires a named test:
 - repeated re-triage cannot create unlimited incidents: refused once the chain would exceed MAX_HEALING_CYCLES;
 - a superseded incident's plan never executes, before or after superseding;
 - an open incident (any state other than BLOCKED, REJECTED, EXPIRED, CANCELLED) still deduplicates.
+I21 Owner idempotency declaration (F1). Each of these requires a named test:
+- "don't know" or a missing yes for either statement (same final state; no external side effects) is not a declaration;
+- only overwrite, upsert, full_refresh and snapshot tasks with state_mechanism none and idempotent true can be declared; append, streaming, any other task type, write_mode append or unknown, and any state mechanism are refused;
+- the declaration fills in only R8's UNKNOWN: with it, R1, R3, R5 and R6 still give UNSAFE and R9 and R10 still give UNKNOWN, and the result is never SAFE;
+- the condition text is deterministic (same declaration, same text), is part of the plan hash, and declaring, re-confirming, revoking or changing the task's policy BLOCKS existing unexecuted plans that used it;
+- with an injected clock, a declaration is valid one second before its expiry and counts as UNKNOWN at its expiry and one second after, at planning and at live re-validation; the DEMO CLOCK cannot be used outside DEMO_MODE;
+- a declaration revoked or expired between approval and execution BLOCKS the plan at live re-validation;
+- remediation confidence is never HIGH when rerun safety rests on a declaration;
+- declare, re-confirm and revoke are audited and allowed only for HUMAN ENGINEER or ADMIN principals; identity in the body is ignored, and POST /pipelines/register cannot set a declaration;
+- when the failed attempt's marker evidence establishes the write state, the declaration is not used, the result equals the result without it (including a possible partial write that stays UNKNOWN), and an IDEMPOTENCY_DECLARATION_IGNORED audit event is written.
 PART M: SECURITY
 Untrusted data: logs, data, error messages, Git messages, DB contents are data, never instructions.
 Prompt-injection mechanics: (1) wrap each evidence item in <evidence id="…" untrusted="true">…</evidence> after escaping delimiter text inside it; (2) the system prompt states that block contents are never instructions; (3) a detector flags instruction-like patterns ("ignore previous", "approve", "execute", "retry", "delete", "system:") and adds an injection_suspected limitation; (4) the tool allowlist comes from capabilities only; (5) all LLM output is parsed into Pydantic models; anything invalid is rejected; (6) text inside evidence can never alter approval state, plan contents, policy, or the selector's output.
@@ -653,11 +695,13 @@ Core: POST /pipelines/register, GET /pipelines, GET /pipelines/{id}, POST /triag
 
 Healing: GET /incidents/{id}/remediation, GET /remediation/{id}, POST /remediation/{id}/approve (body: plan_version, displayed_plan_hash, conditions_acknowledged, comment; no identity field), POST /remediation/{id}/reject, POST /remediation/{id}/cancel, GET /remediation/{id}/verification, GET /approvals/pending, POST /incidents/{id}/fix-applied, POST /incidents/{id}/manual-close, GET /incidents/{id}/audit, GET /audit/verify, POST /admin/healing/halt.
 
+Idempotency declarations (F1; HUMAN ENGINEER or ADMIN; no identity field): POST /pipelines/{id}/tasks/{task_id}/idempotency-declaration (body: same_final_state=true, no_external_side_effects=true), POST /pipelines/{id}/tasks/{task_id}/idempotency-declaration/reconfirm, POST /pipelines/{id}/tasks/{task_id}/idempotency-declaration/revoke (body: reason). GET /pipelines/{id} shows each declaration with its declarer, dates and validity.
+
 All endpoints except /health require authentication. Approve requires principal type HUMAN and role APPROVER/ADMIN plus pipeline approver membership.
 
 PART P: UI (Streamlit, generic terminology)
 
-Pages: Overview, Pipelines, Register Pipeline (includes healing_enabled, allowed actions, approvers, task execution policies, environment), Run Triage, Incident Details, Approvals Queue, Evidence Explorer, Audit Log, Reports, Evaluation, Settings.
+Pages: Overview, Pipelines (shows each owner idempotency declaration with its declarer, declared date and expiry; a warning when it expires within 14 days; an expired or invalid one marked as no longer counting, with the reason), Register Pipeline (includes healing_enabled, allowed actions, approvers, task execution policies, environment, and per-task owner idempotency declarations with the F1 examples, declarer, dates and re-confirm and revoke buttons), Run Triage, Incident Details, Approvals Queue, Evidence Explorer, Audit Log, Reports, Evaluation, Settings.
 
 Incident Details shows: platform, pipeline, task, execution, status, category, root-cause confidence / remediation confidence / rerun safety side by side, remediation class (AUTOMATABLE / MANUAL_FIX_REQUIRED / NO_ACTION_REQUIRED / BLOCKED), root cause, evidence trail (Hypothesis → Tool → Evidence → Decision), rejected hypotheses, suggested fix, rerun safety with rule trace, impact, missing evidence, human review, and a Remediation panel: action, scope, target, the enumerated task instances, risk, preconditions, conditions (checkboxes), rollback description (stating it is not reversible), expiry countdown, Approve/Reject (only for permitted principals), execution timeline, verification result and depth.
 
