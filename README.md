@@ -185,6 +185,8 @@ There are 14 top-level categories:
 
 A deterministic **pre-classifier** maps raw text to a normalized signal (for example, "connection reset" becomes `NETWORK_CONNECTIVITY_FAILURE`). It also produces candidate categories and the evidence that would distinguish between them. It never decides the root cause.
 
+Besides the SPEC Part E signals (schema, authorization including 401 and expired credentials, memory, network, timeout, missing object, quota, data quality, upstream, duplicate key) it recognizes import errors, killed processes (exit code -9 / 137, SIGKILL), full disks, TLS and certificate errors, deadlocks and lock waits, an undefined Airflow `conn_id`, a missing Airflow Variable, lost workers and evicted pods, and zombie tasks. Specific signals are read before generic ones: "Lock wait timeout exceeded" is lock contention, not a network timeout. Out-of-memory kills, full disks, import, TLS, connection and Variable errors are always manual fixes; a lost worker or a zombie task can become an approvable rerun only through the usual cause-cleared, rerun-safety and approval gates.
+
 ## Hypothesis loop
 
 ```mermaid

@@ -24,6 +24,15 @@ SIGNAL_SUBCATEGORY = {
     "DQ_GATE_FAILURE": "rule_violation",
     "UPSTREAM_FAILED": "upstream_failed",
     "DUPLICATE_KEY": "duplicate_keys",
+    "IMPORT_FAILURE": None,
+    "PROCESS_KILLED": "memory",
+    "DISK_FULL": "disk_full",
+    "TLS_FAILURE": "bad_connection_config",
+    "LOCK_CONTENTION": "lock_contention",
+    "UNDEFINED_CONNECTION": "missing_object",
+    "MISSING_VARIABLE": "missing_object",
+    "WORKER_LOST": "node_loss",
+    "ZOMBIE_TASK": "scheduler_issue",
 }
 
 

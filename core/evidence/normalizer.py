@@ -16,13 +16,67 @@ class NormalizedSignal(str, Enum):
     DQ_GATE_FAILURE = "DQ_GATE_FAILURE"
     UPSTREAM_FAILED = "UPSTREAM_FAILED"
     DUPLICATE_KEY = "DUPLICATE_KEY"
+    # Phase 2.2 (Part E, amended)
+    IMPORT_FAILURE = "IMPORT_FAILURE"
+    PROCESS_KILLED = "PROCESS_KILLED"
+    DISK_FULL = "DISK_FULL"
+    TLS_FAILURE = "TLS_FAILURE"
+    LOCK_CONTENTION = "LOCK_CONTENTION"
+    UNDEFINED_CONNECTION = "UNDEFINED_CONNECTION"
+    MISSING_VARIABLE = "MISSING_VARIABLE"
+    WORKER_LOST = "WORKER_LOST"
+    ZOMBIE_TASK = "ZOMBIE_TASK"
     UNRECOGNIZED = "UNRECOGNIZED"
 
 
 # Each pattern covers the Part E phrases plus common real-world spellings of the same signal
 # (Postgres, MySQL, SQL Server, Spark, AWS/S3, Airflow, dbt), so CamelCase exception names and
 # vendor error codes are recognized, not only lowercase prose.
+# Table order matters: normalize() reports signals in this order and the first is the default reading. The specific
+# signals come first, before the generic ones the same line may also match ("Lock wait timeout exceeded" is lock
+# contention, not a network timeout; "Disk quota exceeded" is a full disk, not an API quota).
 _PATTERNS: tuple[tuple[NormalizedSignal, re.Pattern[str]], ...] = (
+    (
+        NormalizedSignal.IMPORT_FAILURE,
+        re.compile(r"\b(?:ImportError|ModuleNotFoundError)\b|no\s+module\s+named\s|cannot\s+import\s+name\s",
+                   re.IGNORECASE),
+    ),
+    (
+        NormalizedSignal.PROCESS_KILLED,
+        re.compile(r"return\s+code\s+-9\b|exit\s+code\s+137\b|\bSIGKILL\b|^\s*Killed\s*$",
+                   re.IGNORECASE | re.MULTILINE),
+    ),
+    (
+        NormalizedSignal.DISK_FULL,
+        re.compile(r"no\s+space\s+left\s+on\s+device|\bENOSPC\b|disk\s+quota\s+exceeded", re.IGNORECASE),
+    ),
+    (
+        NormalizedSignal.TLS_FAILURE,
+        re.compile(r"certificate\s+verify\s+failed|\bCERTIFICATE_VERIFY_FAILED\b|\bSSL(?:CertVerification)?Error\b"
+                   r"|certificate\s+has\s+expired", re.IGNORECASE),
+    ),
+    (
+        NormalizedSignal.LOCK_CONTENTION,
+        re.compile(r"deadlock\s+detected|\bDeadlockDetected\b|could\s+not\s+obtain\s+lock"
+                   r"|lock\s+wait\s+timeout\s+exceeded|\bLockNotAvailable\b", re.IGNORECASE),
+    ),
+    (
+        NormalizedSignal.UNDEFINED_CONNECTION,
+        re.compile(r"conn_id\s+[`'\"]?[\w.-]+[`'\"]?\s+is(?:n'?t|\s+not)\s+defined", re.IGNORECASE),
+    ),
+    (
+        NormalizedSignal.MISSING_VARIABLE,
+        re.compile(r"\bVariable\s+[`'\"]?[\w.-]+[`'\"]?\s+does\s+not\s+exist", re.IGNORECASE),
+    ),
+    (
+        NormalizedSignal.WORKER_LOST,
+        re.compile(r"\bWorkerLostError\b|\bworker\s+(?:was\s+)?lost\b|\bpod\s+\S+\s+(?:was\s+)?evicted\b"
+                   r"|\bpod\s+evicted\b|the\s+node\s+was\s+low\s+on\s+resource", re.IGNORECASE),
+    ),
+    (
+        NormalizedSignal.ZOMBIE_TASK,
+        re.compile(r"detected\s+(?:as\s+)?zombie|\bzombie\s+(?:job|task)\b|killed\s+externally", re.IGNORECASE),
+    ),
     (
         NormalizedSignal.SCHEMA_COLUMN_MISMATCH,
         re.compile(
