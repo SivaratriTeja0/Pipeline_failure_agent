@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from actions.airflow_actions import AirflowActionConfig, build_airflow_executor
+from actions.airflow_actions import AirflowActionConfig, WriteAccessResult, build_airflow_executor, check_write_access
 from adapters.airflow.adapter import AirflowAdapter
 from adapters.airflow.client import AirflowReadClient, AirflowReadConfig
 from adapters.airflow.safe_http import build_guarded_client, client_auth
@@ -29,7 +29,7 @@ from api.orchestrator import HealingOrchestrator
 from core.evidence.integrity import IntegrityStatus, check_integrity, recorded_digests
 from core.logging_setup import get_logger
 from core.models.auth import Principal
-from core.models.enums import AuditEventType
+from core.models.enums import AuditEventType, ExecutionMode
 from core.models.guided import AirflowConnectionView
 from core.remediation.outcome import ended_by_dry_run_only
 from database.repository import ConnectionRepository, StoredConnection
@@ -168,8 +168,9 @@ class ConnectionManager:
                 "demo": self._is_fake(self._stored(connection_id).view.base_url)}
 
     def set_write_credentials(self, connection_id: str, credentials: dict[str, str | None],
-                              principal: Principal) -> AirflowConnectionView:
-        """HUMAN ADMIN only (checked by the route). Separate from the read credentials."""
+                              principal: Principal) -> tuple[AirflowConnectionView, WriteAccessResult]:
+        """HUMAN ADMIN only (checked by the route). Separate from the read credentials; in LIVE, checked with one
+        dry-run preview as the write user before they are stored (SPEC B4)."""
         self._stored(connection_id)
         if not (credentials.get("token") or (credentials.get("username") and credentials.get("password"))):
             raise ConnectionRequestError("write credentials are required: username and password, or a token")
@@ -182,12 +183,62 @@ class ConnectionManager:
             raise ConnectionRequestError("write access must use a different Airflow account from read access (SPEC "
                                          "B4): these credentials are the read account's. Use the account that may "
                                          "only clear task instances.")
-        self.repo.set_write_secret(connection_id, sealed)
-        self._runtimes.pop(connection_id, None)  # rebuilt with an executor on next use
+        check = self._write_check(connection_id, write)
+        refused = check.status == "refused"
         self._c.audit.record(incident_id=f"connection:{connection_id}", actor=principal.audit_actor,
                              event_type=AuditEventType.AIRFLOW_CONNECTED,
-                             payload={"write_credentials": "set", "by": principal.principal_id})
-        return self.view(connection_id)
+                             payload={"write_credentials": "refused" if refused else "set",
+                                      "by": principal.principal_id, "write_check": check.model_dump()})
+        if refused:
+            raise ConnectionRequestError(f"write access refused: {check.detail}. Nothing was stored.")
+        self.repo.set_write_secret(connection_id, sealed)
+        self._runtimes.pop(connection_id, None)  # rebuilt with an executor on next use
+        return self.view(connection_id), check
+
+    def test_write_access(self, connection_id: str, principal: Principal) -> WriteAccessResult:
+        """Test write access (HUMAN ADMIN, checked by the route): the same LIVE-only dry-run preview, on demand."""
+        stored = self._stored(connection_id)
+        if not stored.write_secret:
+            raise ConnectionRequestError("no write access is saved for this connection", status=409)
+        try:
+            write = self.secrets.unseal(stored.write_secret)
+        except SecretStoreError as exc:
+            raise ConnectionRequestError(f"write credentials: {exc}") from exc
+        check = self._write_check(connection_id, write)
+        self._c.audit.record(incident_id=f"connection:{connection_id}", actor=principal.audit_actor,
+                             event_type=AuditEventType.AIRFLOW_CONNECTED,
+                             payload={"write_access_tested": True, "by": principal.principal_id,
+                                      "write_check": check.model_dump()})
+        return check
+
+    def _write_check(self, connection_id: str, write: dict[str, str | None]) -> WriteAccessResult:
+        """SPEC B4: in LIVE only, one dry-run preview as the write user for the latest run of a pipeline imported
+        from this connection. In DRY_RUN nothing but GET is sent to Airflow (I9)."""
+        if self._c.settings.healing_execution_mode is not ExecutionMode.LIVE:
+            return WriteAccessResult(status="not_verified", detail="not verified in DRY_RUN: in DRY_RUN nothing but "
+                                                                   "GET is sent to Airflow")
+        pipelines = sorted((p for p in self._c.repo.list_pipelines() if p.connection_id == connection_id and
+                            p.task_policies), key=lambda p: p.pipeline_id)
+        if not pipelines:
+            return WriteAccessResult(status="not_verified", detail="no pipeline is imported from this connection yet; "
+                                                                   "use Test write access after importing one")
+        pipeline = pipelines[0]
+        try:
+            runs = self.runtime(connection_id).adapter.read_client.list_dag_runs(pipeline.pipeline_id, limit=1)
+        except (AdapterError, ConnectionRequestError, SecretStoreError, UnsafeUrlError, ValueError) as exc:
+            return WriteAccessResult(status="not_verified", dag_id=pipeline.pipeline_id,
+                                     detail=f"could not read the DAG runs to preview: {type(exc).__name__}")
+        if not runs:
+            return WriteAccessResult(status="not_verified", dag_id=pipeline.pipeline_id,
+                                     detail=f"{pipeline.pipeline_id} has no DAG run to preview yet")
+        view = self._stored(connection_id).view
+        http = self._http(view.base_url, write, write=True)
+        try:
+            return check_write_access(AirflowActionConfig(base_url=view.base_url, api_version=view.api_version), http,
+                                      pipeline.pipeline_id, runs[0].dag_run_id, list(pipeline.task_policies))
+        finally:
+            if not self._is_fake(view.base_url):
+                http.close()
 
     def _same_account(self, read_sealed: str, write: dict[str, str | None]) -> bool:
         """True when the write credentials name the read account: the same token, or the same username (case

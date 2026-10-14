@@ -1005,8 +1005,10 @@ def page_connect(api: TriageApi) -> None:
 
     with ui.card("conn-write", danger=True):
         ui.section("Write access for healing", "admin_panel_settings", "HUMAN ADMIN only")
-        st.caption("Separate credentials that may only clear task instances. Without them the agent can diagnose and "
-                   "guide, but never re-run anything. Stored encrypted; never shown again.")
+        st.caption("Separate credentials that may only clear task instances, never the read account. Without them "
+                   "the agent can diagnose and guide, but never re-run anything. Stored encrypted; never shown again. "
+                   "In LIVE, saving them asks Airflow for one dry-run clear preview as the write user (nothing "
+                   "changes), so a user that may not clear is refused here instead of at Accept & fix.")
         conn = _connection_picker(conns, "write-conn")
         with st.form("write-creds", border=False, clear_on_submit=True):
             w_user = st.text_input("Write username")
@@ -1017,6 +1019,22 @@ def page_connect(api: TriageApi) -> None:
                              {"username": w_user or None, "password": w_pass or None, "token": w_token or None})
                 if saved:
                     st.success(saved.get("note", "Saved."))
+                    _show_write_check(saved.get("write_check"))
+        if conn and st.button("Test write access", key="test-write", icon=":material/verified_user:"):
+            _show_write_check(call(api.post, f"/airflow-connections/{conn['connection_id']}/test-write", {}))
+
+
+def _show_write_check(check: dict[str, Any] | None) -> None:
+    """The SPEC B4 write-access check result: verified, or not verified with the reason (refusals are errors)."""
+    if not check:
+        return
+    where = f" ({check['dag_id']}, run {check['dag_run_id']})" if check.get("dag_id") and check.get("dag_run_id") else ""
+    if check["status"] == "verified":
+        st.success(f"Write access verified{where}: {check['detail']}.")
+    elif check["status"] == "refused":
+        st.error(f"Write access refused{where}: {check['detail']}.")
+    else:
+        st.warning(f"Write access not verified: {check['detail']}.")
 
 
 def _diagnose(api: TriageApi, pipeline_id: str, run_id: str, task_id: str) -> None:

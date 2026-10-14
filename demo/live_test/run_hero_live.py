@@ -687,7 +687,11 @@ def main(argv: list[str] | None = None) -> int:
             log = b["log_all"]
             non_get = [e for e in log if e["method"] != "GET"]
             mutating = [e for e in non_get if not (e.get("request") or {}).get("dry_run", False)]
-            listing = [e for e in non_get if (e.get("request") or {}).get("dry_run") is True]
+            # Dry-run previews: the executor's listing (reset_dag_runs=true, just before the clear) and the SPEC B4
+            # write-access check sent once when write access is saved (reset_dag_runs=false).
+            previews = [e for e in non_get if (e.get("request") or {}).get("dry_run") is True]
+            listing = [e for e in previews if e["request"].get("reset_dag_runs") is True]
+            write_checks = [e for e in previews if e["request"].get("reset_dag_runs") is False]
             report.check("LIVE: exactly one mutating request was sent (clearTaskInstances, dry_run=false)",
                          len(mutating) == 1 and mutating[0]["path"].endswith(f"/dags/{DAG_ID}/clearTaskInstances")
                          and mutating[0]["status"] == 200,
@@ -702,9 +706,17 @@ def main(argv: list[str] | None = None) -> int:
                             "include_future": False, "include_past": False, "reset_dag_runs": True}
                 report.check("LIVE: the clear request is exactly the pinned body for the approved tasks in the failed run",
                              {**req, "task_ids": sorted(req.get("task_ids", []))} == expected, req)
-            report.check("LIVE: the only other non-GET request is Airflow's own dry-run listing, just before the clear",
-                         len(listing) == 1 and len(non_get) == 2 and listing[0]["seq"] < mutating[0]["seq"]
-                         if mutating else False, [f"{e['method']} {e['path']} dry_run={e['request'].get('dry_run')}"
+            report.check("LIVE: exactly one write-access check when write access was saved (dry_run=true, "
+                         "reset_dag_runs=false, by the write user, answered 200, before the executor's listing)",
+                         len(write_checks) == 1 and write_checks[0]["user"] == writer[0]
+                         and write_checks[0]["status"] == 200 and bool(listing)
+                         and write_checks[0]["seq"] < listing[0]["seq"],
+                         [f"{e['user']} {e['path']} status={e['status']}" for e in write_checks])
+            report.check("LIVE: the only other non-GET requests are that check and Airflow's own dry-run listing, "
+                         "just before the clear",
+                         len(listing) == 1 and len(non_get) == 3 and listing[0]["seq"] < mutating[0]["seq"]
+                         if mutating else False, [f"{e['method']} {e['path']} dry_run={e['request'].get('dry_run')} "
+                                                  f"reset_dag_runs={e['request'].get('reset_dag_runs')}"
                                                   for e in non_get])
             reader_methods = sorted({e["method"] for e in log if e["user"] == reader[0]})
             writer_requests = sorted({f"{e['method']} {e['path']}" for e in log if e["user"] == writer[0]})

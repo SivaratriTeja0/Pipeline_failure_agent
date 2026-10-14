@@ -101,6 +101,31 @@ class ClearTaskInstancesBody(BaseModel):
     reset_dag_runs: Literal[True] = True
 
 
+class WriteAccessCheckBody(BaseModel):
+    """SPEC B4 write-access check: a preview only. dry_run is fixed to true (and reset_dag_runs to false); a body
+    that says otherwise fails validation, so this check can never change anything in Airflow."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dry_run: Literal[True] = True
+    dag_run_id: str = Field(pattern=RUN_ID_PATTERN)
+    task_ids: list[Annotated[str, Field(pattern=TASK_ID_PATTERN)]] = Field(min_length=1)
+    only_failed: Literal[True] = True
+    only_running: Literal[False] = False
+    include_upstream: Literal[False] = False
+    include_downstream: Literal[False] = False
+    include_future: Literal[False] = False
+    include_past: Literal[False] = False
+    reset_dag_runs: Literal[False] = False
+
+
+class WriteAccessResult(BaseModel):
+    status: Literal["verified", "refused", "not_verified"]
+    detail: str
+    dag_id: str | None = None
+    dag_run_id: str | None = None
+
+
 class TaskInstanceReference(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -151,7 +176,8 @@ class AirflowActionClient:
         self._http = http
         self._prefix = f"/api/{config.api_version}"
 
-    def clear_task_instances(self, dag_id: str, body: ClearTaskInstancesBody) -> list[TaskInstanceReference]:
+    def clear_task_instances(self, dag_id: str,
+                             body: ClearTaskInstancesBody | WriteAccessCheckBody) -> list[TaskInstanceReference]:
         """The single mutating call (or its dry-run). Never retried."""
         if not PIPELINE_ID_RE.match(dag_id):
             raise ValueError(f"invalid dag_id {dag_id!r}")
@@ -233,6 +259,31 @@ class AirflowRemediationExecutor(RemediationExecutor):
                                listing_matches_plan=self._matches(plan, cleared),
                                detail=f"cleared {len(cleared)} task instance(s)",
                                raw_response={"task_instances": _listing(cleared), "request": body.model_dump()})
+
+
+def check_write_access(config: AirflowActionConfig, http: httpx.Client | None, dag_id: str, dag_run_id: str,
+                       task_ids: list[str]) -> WriteAccessResult:
+    """SPEC B4 write-access check: one clearTaskInstances preview (dry_run=true, fixed) as the write user.
+    401/403 = refused; anything else that prevents the check = not verified. Nothing in Airflow changes."""
+    where = {"dag_id": dag_id, "dag_run_id": dag_run_id}
+    try:
+        body = WriteAccessCheckBody(dag_run_id=dag_run_id, task_ids=sorted(set(task_ids)))
+        AirflowActionClient(config, http=http).clear_task_instances(dag_id, body)
+    except ClearRejectedError as exc:
+        if exc.status in (401, 403):
+            reason = ("Airflow rejected the write credentials" if exc.status == 401
+                      else "the write user may not clear task instances in this DAG")
+            return WriteAccessResult(status="refused", detail=f"{reason} ({exc.status})", **where)
+        return WriteAccessResult(status="not_verified", detail=f"Airflow answered {exc.status} to the preview",
+                                 **where)
+    except ClearNotSentError:
+        return WriteAccessResult(status="not_verified", detail="Airflow unreachable; the preview was not sent", **where)
+    except ClearAmbiguousError as exc:
+        return WriteAccessResult(status="not_verified", detail=f"no clear answer to the preview: {exc}", **where)
+    except (ValueError, ValidationError) as exc:
+        return WriteAccessResult(status="not_verified", detail=f"the preview could not be built: {exc}", **where)
+    return WriteAccessResult(status="verified", detail="the write user may clear task instances (dry-run preview; "
+                                                       "nothing changed)", **where)
 
 
 def build_airflow_executor(config: AirflowActionConfig, http: httpx.Client | None = None) -> AirflowRemediationExecutor:

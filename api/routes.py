@@ -815,10 +815,16 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
     @app.put("/airflow-connections/{connection_id}/write-credentials")
     def set_write_credentials(connection_id: str, body: Credentials, principal: Principal = human_admin) -> dict[str, Any]:
         with c.lock:
-            view = c.connections.set_write_credentials(connection_id, body.model_dump(), principal)
-        return {**view.model_dump(mode="json"),
+            view, check = c.connections.set_write_credentials(connection_id, body.model_dump(), principal)
+        return {**view.model_dump(mode="json"), "write_check": check.model_dump(),
                 "note": "Write credentials stored. Healing still needs HEALING_ENABLED, the pipeline's healing switch "
                         "(HUMAN ADMIN) and an approval for every plan."}
+
+    @app.post("/airflow-connections/{connection_id}/test-write")
+    def test_write_access(connection_id: str, principal: Principal = human_admin) -> dict[str, Any]:
+        """SPEC B4: in LIVE, one dry-run clear preview as the write user (nothing changes); in DRY_RUN, not sent."""
+        with c.lock:
+            return c.connections.test_write_access(connection_id, principal).model_dump()
 
     @app.get("/airflow-connections/{connection_id}/dags")
     def connection_dags(connection_id: str, principal: Principal = reader) -> dict[str, Any]:
