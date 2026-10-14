@@ -919,9 +919,20 @@ def _connection_picker(conns: list[dict[str, Any]], key: str) -> dict[str, Any] 
     return by_id[choice]
 
 
+def _saved_then_redraw(message: str, write_check: dict[str, Any] | None = None) -> None:
+    """After a save, redraw the whole page so every card shows the new state (the connection list is drawn before
+    the forms handle their submit); the message survives the redraw and is shown once at the top."""
+    st.session_state["connect_flash"] = (message, write_check)
+    st.rerun()
+
+
 def page_connect(api: TriageApi) -> None:
     ui.page_header("Connect Airflow", "Connect once. The agent only reads; healing needs separate admin-granted "
                    "write access and an approval for every plan.", "link")
+    flash = st.session_state.pop("connect_flash", None)
+    if flash:
+        st.success(flash[0])
+        _show_write_check(flash[1])
     conns = _connections(api)
     left, right = st.columns([3, 2], gap="medium")
     with left, ui.card("conn-list"):
@@ -968,7 +979,8 @@ def page_connect(api: TriageApi) -> None:
                         "username": username or None, "password": password or None, "token": token or None}
                 created = call(api.post, "/airflow-connections", body)
                 if created:
-                    st.success(f"Connected {created['name']} ({created['connection_id']}). Now import its DAGs below.")
+                    _saved_then_redraw(f"Connected {created['name']} ({created['connection_id']}). Now import its "
+                                       "DAGs below.")
 
     if not conns:
         return
@@ -1000,8 +1012,8 @@ def page_connect(api: TriageApi) -> None:
                         done = call(api.post, f"/airflow-connections/{conn['connection_id']}/pipelines",
                                     {"pipeline_id": dag["pipeline_id"], "answers": answers})
                         if done:
-                            st.success(f"Registered {dag['pipeline_id']} (healing off). Its failures now show on "
-                                       "Failed Runs.")
+                            _saved_then_redraw(f"Registered {dag['pipeline_id']} (healing off). Its failures now "
+                                               "show on Failed Runs.")
 
     with ui.card("conn-write", danger=True):
         ui.section("Write access for healing", "admin_panel_settings", "HUMAN ADMIN only")
@@ -1018,8 +1030,7 @@ def page_connect(api: TriageApi) -> None:
                 saved = call(api.put, f"/airflow-connections/{conn['connection_id']}/write-credentials",
                              {"username": w_user or None, "password": w_pass or None, "token": w_token or None})
                 if saved:
-                    st.success(saved.get("note", "Saved."))
-                    _show_write_check(saved.get("write_check"))
+                    _saved_then_redraw(saved.get("note", "Saved."), saved.get("write_check"))
         if conn and st.button("Test write access", key="test-write", icon=":material/verified_user:"):
             _show_write_check(call(api.post, f"/airflow-connections/{conn['connection_id']}/test-write", {}))
 

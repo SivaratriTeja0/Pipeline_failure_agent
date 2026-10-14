@@ -51,13 +51,17 @@ def demo_env(tmp: Path, **extra: str) -> dict[str, str]:
     return env
 
 
+# Placeholder credentials for Connect Airflow against the built-in FAKE AIRFLOW (DEMO); not secrets.
+UI_AIRFLOW_ENV = {"UI_TEST_AIRFLOW_USERNAME": "ui-reader", "UI_TEST_AIRFLOW_PASSWORD": "ui-only-not-a-secret"}
+
+
 @pytest.fixture(scope="module")
 def api_server(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("api")
     port = free_port()
     log = open(tmp / "api.log", "wb")  # never an unread pipe: a full pipe buffer would block the server
     proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "api.main:app", "--port", str(port)], cwd=REPO,
-                            env=demo_env(tmp), stdout=log, stderr=subprocess.STDOUT)
+                            env=demo_env(tmp, **UI_AIRFLOW_ENV), stdout=log, stderr=subprocess.STDOUT)
     url = f"http://127.0.0.1:{port}"
     try:
         wait_for(f"{url}/health")
@@ -211,6 +215,25 @@ def test_connect_airflow_and_failed_runs_pages_render(api_server):
     assert "Airflow URL" in labels and "Password" in labels
     at = app_for(url, "Failed Runs")
     assert not at.exception and "No Airflow connected" in " ".join(m.value for m in at.markdown)
+
+
+def test_a_new_connection_is_listed_right_after_connect(api_server):
+    """Phase 1.3: 'Your connections' used to show the old count until the page changed (it is drawn before the
+    form handles its submit). Now a successful Connect redraws the page and keeps the success message."""
+    url, _ = api_server
+    count = len(httpx.get(f"{url}/airflow-connections", headers={"X-Demo-Principal": "demo-engineer"}).json())
+    at = app_for(url, "Connect Airflow")
+    fields = {ti.label: ti for ti in at.text_input}
+    fields["Name"].set_value("UI list test")
+    fields["Airflow URL"].set_value("http://fake-airflow")
+    fields["Username"].set_value("env:UI_TEST_AIRFLOW_USERNAME")
+    fields["Password"].set_value("env:UI_TEST_AIRFLOW_PASSWORD")
+    next(b for b in at.button if b.label == "Connect").click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    text = " ".join(m.value for m in at.markdown)
+    assert f"{count + 1} connected" in text and "UI list test" in text
+    assert any("Connected UI list test" in s.value for s in at.success)
 
 
 def test_approve_button_hidden_for_viewer_and_approval_through_the_ui(api_server):
