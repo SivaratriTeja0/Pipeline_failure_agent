@@ -44,6 +44,8 @@ LATER_TASK_RUNS = "later_task_runs"
 CAUSE_CLEARED_BASIS = "cause_cleared_basis"
 SHARED_RESOURCE = "shared_resource"
 SAME_TASK_LATER = "same_task_later"
+# Phase 2.5: the duration reading of the failed attempt (core/evidence/duration.py), set by adapter code.
+DURATION_READING = "duration_reading"
 BASIS_DIRECT = "DIRECT"
 BASIS_INFERRED = "INFERRED"
 

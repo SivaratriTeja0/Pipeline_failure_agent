@@ -30,6 +30,7 @@ from core.evidence.conventions import (
     CAUSE_CLEARED_CANDIDATE,
     CAUSE_CLEARED_FOR,
     CONCURRENCY,
+    DURATION_READING,
     LATER_TASK_RUNS,
     MANUAL_FIX_CATEGORIES,
     OBSERVED_TASK_STATES,
@@ -38,6 +39,7 @@ from core.evidence.conventions import (
     TRIAGE_MARKERS,
     parse_marker_values,
 )
+from core.evidence.duration import read_duration
 from core.evidence.log_extraction import extract_log_excerpt
 from core.evidence.normalizer import normalize
 from core.models.base import PIPELINE_ID_RE, RUN_ID_RE, TASK_ID_RE, utcnow
@@ -58,12 +60,23 @@ _MAX_LATER_FAILURE_LOGS = 2
 # their successes, and it is the number the INFERRED condition states.
 _LATER_TASK_READ_LIMIT = 25
 _FAILED = ("failed",)
+# Phase 2.5: the failed attempt's duration is compared with the task in at most this many recent successful runs.
+_DURATION_RUNS = 7
 
 
 def _parse_dt(value: Any) -> datetime | None:
     if value is None or isinstance(value, datetime):
         return value
     return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+
+
+def _seconds(ti: AirflowTaskInstance) -> float | None:
+    """The instance's run time: Airflow's own duration, else end minus start; None when neither is readable."""
+    if ti.duration is not None:
+        return float(ti.duration)
+    if ti.start_date is not None and ti.end_date is not None:
+        return (ti.end_date - ti.start_date).total_seconds()
+    return None
 
 
 def _ti_summary(ti: AirflowTaskInstance) -> dict[str, Any]:
@@ -472,7 +485,7 @@ class AirflowAdapter(PipelineAdapter):
 
         def run() -> list[EvidenceItem]:
             tis = self._instances_for_task(req)
-            return [self._ev(
+            out = [self._ev(
                 req, capability=RC.RUN_HISTORY, tool=tool, key=f"ti:{req.task_id}",
                 source=f"airflow:task_instances:{req.task_id}", category=EvidenceCategory.STATE,
                 description=f"Current state of task {req.task_id} in run {req.execution_id} (orchestrator state)",
@@ -481,8 +494,37 @@ class AirflowAdapter(PipelineAdapter):
                 metadata={"state_kind": "orchestrator_task_state",
                           OBSERVED_TASK_STATES: [{"task_id": ti.task_id, "map_index": ti.map_index,
                                                   "attempt": ti.try_number, "state": ti.state} for ti in tis]})]
+            failed = [ti for ti in tis if ti.state == "failed"]
+            if failed:
+                out.append(self._duration_evidence(req, tool, failed[0]))
+            return out
 
         return self._guard(tool, run)
+
+    def _duration_evidence(self, req: ReadRequest, tool: str, failed_ti: AirflowTaskInstance) -> EvidenceItem:
+        """Phase 2.5 (B-04): how long the failed attempt ran, against the same task in the DAG's most recent
+        successful runs (at most _DURATION_RUNS, one GET each). A run where the task cannot be read is skipped."""
+        recent: list[float] = []
+        compared: list[str] = []
+        for run in self._client.list_dag_runs(req.pipeline_id, limit=_DURATION_RUNS + 1, state=["success"]):
+            if run.dag_run_id == req.execution_id or len(compared) >= _DURATION_RUNS or req.task_id is None:
+                continue
+            try:
+                ti = self._client.get_task_instance(req.pipeline_id, run.dag_run_id, req.task_id)
+            except (AdapterError, ValueError):
+                continue
+            seconds = _seconds(ti)
+            if ti.state == "success" and seconds is not None:
+                recent.append(seconds)
+                compared.append(run.dag_run_id)
+        result = read_duration(failed_seconds=_seconds(failed_ti), operator=failed_ti.operator, recent_seconds=recent)
+        return self._ev(
+            req, capability=RC.RUN_HISTORY, tool=tool, key=f"duration:{req.task_id}",
+            source=f"airflow:task_instances:{req.task_id}:duration", category=EvidenceCategory.RUN_HISTORY,
+            description=f"Duration of task {req.task_id} ({failed_ti.operator or 'operator unknown'}): {result.detail}",
+            value={**result.model_dump(mode="json"), "operator": failed_ti.operator, "compared_run_ids": compared},
+            reliability=Reliability.HIGH, timestamp=failed_ti.end_date, attempt_number=failed_ti.try_number,
+            metadata={DURATION_READING: result.reading.value, "task_id": req.task_id})
 
     def get_pipeline_state(self, req: ReadRequest) -> ReadResult:
         tool = "get_pipeline_state"

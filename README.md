@@ -162,6 +162,23 @@ Ground rules:
 - **Size limits:** huge logs are reduced to the error region, the stack trace and matching signatures, bounded by `MAX_LOG_BYTES` and `MAX_EVIDENCE_BYTES`, with a reference to the original kept.
 - **Masking:** secrets are scrubbed and PII masked (with stable placeholders such as `<EMAIL_1>`) before anything is stored or sent to the LLM.
 
+**Duration of the failed attempt** (`core/evidence/duration.py`). On Airflow, `get_task_state` also compares how long
+the failed attempt ran with the same task in the DAG's 7 most recent successful runs. That is at most 8 GETs, and a
+run where the task cannot be read is skipped. Code records one reading on the evidence item:
+
+| Reading | When |
+|---|---|
+| `SENSOR_WAIT` | The task is a sensor (its operator's name ends in `Sensor`): it waited until it gave up |
+| `LONGER_THAN_USUAL` | It ran at least 2× the median of recent successes, and at least 60 s longer |
+| `USUAL_LENGTH` | It ran about as long as usual |
+| `NO_HISTORY` | Fewer than 3 recent successes to compare with |
+| `UNREADABLE` | Airflow did not report the attempt's duration |
+
+The reading is evidence the investigator weighs. It never decides a category, rerun safety or a plan. A timeout of a
+sensor reads as late upstream data (`UPSTREAM_DEPENDENCY` / `late_arrival`), not as a network failure. Task
+heartbeats are not read: neither Airflow 2's nor Airflow 3's REST API reports a heartbeat per task instance, only
+scheduler, triggerer and job heartbeats, which describe the system now rather than the failed task then.
+
 ## Failure taxonomy
 
 There are 14 top-level categories:

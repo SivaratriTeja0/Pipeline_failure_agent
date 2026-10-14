@@ -74,16 +74,21 @@ def _investigate(ctx: dict[str, Any]) -> dict[str, Any]:
 
     top = signals[0]
     category = top["candidate_categories"][0]
+    subcategory = SIGNAL_SUBCATEGORY.get(top["normalized_signal"])
     signal_ids = [e["id"] for e in evidence if e.get("normalized_signal") == top["normalized_signal"]]
     trace_ids = [e["id"] for e in evidence if e["category"] == "STACK_TRACE"]
     cleared_ids = [e["id"] for e in evidence if e.get("cause_cleared_candidate")]
-    support = list(dict.fromkeys(signal_ids + trace_ids + cleared_ids))
+    # Phase 2.5: a sensor that timed out was waiting for something upstream, as a capable model would read it.
+    sensor_ids = [e["id"] for e in evidence if e.get("duration_reading") == "SENSOR_WAIT"]
+    if top["normalized_signal"] == "TIMEOUT" and sensor_ids and "UPSTREAM_DEPENDENCY" in top["candidate_categories"]:
+        category, subcategory = "UPSTREAM_DEPENDENCY", "late_arrival"
+    support = list(dict.fromkeys(signal_ids + trace_ids + sensor_ids + cleared_ids))
     hypotheses = [{"hypothesis_id": "h1", "category": category,
-                   "subcategory": SIGNAL_SUBCATEGORY.get(top["normalized_signal"]),
+                   "subcategory": subcategory,
                    "statement": f"[MOCK] {top['normalized_signal']} indicates {category}",
                    "supporting_evidence_ids": support, "contradicting_evidence_ids": [],
                    "missing_evidence": [], "status": "CONFIRMED"}]
-    for i, rival in enumerate(top["candidate_categories"][1:], start=2):
+    for i, rival in enumerate([c for c in top["candidate_categories"] if c != category], start=2):
         hypotheses.append({"hypothesis_id": f"h{i}", "category": rival, "subcategory": None,
                            "statement": f"[MOCK] rival explanation: {rival}",
                            "supporting_evidence_ids": [], "contradicting_evidence_ids": [],
@@ -91,7 +96,7 @@ def _investigate(ctx: dict[str, Any]) -> dict[str, Any]:
     return {"action": "conclude", "reasoning": "[MOCK] concluded from top pre-classifier candidate",
             "hypotheses": hypotheses, "tool_call": None, "conclusion": {
                 "root_cause_known": True, "category": category,
-                "subcategory": SIGNAL_SUBCATEGORY.get(top["normalized_signal"]),
+                "subcategory": subcategory,
                 "root_cause": {"text": f"[MOCK] {top['raw_signal']}", "evidence_ids": support},
                 "primary_failure": {"text": f"[MOCK] task {ctx.get('task_id')} failed: {top['raw_signal']}",
                                     "evidence_ids": signal_ids or support},

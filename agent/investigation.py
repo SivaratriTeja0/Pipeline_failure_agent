@@ -18,7 +18,7 @@ from security.prompt_injection import wrap_evidence
 from agent.llm_provider import LLMProvider, LLMRequest, LLMUnavailableError
 from agent.prompts import INVESTIGATOR_SYSTEM, render_context
 from agent.schemas import InvestigatorTurn, LLMConclusion, LLMHypothesis, LLMOutputError, parse_llm_json
-from core.evidence.conventions import CAUSE_CLEARED_CANDIDATE
+from core.evidence.conventions import CAUSE_CLEARED_CANDIDATE, DURATION_READING
 from core.evidence.freshness import FreshnessContext
 from core.logging_setup import get_logger
 from core.models.evidence import EvidenceItem
@@ -53,7 +53,9 @@ class InvestigationOutcome(BaseModel):
 def _evidence_view(item: EvidenceItem) -> dict[str, Any]:
     return {"id": item.evidence_id, "category": item.category.value, "normalized_signal": item.normalized_signal,
             "reliability": item.reliability.value, "temporal_label": item.temporal_label.value,
-            "attempt": item.attempt_number, CAUSE_CLEARED_CANDIDATE: bool(item.metadata.get(CAUSE_CLEARED_CANDIDATE))}
+            "attempt": item.attempt_number, CAUSE_CLEARED_CANDIDATE: bool(item.metadata.get(CAUSE_CLEARED_CANDIDATE)),
+            # Phase 2.5: a deterministic reading set by adapter code, never by the model
+            DURATION_READING: item.metadata.get(DURATION_READING)}
 
 
 class InvestigationLoop:
