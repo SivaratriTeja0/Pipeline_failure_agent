@@ -30,6 +30,7 @@ from core.evidence.conventions import (
     CAUSE_CLEARED_CANDIDATE,
     CAUSE_CLEARED_FOR,
     CONCURRENCY,
+    DECLARED_DEPENDENCY,
     DURATION_READING,
     LATER_TASK_RUNS,
     MANUAL_FIX_CATEGORIES,
@@ -41,11 +42,13 @@ from core.evidence.conventions import (
 )
 from core.evidence.duration import read_duration
 from core.evidence.log_extraction import extract_log_excerpt
+from core.evidence.upstream import UPSTREAM_RUNS_READ, same_date_run
 from core.evidence.normalizer import normalize
 from core.models.base import PIPELINE_ID_RE, RUN_ID_RE, TASK_ID_RE, utcnow
 from core.models.enums import EvidenceCategory, ReadCapability, Reliability
 from core.models.events import PipelineFailureEvent
 from core.models.evidence import EvidenceItem
+from core.models.pipeline import DeclaredDependency
 from core.models.reads import ReadRequest, ReadResult, ReadStatus
 from core.remediation.fix_confirmation import RunDates, compare_run_dates
 from core.remediation.selector import RunSnapshot, TaskInstanceSnapshot
@@ -589,15 +592,100 @@ class AirflowAdapter(PipelineAdapter):
             tis = self._client.list_task_instances(req.pipeline_id, req.execution_id)
             states = [_ti_summary(ti) for ti in tis if ti.task_id in related]
             direction = "upstream" if upstream else "downstream"
-            return [self._ev(
+            out = [self._ev(
                 req, capability=RC.UPSTREAM_STATUS if upstream else RC.DOWNSTREAM_STATUS, tool=tool,
                 key=f"{direction}:{req.task_id}", source=f"airflow:{direction}:{req.task_id}",
                 category=EvidenceCategory.UPSTREAM if upstream else EvidenceCategory.DOWNSTREAM,
                 description=f"{direction.capitalize()} tasks of {req.task_id} in run {req.execution_id}",
                 value={"task_ids": related, "task_instances": states}, reliability=Reliability.HIGH,
                 timestamp=self._clock())]
+            if upstream:
+                failed = next((ti for ti in tis if ti.task_id == req.task_id and ti.state == "failed"), None)
+                out += self._graph_upstream_rerun(req, tool, failed, [ti for ti in tis if ti.task_id in related])
+                out += [self._declared_upstream(req, tool, failed, dep) for dep in req.declared_upstream]
+            return out
 
         return self._guard(tool, run)
+
+    def _graph_upstream_rerun(self, req: ReadRequest, tool: str, failed: AirflowTaskInstance | None,
+                              upstream_tis: list[AirflowTaskInstance]) -> list[EvidenceItem]:
+        """Phase 2.6: an upstream task in the DAG's own graph (a declared dependency, SPEC L1) that succeeded in this
+        same run after the failure, i.e. it was re-run since. DIRECT cause-cleared evidence for an upstream failure."""
+        if failed is None or failed.end_date is None:
+            return []
+        out = []
+        for ti in upstream_tis:
+            if ti.state == "success" and ti.end_date is not None and ti.end_date > failed.end_date:
+                out.append(self._ev(
+                    req, capability=RC.UPSTREAM_STATUS, tool=tool, key=f"upstream-rerun:{ti.task_id}:{ti.map_index}",
+                    source=f"airflow:upstream:{req.task_id}:{ti.task_id}", category=EvidenceCategory.UPSTREAM,
+                    description=(f"Upstream task {ti.task_id} (in the DAG's own graph) succeeded in this run at "
+                                 f"{ti.end_date.isoformat()}, after the failure at {failed.end_date.isoformat()}"),
+                    value=_ti_summary(ti), reliability=Reliability.HIGH, timestamp=ti.end_date,
+                    metadata={CAUSE_CLEARED_CANDIDATE: True, CAUSE_CLEARED_BASIS: BASIS_DIRECT,
+                              CAUSE_CLEARED_FOR: ["UPSTREAM_DEPENDENCY"],
+                              DECLARED_DEPENDENCY: {"dag_id": req.pipeline_id, "task_id": ti.task_id,
+                                                    "declared_by": "dag_graph"}}))
+        return out
+
+    def _declared_upstream(self, req: ReadRequest, tool: str, failed: AirflowTaskInstance | None,
+                           dep: DeclaredDependency) -> EvidenceItem:
+        """Phase 2.6: a dependency declared at registration (SPEC L1). Its run for the same date as the failed run
+        (like with like) is read, GET only; a success after the failure is DIRECT cause-cleared evidence."""
+        name = f"{dep.dag_id}.{dep.task_id}" if dep.task_id else dep.dag_id
+        kind = "task" if dep.task_id else "DAG"
+        found: dict[str, Any] = {"dag_id": dep.dag_id, "task_id": dep.task_id, "declared_by": "registration"}
+        candidate = False
+        observed: datetime | None = None
+        try:
+            this_run = self._client.get_dag_run(req.pipeline_id, req.execution_id)
+            runs = self._client.list_dag_runs(dep.dag_id, limit=UPSTREAM_RUNS_READ)
+            match = same_date_run(
+                RunDates(dag_run_id=this_run.dag_run_id, logical_date=this_run.logical_date,
+                         run_after=this_run.run_after),
+                [RunDates(dag_run_id=r.dag_run_id, run_type=r.run_type, logical_date=r.logical_date,
+                          run_after=r.run_after) for r in runs])
+            by_id = {r.dag_run_id: r for r in runs}
+            if match.run is None:
+                description = f"Declared upstream {kind} {name}: {match.reason}"
+            else:
+                states = []
+                for dates in match.runs:
+                    run = by_id[dates.dag_run_id]
+                    if dep.task_id:
+                        ti = self._client.get_task_instance(dep.dag_id, run.dag_run_id, dep.task_id)
+                        state, end = ti.state, ti.end_date
+                    else:
+                        state, end = run.state, run.end_date
+                    states.append({"dag_run_id": run.dag_run_id, "state": state,
+                                   "end_date": end.isoformat() if end else None})
+                    after = (failed is not None and failed.end_date is not None and end is not None
+                             and end > failed.end_date)
+                    if state == "success" and after and not candidate:
+                        candidate, observed = True, end
+                found.update(date_source=match.date_source, date=match.date, runs=states)
+                first = states[0]
+                when = f"{match.date_source} {match.date}"
+                if candidate:
+                    description = (f"Declared upstream {kind} {name} succeeded for the same {when} "
+                                   f"(at {observed.isoformat() if observed else '?'}), after this failure")
+                elif any(s["state"] == "success" for s in states):
+                    description = (f"Declared upstream {kind} {name} succeeded for the same {when}, but not after "
+                                   "this failure, so it does not show the cause has changed")
+                else:
+                    description = (f"Declared upstream {kind} {name}: for the same {when}, run "
+                                   f"{first['dag_run_id']} is {first['state'] or 'in no state'}")
+        except (AdapterError, ValueError) as exc:
+            description = f"Declared upstream {kind} {name} could not be read: {type(exc).__name__}: {exc}"
+            found["error"] = str(exc)[:300]
+        metadata: dict[str, Any] = {DECLARED_DEPENDENCY: found, CAUSE_CLEARED_CANDIDATE: candidate}
+        if candidate:
+            metadata.update({CAUSE_CLEARED_BASIS: BASIS_DIRECT, CAUSE_CLEARED_FOR: ["UPSTREAM_DEPENDENCY"]})
+        return self._ev(
+            req, capability=RC.UPSTREAM_STATUS, tool=tool, key=f"declared-upstream:{name}",
+            source=f"airflow:declared_upstream:{name}", category=EvidenceCategory.UPSTREAM,
+            description=description, value=found, reliability=Reliability.HIGH,
+            timestamp=observed if candidate else self._clock(), metadata=metadata)
 
     def get_upstream_status(self, req: ReadRequest) -> ReadResult:
         return self._neighbour_status(req, "get_upstream_status", upstream=True)

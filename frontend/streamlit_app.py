@@ -717,14 +717,24 @@ def page_register(api: TriageApi) -> None:
         policies = st.text_area("Task execution policies (JSON: task_id -> policy)",
                                 json.dumps(current.get("task_policies") or POLICY_TEMPLATE, indent=2), height=200,
                                 label_visibility="collapsed")
+        ui.section("Declared upstream dependencies", "account_tree",
+                   "JSON: task_id -> other DAGs (or tasks) it waits for")
+        upstream = st.text_area(
+            "Declared upstream dependencies", json.dumps(current.get("upstream_dependencies") or {}, indent=2),
+            height=110, label_visibility="collapsed",
+            help='e.g. {"wait_for_orders": [{"dag_id": "orders_etl"}]} or [{"dag_id": "orders_etl", "task_id": '
+                 '"export"}]. When that DAG (or task) has since succeeded for the same date as a failed run, the agent '
+                 "counts it as direct evidence the upstream cause cleared. Only declared DAGs are ever read; tasks in "
+                 "this DAG's own graph need no declaration.")
         if st.form_submit_button("Register pipeline", type="primary", icon=":material/check:"):
             try:
                 body = {"pipeline_id": pipeline_id, "pipeline_name": name, "platform": platform,
                         "environment": environment, "healing_enabled": healing, "allowed_actions": actions,
                         "approver_ids": [x.strip() for x in approvers.split(",") if x.strip()],
-                        "task_policies": json.loads(policies or "{}")}
+                        "task_policies": json.loads(policies or "{}"),
+                        "upstream_dependencies": json.loads(upstream or "{}")}
             except ValueError:
-                st.error("Task policies must be valid JSON.")
+                st.error("Task policies and declared upstream dependencies must be valid JSON.")
                 return
             if healing and not actions:
                 st.error("Turning healing on needs at least one allowed action (e.g. RETRY_FAILED_TASK); with none, "

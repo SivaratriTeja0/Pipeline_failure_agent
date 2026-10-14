@@ -46,6 +46,8 @@ SHARED_RESOURCE = "shared_resource"
 SAME_TASK_LATER = "same_task_later"
 # Phase 2.5: the duration reading of the failed attempt (core/evidence/duration.py), set by adapter code.
 DURATION_READING = "duration_reading"
+# Phase 2.6: the declared upstream dependency an UPSTREAM item reports on (core/evidence/upstream.py).
+DECLARED_DEPENDENCY = "declared_dependency"
 BASIS_DIRECT = "DIRECT"
 BASIS_INFERRED = "INFERRED"
 

@@ -62,6 +62,8 @@ class ToolInvoker:
             raise ToolInputError(f"invalid task_id {task_id!r}")
         data = incident.model_dump()
         data.update({k: v for k, v in llm_args.items() if k in LLM_SETTABLE_ARGS})
+        if task_id != incident.task_id:  # declarations belong to the incident's task, never to another one
+            data["declared_upstream"] = []
         try:
             return ReadRequest.model_validate(data)
         except ValidationError as exc:

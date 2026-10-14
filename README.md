@@ -306,8 +306,27 @@ Items can declare which categories they speak to, so a pool success never counts
 
 | Basis | Meaning | Airflow examples | Effect |
 |---|---|---|---|
-| DIRECT | Observes the failed task itself, or the exact thing it depended on | The overlapping run reached a terminal state; the same task succeeded in a later run; an upstream task in the DAG's own graph now succeeded | Can count towards HIGH remediation confidence |
+| DIRECT | Observes the failed task itself, or the exact thing it depended on | The overlapping run reached a terminal state; the same task succeeded in a later run; an upstream task in the DAG's own graph succeeded in the same run after the failure; a declared upstream DAG or task succeeded for the same date after the failure | Can count towards HIGH remediation confidence |
 | INFERRED | Observes something that only shares a resource with the failed task | Other tasks in the same pool succeeded after the failure | Capped at MEDIUM. The plan gets a condition the approver must tick: "The cause is inferred to have cleared from other tasks sharing pool '…'; …", followed by exactly what was read about the failed task itself: that it succeeded in N later run(s) (named), or that no later success was found among the N later runs of it read (at most 25 are read), or that this was not checked |
+
+**Declared upstream dependencies** (`upstream_dependencies` on Register Pipeline, `core/evidence/upstream.py`).
+An owner declares, per task, the other DAGs it waits for, or one task in each, at most 10 per task. Example:
+`{"wait_for_orders": [{"dag_id": "orders_etl", "task_id": "export"}]}`. On `get_upstream_status` the Airflow
+adapter then reads, GET only, the declared DAG's 25 most recent runs. It picks the run for the **same date** as the
+failed run, comparing like with like (logical_date with logical_date, else run_after with run_after), which is
+Airflow's ExternalTaskSensor default.
+- If that run (or the declared task in it) succeeded **after** the failure, the item is a DIRECT, HIGH-reliability
+  cause-cleared candidate. It speaks only to `UPSTREAM_DEPENDENCY`.
+- A success before the failure, a failed or running run, no run for that date, or an upstream that could not be
+  read is recorded as a fact and clears nothing.
+- Upstream tasks in the DAG's own graph need no declaration: one that succeeded in the same run after the failure
+  (it was re-run since) counts the same way.
+- An undeclared DAG is never read. Declarations come only from the registration: the investigator cannot set them,
+  and a tool call about another task carries none.
+- A DAG cannot declare itself.
+- Every other gate still applies: rerun safety, remediation confidence, policy, approval and live re-validation.
+- Runs on different schedules (an upstream at 00:00, this DAG at 01:00) don't share a logical date, so they are not
+  matched. There is no offset setting yet.
 
 A missing or unrecognised basis counts as INFERRED; this covers all Generic-adapter and manual-upload evidence. The condition text is written by code, and the LLM planner cannot reword it. The Remediation panel lists each cause-cleared item with its basis and reliability. Collected evidence is read-only, so a basis or reliability can't change after collection. In storage, evidence is append-only per id, and a content digest of each item is written to the hash-chained audit log when it is first stored (`EVIDENCE_STORED`). Stored evidence that no longer matches its digest, or that has none, is shown as such in the Remediation panel, is never treated as DIRECT, and is left out of a new investigation cycle (`EVIDENCE_INTEGRITY_FAILED`). The chain has no external anchor: someone able to rewrite both the evidence and the whole audit chain would not be detected. Before every approval, and again before execution, the code-generated conditions of an unexecuted plan are recomputed from its verified cause-cleared evidence. A plan whose conditions are missing or out of date (for example, one created before these conditions existed) is revised by the system to a new version, with approvals void, and the approver gets a 409 asking them to review it. A person editing a plan can add conditions, but cannot remove or rewrite the code-generated ones.
 

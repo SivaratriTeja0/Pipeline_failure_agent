@@ -6,6 +6,7 @@ from pydantic import Field
 
 from core.models.base import StrictModel
 from core.models.evidence import EvidenceItem
+from core.models.pipeline import DeclaredDependency
 
 
 class ReadStatus(str, Enum):
@@ -23,6 +24,8 @@ class ReadRequest(StrictModel):
     attempt_number: int | None = Field(default=None, ge=0)
     investigation_cycle: int = Field(default=1, ge=1)
     limit: int = Field(default=5, ge=1, le=25)
+    # Phase 2.6: the task's declared upstream dependencies, from the registration (never from LLM text).
+    declared_upstream: list[DeclaredDependency] = Field(default_factory=list)
 
 
 class ReadResult(StrictModel):

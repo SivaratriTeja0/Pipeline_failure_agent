@@ -549,7 +549,8 @@ class HealingOrchestrator:
         now = self._clock()
         cycle = incident.investigation_cycle + 1
         req = ReadRequest(pipeline_id=event.pipeline_id, execution_id=event.execution_id, task_id=event.task_id,
-                          attempt_number=event.attempt_number, investigation_cycle=cycle)
+                          attempt_number=event.attempt_number, investigation_cycle=cycle,
+                          declared_upstream=incident.registration.declared_upstream(event.task_id))
         freshness = FreshnessContext(pipeline_id=event.pipeline_id, execution_id=event.execution_id,
                                      attempt_number=event.attempt_number, investigation_cycle=cycle, now=now)
         fresh: list[EvidenceItem] = []

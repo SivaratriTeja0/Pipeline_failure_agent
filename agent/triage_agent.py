@@ -246,7 +246,8 @@ class TriageAgent:
         # ---------------------------------------------------------- evidence collection (not counted)
         incident = ReadRequest(pipeline_id=event.pipeline_id, execution_id=event.execution_id,
                                task_id=event.task_id, attempt_number=event.attempt_number,
-                               investigation_cycle=cycle)
+                               investigation_cycle=cycle,
+                               declared_upstream=registration.declared_upstream(event.task_id))
         invoker = ToolInvoker(self._adapter)
         allowlist = set(invoker.allowlist())
         pipeline = EvidencePipeline()
