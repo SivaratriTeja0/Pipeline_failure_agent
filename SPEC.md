@@ -155,8 +155,15 @@ Provider selection (LLM_PROVIDER, deterministic, decided at startup in core/conf
 
 B4. Credential separation
 AIRFLOW_READ_* → AirflowReadClient: GET only. A test asserts it has no code path issuing non-GET requests.
-AIRFLOW_WRITE_* → AirflowActionClient: used only by the executor.
+AIRFLOW_WRITE_* → AirflowActionClient: used only by the executor, and for the write-access check below.
 README documents least-privilege Airflow roles: read-only for the read client; for the action client, only the permission to clear task instances.
+
+Write access must be a different Airflow account from read access: saving write credentials whose token or username (case ignored) matches the read credentials is refused, and so is an env: reference not set on the server.
+
+Write-access check (LIVE only). When an ADMIN saves write credentials, or presses Test write access, and HEALING_EXECUTION_MODE=LIVE, the API sends Airflow, as the write user, one clearTaskInstances request with dry_run=true (fixed in code, never a parameter), only_failed=true, every include_* off and reset_dag_runs=false, for the latest DAG run of a pipeline on that connection. Airflow only lists what it would clear; nothing changes.
+- 401 or 403: the save is refused with the reason (the credentials are wrong, or the user may not clear).
+- No DAG run to preview, or Airflow unreachable: the credentials are saved marked "not verified", with the reason. The executor's own dry-run listing still guards every real clear.
+The request is built only by code in actions/ and is recorded in the audit log without credentials. In DRY_RUN nothing but GET is ever sent to Airflow (I9 unchanged); write access saved there is marked "not verified in DRY_RUN".
 B5. Environment variables (put all in .env.example with safe defaults)
 DEMO_MODE=true
 AUTH_PROVIDER=demo                  # demo | token
