@@ -500,11 +500,14 @@ HIGH risk needs HIGH_RISK_APPROVALS distinct approvers.
 Expiry (expires_at = created + APPROVAL_TTL_MINUTES) is checked at execution time, not only by a sweeper: if now >= expires_at → EXPIRED → BLOCKED.
 Reject and cancel are always available and record a reason. Approval is single-use. Plan edits void approvals.
 Approval can occur only through the authenticated UI/API. Notifications never carry links that approve without authentication.
+A pipeline with healing_enabled=true must list at least one approver in approver_ids. Registration is refused otherwise, and the UI says so before saving.
+Approval is refused, with a clear reason, while the pipeline lists no approvers; this applies to ADMINs too, and nothing is recorded as approved. Reject and cancel stay available.
+An approval record states the authority that allowed it: APPROVER when the principal holds APPROVER and is listed in approver_ids, ADMIN otherwise (an unlisted ADMIN, the break-glass path, which stays allowed). The approval service, policy validation (L6) and live re-validation (L7) apply the same rule, so an approval that was accepted is never then counted as invalid.
 L6. Policy validation (actions/policy/, deterministic)
 
 All must pass, else BLOCKED with block_reason:
 
-Global HEALING_ENABLED and the pipeline's healing_enabled are true; action ∈ pipeline allowed_actions.
+Global HEALING_ENABLED and the pipeline's healing_enabled are true; action ∈ pipeline allowed_actions; the pipeline lists at least one approver (approvers_configured, which also catches registrations saved before L5 required it).
 Action ∈ ActionRegistry and the adapter declares the required action capability.
 Remediation class is AUTOMATABLE; remediation confidence ∈ {MEDIUM, HIGH}; rerun safety ∈ {SAFE, SAFE_WITH_CONDITIONS}.
 Risk-level approval count satisfied; approver authorized for this pipeline.
