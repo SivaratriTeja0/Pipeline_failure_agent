@@ -22,6 +22,9 @@ services:
       # username env:DEMO_AIRFLOW_USERNAME and password env:DEMO_AIRFLOW_PASSWORD so nothing is typed in clear.
       DEMO_AIRFLOW_USERNAME: demo-reader
       DEMO_AIRFLOW_PASSWORD: demo-only-not-a-secret
+      # Write access must be a different account from read access (SPEC B4): use these for "Write access for healing".
+      DEMO_WRITER_USERNAME: demo-writer
+      DEMO_WRITER_PASSWORD: demo-only-not-a-secret-either
     ports:
       - "127.0.0.1:8000:8000"
     volumes:

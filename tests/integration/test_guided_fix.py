@@ -58,11 +58,12 @@ def set_error(api, error_line: str) -> None:
         log["content"] = "\n".join(lines).replace("raise OperationalError(msg)", error_line) + "\n"
 
 
-def guided_api(*, live: bool = True, provider=None, scenario: str = "hero_transient_network"):
+def guided_api(*, live: bool = True, provider=None, scenario: str = "hero_transient_network",
+               env: dict[str, str] | None = None):
     """An API whose pipeline is onboarded through Connect Airflow. LIVE runs reach FAKE AIRFLOW through the
     SSRF-guarded transport under a public-looking name; DRY_RUN runs use the DEMO MODE fake URL."""
-    api = build_api(live=live, scenario=scenario, env={"SECRETS_ENCRYPTION_KEY": KEY}, provider=provider,
-                    url_resolver=public)
+    api = build_api(live=live, scenario=scenario, env={"SECRETS_ENCRYPTION_KEY": KEY, **(env or {})},
+                    provider=provider, url_resolver=public)
     api.container.connections._transport = api.container.fake_read_http._transport
     base = PUBLIC_HOST if live else "http://fake-airflow"
     created = api.post("/airflow-connections", who="human-engineer", json={

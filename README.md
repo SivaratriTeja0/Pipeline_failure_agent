@@ -956,7 +956,10 @@ DRY_RUN and SQLite in a volume. To change settings in the containers deliberatel
 (gitignored). `docker compose --profile demo up --build` also starts FAKE AIRFLOW (DEMO) as its own service; on
 Connect Airflow use the URL `http://fake-airflow:8081`, username `env:DEMO_AIRFLOW_USERNAME` and password
 `env:DEMO_AIRFLOW_PASSWORD` (placeholder values set in the compose file; `fake-airflow` is the only host on the
-SSRF allowlist). The plain URL `http://fake-airflow` (no port) is the API's built-in in-process fake.
+SSRF allowlist). For *Write access for healing* use `env:DEMO_WRITER_USERNAME` and
+`env:DEMO_WRITER_PASSWORD`: write access that reuses the read account (the same references, the same username
+or the same token) is refused when you save it, and so is a reference that is not set on the server.
+The plain URL `http://fake-airflow` (no port) is the API's built-in in-process fake.
 
 **"Not Found" on a page / version warning.** `/health` reports the API build (`api_version`), and the UI warns when it differs from the build it expects. A page saying the API "has no route" means an older API process is still answering on `TRIAGE_API_URL`: stop it and start the API again from this code. Use `python -m uvicorn` and `python -m streamlit`: they keep working if the virtual environment folder is moved, while the `uvicorn.exe` / `streamlit.exe` launchers keep the path they were installed with.
 

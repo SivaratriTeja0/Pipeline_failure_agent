@@ -175,14 +175,31 @@ class ConnectionManager:
             raise ConnectionRequestError("write credentials are required: username and password, or a token")
         try:
             sealed = self.secrets.seal(credentials)
+            write = self.secrets.unseal(sealed)  # a reference not set on the server is refused now, not at Accept
         except SecretStoreError as exc:
-            raise ConnectionRequestError(str(exc)) from exc
+            raise ConnectionRequestError(f"write credentials: {exc}") from exc
+        if self._same_account(self._stored(connection_id).read_secret, write):
+            raise ConnectionRequestError("write access must use a different Airflow account from read access (SPEC "
+                                         "B4): these credentials are the read account's. Use the account that may "
+                                         "only clear task instances.")
         self.repo.set_write_secret(connection_id, sealed)
         self._runtimes.pop(connection_id, None)  # rebuilt with an executor on next use
         self._c.audit.record(incident_id=f"connection:{connection_id}", actor=principal.audit_actor,
                              event_type=AuditEventType.AIRFLOW_CONNECTED,
                              payload={"write_credentials": "set", "by": principal.principal_id})
         return self.view(connection_id)
+
+    def _same_account(self, read_sealed: str, write: dict[str, str | None]) -> bool:
+        """True when the write credentials name the read account: the same token, or the same username (case
+        ignored). Compared in memory only; no value is returned, logged or shown."""
+        try:
+            read = self.secrets.unseal(read_sealed)
+        except SecretStoreError:
+            return False  # the read side cannot be resolved here; the connection test reports that separately
+        if read.get("token") and read.get("token") == write.get("token"):
+            return True
+        read_user, write_user = read.get("username"), write.get("username")
+        return bool(read_user and write_user and read_user.casefold() == write_user.casefold())
 
     # ------------------------------------------------------------------ runtime
 
