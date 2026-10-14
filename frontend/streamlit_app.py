@@ -1081,6 +1081,8 @@ def page_connect(api: TriageApi) -> None:
         if not data:
             return
         help_text = data.get("questions", {})
+        if data.get("marker_tip"):
+            st.info(data["marker_tip"], icon=":material/edit_note:")
         for dag in data["dags"]:
             status = ("registered" if dag["registered"] else
                       "registered with another connection" if dag["registered_elsewhere"] else "not registered")

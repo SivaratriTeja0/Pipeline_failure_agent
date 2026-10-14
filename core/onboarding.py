@@ -13,6 +13,12 @@ from core.models.guided import TaskAnswers
 from core.models.pipeline import PipelineRegistration
 from core.models.policy import TaskExecutionPolicy
 
+# Phase 2.1a: shown when importing pipelines. Airflow cannot tell whether a failed task wrote to its target.
+MARKER_TIP = ("Airflow cannot tell the agent whether a failed task wrote to its target, so such a task is never "
+              "re-run automatically. To make a task eligible, copy dag_helpers/triage_marker.py into your DAG "
+              "repository and call before_first_write() before the task's first write (and wrap the write in "
+              "writing()). It logs one [triage] line, only where it is true.")
+
 # Why each question matters, shown next to it in the UI.
 QUESTION_HELP: dict[str, str] = {
     "writes": "How the task changes its target decides whether running it twice could duplicate or lose "

@@ -260,7 +260,21 @@ For a DAG-run plan, safety is computed for every primary failure and the most co
 
 ### Rerun-safety marker (for DAG authors)
 
-A retry is blocked as "safety is not proven" (rule R8) when the failed task's log doesn't say whether it wrote to its target. The Solution card then shows this explanation. To make a task eligible for an approved retry, log one marker line per stage, and only when it is true:
+A retry is blocked as "safety is not proven" (rule R8) when the failed task's log doesn't say whether it wrote to its target. The Solution card then shows this explanation. To make a task eligible for an approved retry, log one marker line per stage, and only when it is true.
+
+The easiest way is the one-line helper [dag_helpers/triage_marker.py](dag_helpers/triage_marker.py). Copy it into your DAG repository; it uses the standard library only:
+
+```python
+from triage_marker import before_first_write, writing
+
+def load(**context):
+    before_first_write()          # nothing has been written yet
+    rows = extract()              # a failure here is a safe pre-write failure
+    with writing():               # logs mid_write now, and committed only if the block succeeds
+        write(rows)
+```
+
+Connect Airflow's import screen and the "not proven" Solution card both point to it. The same lines by hand:
 
 ```python
 import logging

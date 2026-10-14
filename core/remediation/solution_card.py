@@ -102,7 +102,10 @@ _NOT_PROVEN_STEP = ("Rerun safety is UNKNOWN: the agent could not prove that re-
 _MARKER_STEP = ("This task's log does not say whether it wrote to its target before failing, and Airflow cannot tell. "
                 "The DAG author can add one log line, printed before any write: \"" + TRIAGE_MARKER_LINE + "\". Log it "
                 "only when it is true (e.g. at the start of the task, before the first write). The agent reads it only "
-                "from the failed attempt's own log; see the README section on the rerun-safety marker.")
+                "from the failed attempt's own log. The one-line helper dag_helpers/triage_marker.py does it: call "
+                "before_first_write() before the first write. For an overwrite, upsert, full refresh or snapshot "
+                "task with no state mechanism, an engineer can instead make an owner idempotency declaration on "
+                "Register Pipeline.")
 _NOT_PROVEN_MANUAL_STEP = ("Until then, check the target data yourself, and re-run the task in Airflow if it is safe "
                            "to do so.")
 

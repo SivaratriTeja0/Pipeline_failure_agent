@@ -55,7 +55,7 @@ from core.models.enums import (
 from core.models.base import RUN_ID_PATTERN, TASK_ID_PATTERN
 from core.models.guided import PlatformLink, SolutionCard, TaskAnswers
 from core.models.pipeline import PipelineRegistration
-from core.onboarding import QUESTION_HELP, OnboardingError, registration_from_answers
+from core.onboarding import MARKER_TIP, QUESTION_HELP, OnboardingError, registration_from_answers
 from core.models.remediation import RemediationPlan, compute_plan_hash
 from core.models.report import UniversalTriageReport
 from core.remediation.audit import verify_audit_chain
@@ -940,7 +940,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         except AdapterError as exc:
             raise HTTPException(502, f"Airflow could not be read: {exc}") from exc
         return {"connection": c.connections.view(connection_id).model_dump(mode="json"), "dags": dags,
-                "questions": QUESTION_HELP}
+                "questions": QUESTION_HELP, "marker_tip": MARKER_TIP}
 
     @app.post("/airflow-connections/{connection_id}/pipelines", status_code=201)
     def onboard_pipeline(connection_id: str, body: OnboardRequest, principal: Principal = engineer) -> dict[str, Any]:
