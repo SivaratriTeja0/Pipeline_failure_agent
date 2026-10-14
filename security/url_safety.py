@@ -97,6 +97,31 @@ def check_addresses(addresses: Iterable[str], host: str, policy: UrlPolicy) -> t
     return resolved
 
 
+def check_web_url(url: str) -> str:
+    """Validate the address people open Airflow at in a browser (Phase 2.4), and return it without a trailing "/".
+
+    The server never fetches it, so nothing is resolved; it is only shown as links. It must still be a plain
+    http(s) address: no other scheme (javascript:, data:), no credentials, query or fragment, no whitespace."""
+    url = url.strip(" ") if isinstance(url, str) else url  # only spaces: a control character anywhere is refused
+    if not isinstance(url, str) or not url or len(url) > 2048 or any(c in url for c in "\r\n\t\x00 "):
+        raise UnsafeUrlError("web address is malformed")
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https"):
+        raise UnsafeUrlError(f"web address scheme {scheme or '(none)'!r} is not allowed; use http or https")
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        raise UnsafeUrlError("credentials must not be part of the web address")
+    if parts.query or parts.fragment or "?" in url or "#" in url:
+        raise UnsafeUrlError("the web address must not contain a query or fragment")
+    if not parts.hostname:
+        raise UnsafeUrlError("web address has no host")
+    try:
+        parts.port
+    except ValueError as exc:
+        raise UnsafeUrlError("web address has an invalid port") from exc
+    return url.rstrip("/")
+
+
 def check_base_url(url: str, policy: UrlPolicy, resolver: Resolver = system_resolver) -> SafeTarget:
     """Validate a user-supplied Airflow base URL and every address it resolves to."""
     if not isinstance(url, str) or len(url) > 2048 or any(c in url for c in "\r\n\t\x00 "):

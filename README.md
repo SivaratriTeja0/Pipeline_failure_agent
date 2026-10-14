@@ -635,6 +635,32 @@ LLM text is untrusted:
 - A draft that tries to set an action, scope, target or task list fails schema validation and is discarded. The card
   has no executable field.
 
+**Open in Airflow** (`airflow_links` on the solution response). The card links into the person's own Airflow, so
+they can look and fix there with their own account:
+
+| Link | When | Airflow 2 (API v1) | Airflow 3 (API v2) |
+|---|---|---|---|
+| Failed task log | always (a task is known) | `/dags/{dag}/grid?dag_run_id=…&task_id=…&tab=logs` | `/dags/{dag}/runs/{run}/tasks/{task}` |
+| DAG run | always | `/dags/{dag}/grid?dag_run_id=…` | `/dags/{dag}/runs/{run}` |
+| DAG code | `GUIDED_MANUAL`, `UNKNOWN` | `/dags/{dag}/code` | `/dags/{dag}/code` |
+| Airflow Connections | undefined connection, TLS or authorization signal, or a security/authorization cause | `/connection/list/` | not linked (see below) |
+| Airflow Variables | missing Variable | `/variable/list/` | not linked (see below) |
+
+- Code builds each link (`adapters/airflow/ui_links.py`) from the incident's own identifiers, never from AI text. Each
+  identifier must match its strict pattern and is percent-encoded. A mapped task links to its own `map_index`.
+- The server never fetches a link, and a link carries no credential. Airflow decides what the person may see.
+- Links use the connection's Airflow URL. If people open Airflow at another address (e.g. behind a proxy), enter the
+  **Airflow web address** when connecting, or a HUMAN ADMIN sets it later (`PUT /airflow-connections/{id}/web-url`,
+  audited). It must be a plain http(s) address: no other scheme, credentials, query or fragment. The live kit sets it
+  to `http://127.0.0.1:8080`, because the agent reads Airflow through its request recorder.
+- FAKE AIRFLOW (DEMO) has no web UI, so a demo incident shows no links and says why.
+- On Airflow 3 the Connections and Variables pages are not linked. Their paths are the same as the REST endpoints
+  that set Connections and Variables, and a source-wide tripwire (`test_forbidden_operations_do_not_exist`, SPEC L2)
+  keeps those paths out of the codebase. The tripwire is not loosened for a link.
+- Every address was checked against the route definitions inside the `apache/airflow:2.10.5` and `apache/airflow:3.3.2`
+  images (grid `tab=logs` and `dag_run_id`/`task_id`/`map_index` parameters on 2.10; `runs/:runId/tasks/:taskId`
+  with `/mapped/:mapIndex` on 3.3, whose default tab is the log). They have not yet been clicked in a running Airflow.
+
 **5. Accepting.**
 
 *AUTO_RETRY: **Accept & fix**.* The button opens a dialog showing:

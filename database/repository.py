@@ -35,6 +35,7 @@ from core.models.report import UniversalTriageReport
 from core.remediation.audit import AuditStore
 from database.models import (
     AirflowConnectionRow,
+    AirflowConnectionWebRow,
     ApprovalRow,
     AuditRow,
     Base,
@@ -542,11 +543,12 @@ class ConnectionRepository:
         self._db = db
 
     @staticmethod
-    def _stored(row: AirflowConnectionRow) -> StoredConnection:
+    def _stored(row: AirflowConnectionRow, web_url: str | None) -> StoredConnection:
         view = AirflowConnectionView(connection_id=row.connection_id, name=row.name, base_url=row.base_url,
                                      api_version=row.api_version, environment=row.environment,
                                      read_auth=row.read_auth, write_configured=bool(row.write_secret),
-                                     created_by=row.created_by, created_at=datetime.fromisoformat(row.created_at))
+                                     created_by=row.created_by, created_at=datetime.fromisoformat(row.created_at),
+                                     web_url=web_url)
         return StoredConnection(view=view, read_secret=row.read_secret, write_secret=row.write_secret)
 
     def save(self, view: AirflowConnectionView, read_secret: str) -> None:
@@ -555,16 +557,33 @@ class ConnectionRepository:
                                        api_version=view.api_version, environment=view.environment,
                                        read_auth=view.read_auth, read_secret=read_secret, write_secret=None,
                                        created_by=view.created_by, created_at=_iso(view.created_at)))
+            if view.web_url:
+                s.add(AirflowConnectionWebRow(connection_id=view.connection_id, web_url=view.web_url))
 
     def get(self, connection_id: str) -> StoredConnection | None:
         with self._db.session() as s:
             row = s.get(AirflowConnectionRow, connection_id)
-            return None if row is None else self._stored(row)
+            web = s.get(AirflowConnectionWebRow, connection_id)
+            return None if row is None else self._stored(row, web.web_url if web else None)
 
     def list(self) -> list[StoredConnection]:
         with self._db.session() as s:
+            web = {w.connection_id: w.web_url for w in s.scalars(select(AirflowConnectionWebRow))}
             rows = s.scalars(select(AirflowConnectionRow).order_by(AirflowConnectionRow.created_at))
-            return [self._stored(r) for r in rows]
+            return [self._stored(r, web.get(r.connection_id)) for r in rows]
+
+    def set_web_url(self, connection_id: str, web_url: str | None) -> None:
+        with self._db.session() as s:
+            if s.get(AirflowConnectionRow, connection_id) is None:
+                raise StoreError(f"unknown connection {connection_id}")
+            row = s.get(AirflowConnectionWebRow, connection_id)
+            if web_url is None:
+                if row is not None:
+                    s.delete(row)
+            elif row is None:
+                s.add(AirflowConnectionWebRow(connection_id=connection_id, web_url=web_url))
+            else:
+                row.web_url = web_url
 
     def set_write_secret(self, connection_id: str, sealed: str | None) -> None:
         with self._db.session() as s:

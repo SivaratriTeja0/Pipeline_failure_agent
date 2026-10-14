@@ -182,6 +182,16 @@ class AirflowConnectionRow(Base):
     created_at: Mapped[str] = mapped_column(String(40))
 
 
+class AirflowConnectionWebRow(Base):
+    """A connection's browser address when it differs from its API address (Phase 2.4). A table of its own, so
+    databases created before it gain it through create_all without a migration. Shown only as links."""
+
+    __tablename__ = "airflow_connection_web"
+
+    connection_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    web_url: Mapped[str] = mapped_column(String(2048))
+
+
 class SolutionCardRow(Base):
     """Solution cards (Phase 7, X3), one per investigation cycle. Read models only."""
 

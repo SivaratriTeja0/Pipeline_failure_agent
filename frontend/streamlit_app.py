@@ -950,7 +950,9 @@ def page_connect(api: TriageApi) -> None:
                     + ui.badge("write", label="write access" if conn["write_configured"] else "read only",
                                tone_name="orange" if conn["write_configured"] else "green")
                     + (ui.badge("demo", label="FAKE AIRFLOW (DEMO)", tone_name="amber") if conn.get("demo") else "")
-                    + f"<code>{html.escape(conn['base_url'])}</code> · added by {html.escape(conn['created_by'])}")
+                    + f"<code>{html.escape(conn['base_url'])}</code> · "
+                    + (f"web <code>{html.escape(conn['web_url'])}</code> · " if conn.get("web_url") else "")
+                    + f"added by {html.escape(conn['created_by'])}")
             if action.button("Test", key=f"test-{conn['connection_id']}", icon=":material/network_check:"):
                 result = call(api.post, f"/airflow-connections/{conn['connection_id']}/test", {})
                 if result and result.get("ok"):
@@ -964,6 +966,9 @@ def page_connect(api: TriageApi) -> None:
             base_url = st.text_input("Airflow URL", placeholder="https://airflow.example.com",
                                      help="Only http/https. Internal hosts must be listed in AIRFLOW_ALLOWED_HOSTS. "
                                           "In DEMO MODE, http://fake-airflow is the built-in FAKE AIRFLOW (DEMO).")
+            web_url = st.text_input("Airflow web address (optional)", placeholder="same as the Airflow URL",
+                                    help="Only if people open Airflow in a browser at a different address (e.g. "
+                                         "behind a proxy). Used only for links on Solution cards; never fetched.")
             environment = st.selectbox("Environment", ["production", "staging", "development"])
             mode = st.radio("Read access with", ["Username and password", "Token"], horizontal=True)
             username = password = token = ""
@@ -976,6 +981,7 @@ def page_connect(api: TriageApi) -> None:
                        "shown again, logged, or sent to the AI.")
             if st.form_submit_button("Connect", type="primary", icon=":material/link:"):
                 body = {"name": name, "base_url": base_url, "environment": environment, "api_version": "v1",
+                        "web_url": web_url or None,
                         "username": username or None, "password": password or None, "token": token or None}
                 created = call(api.post, "/airflow-connections", body)
                 if created:
@@ -1033,6 +1039,21 @@ def page_connect(api: TriageApi) -> None:
                     _saved_then_redraw(saved.get("note", "Saved."), saved.get("write_check"))
         if conn and st.button("Test write access", key="test-write", icon=":material/verified_user:"):
             _show_write_check(call(api.post, f"/airflow-connections/{conn['connection_id']}/test-write", {}))
+
+    with ui.card("conn-web"):
+        ui.section("Web address for links", "open_in_new", "HUMAN ADMIN only")
+        st.caption("Solution cards link to the failed task's log and the right Airflow page. They use the Airflow URL "
+                   "unless people open Airflow at a different address. Leave empty to use the Airflow URL.")
+        conn = _connection_picker(conns, "web-conn")
+        with st.form("web-url", border=False):
+            new_web = st.text_input("Airflow web address", value=(conn or {}).get("web_url") or "",
+                                    placeholder="http://localhost:8080", key=f"web-{(conn or {}).get('connection_id')}")
+            if st.form_submit_button("Save web address") and conn:
+                saved = call(api.put, f"/airflow-connections/{conn['connection_id']}/web-url",
+                             {"web_url": new_web.strip() or None})
+                if saved:
+                    _saved_then_redraw(f"Links for {saved['name']} now open "
+                                       f"{saved.get('web_url') or saved['base_url']}.")
 
 
 def _show_write_check(check: dict[str, Any] | None) -> None:
@@ -1199,6 +1220,20 @@ def _show_check(check: dict[str, Any]) -> None:
         st.markdown(f"- :material/help: {line}")
 
 
+def airflow_links(solution: dict[str, Any]) -> None:
+    """Phase 2.4: buttons that open the person's own Airflow (they sign in there; the agent never opens them)."""
+    links = solution.get("airflow_links") or []
+    if not links:
+        if solution.get("airflow_links_note"):
+            st.caption(f":material/link_off: {solution['airflow_links_note']}")
+        return
+    ui.section("Open in Airflow", "open_in_new", "your own Airflow account; opens in a new tab")
+    cols = st.columns(min(len(links), 3))
+    for n, link in enumerate(links):
+        cols[n % len(cols)].link_button(link["label"], link["url"], help=link["why"], icon=":material/open_in_new:",
+                                        use_container_width=True)
+
+
 def solution_card(api: TriageApi, incident_id: str) -> None:
     try:
         solution = api.get(f"/incidents/{incident_id}/solution")
@@ -1224,6 +1259,7 @@ def solution_card(api: TriageApi, incident_id: str) -> None:
         for n, step in enumerate(card["steps"], start=1):
             st.markdown(f"**{n}.** {html.escape(step['text'])}" + ui.cites(step["evidence_ids"]),
                         unsafe_allow_html=True)
+        airflow_links(solution)
         change = card.get("suggested_change")
         if change:
             ui.section("Suggested change", "code", change["label"])

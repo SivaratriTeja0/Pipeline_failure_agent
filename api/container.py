@@ -48,6 +48,7 @@ from database.repository import (
 )
 from notifications.notifier import Notifier, build_notifier
 from security.auth import AuthProvider, DemoAuthProvider, PasswordLogin, TokenAuthProvider
+from security.url_safety import UnsafeUrlError, check_web_url
 
 _log = get_logger(__name__)
 
@@ -211,6 +212,20 @@ class AppContainer:
         if registration.connection_id:
             return self.connections.runtime(registration.connection_id).orchestrator
         return self.orchestrators.get(registration.platform)
+
+    def airflow_web_target(self, registration: PipelineRegistration) -> tuple[str, str] | None:
+        """(browser address, API version) of the pipeline's Airflow for links (Phase 2.4), or None when there is
+        no Airflow web UI to link to: another platform, or FAKE AIRFLOW (DEMO)."""
+        if registration.platform != "airflow":
+            return None
+        if registration.connection_id:
+            return self.connections.web_target(registration.connection_id)
+        if self.fake_airflow:
+            return None
+        try:
+            return check_web_url(self.env.get("AIRFLOW_API_BASE_URL", "")), self.env.get("AIRFLOW_API_VERSION") or "v1"
+        except UnsafeUrlError:
+            return None
 
     def orchestrator_for_incident(self, incident_id: str) -> HealingOrchestrator:
         orchestrator = self.orchestrator_for_registration(self.store.get_incident(incident_id).registration)

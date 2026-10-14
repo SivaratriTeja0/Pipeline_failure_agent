@@ -33,9 +33,10 @@ from actions.approval.service import ApprovalError
 from actions.store import StoreError
 from adapters.base.interfaces import AdapterError
 from adapters.generic.adapter import GenericAdapter, ManualEvidence
+from adapters.airflow.ui_links import airflow_ui_links
 from api.auto_recheck import auto_recheck_settings
 from api.connections import ConnectionRequestError, RateLimiter
-from api.container import AppContainer
+from api.container import FAKE_AIRFLOW_LABEL, AppContainer
 from api.metrics import CONTENT_TYPE, render_metrics
 from api.webhooks import SIGNATURE_HEADER, verify_webhook
 from core.evidence.conventions import BASIS_INFERRED, cause_cleared_basis
@@ -52,7 +53,7 @@ from core.models.enums import (
     Role,
 )
 from core.models.base import RUN_ID_PATTERN, TASK_ID_PATTERN
-from core.models.guided import TaskAnswers
+from core.models.guided import PlatformLink, SolutionCard, TaskAnswers
 from core.models.pipeline import PipelineRegistration
 from core.onboarding import QUESTION_HELP, OnboardingError, registration_from_answers
 from core.models.remediation import RemediationPlan, compute_plan_hash
@@ -109,6 +110,15 @@ class ConnectionRequest(Credentials):
     base_url: str = Field(min_length=1, max_length=2048)
     api_version: str = Field(default="v1", max_length=8)
     environment: str = Field(min_length=1, max_length=64)
+    web_url: str | None = Field(default=None, max_length=2048)
+
+
+class WebUrlRequest(BaseModel):
+    """The address people open Airflow at in a browser, when it differs from the API address. null clears it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    web_url: str | None = Field(default=None, max_length=2048)
 
 
 class OnboardRequest(BaseModel):
@@ -753,11 +763,31 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
             healing_off.append(f"pipeline {reg.pipeline_id} lists no approvers")
         if c.store.is_halted():
             healing_off.append("healing was halted by an administrator")
+        links, links_note = airflow_links(record, card)
         return {"card": card.model_copy(update={"primary_action": action}).model_dump(mode="json"),
                 "incident_state": record.state.value, "caller_may_approve": bool(may_approve),
                 "plan": plan_view(plan) if plan is not None and pending else None,
                 "dry_run": c.settings.healing_execution_mode.value == "DRY_RUN",
-                "healing_off_reasons": healing_off}
+                "healing_off_reasons": healing_off,
+                "airflow_links": [link.model_dump() for link in links], "airflow_links_note": links_note}
+
+    def airflow_links(record, card: SolutionCard) -> tuple[list[PlatformLink], str | None]:
+        """Phase 2.4: pages in the person's own Airflow that help with this incident. Built by code from the
+        incident's identifiers; the server never fetches them."""
+        target = c.airflow_web_target(record.registration)
+        if target is None:
+            if record.registration.platform == "airflow":
+                return [], f"{FAKE_AIRFLOW_LABEL} has no web UI, so there are no links into Airflow."
+            return [], None
+        report = c.repo.latest_report(record.incident_id)
+        event = record.event
+        map_index = event.metadata.get("map_index")
+        return airflow_ui_links(
+            target[0], target[1], fix_type=card.fix_type,
+            signals={e.normalized_signal for e in (report.evidence if report else []) if e.normalized_signal},
+            category=report.failure_category.value if report else "", dag_id=event.pipeline_id,
+            dag_run_id=event.platform_run_id or event.execution_id, task_id=event.task_id,
+            map_index=map_index if isinstance(map_index, int) else None), None
 
     @app.get("/incidents/{incident_id}/progress")
     def progress(incident_id: str, principal: Principal = reader) -> dict[str, Any]:
@@ -801,8 +831,15 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         creds = body.model_dump(include={"username", "password", "token"})
         with c.lock:
             view = c.connections.create(name=body.name, base_url=body.base_url, api_version=body.api_version,
-                                        environment=body.environment, credentials=creds, principal=principal)
+                                        environment=body.environment, credentials=creds, principal=principal,
+                                        web_url=body.web_url)
         return view.model_dump(mode="json")
+
+    @app.put("/airflow-connections/{connection_id}/web-url")
+    def set_web_url(connection_id: str, body: WebUrlRequest, principal: Principal = human_admin) -> dict[str, Any]:
+        """Links only: the server never fetches this address."""
+        with c.lock:
+            return c.connections.set_web_url(connection_id, body.web_url, principal).model_dump(mode="json")
 
     @app.get("/airflow-connections")
     def list_connections(principal: Principal = reader) -> list[dict[str, Any]]:

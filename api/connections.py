@@ -34,7 +34,7 @@ from core.models.guided import AirflowConnectionView
 from core.remediation.outcome import ended_by_dry_run_only
 from database.repository import ConnectionRepository, StoredConnection
 from security.secret_store import SecretStore, SecretStoreError
-from security.url_safety import Resolver, UnsafeUrlError, UrlPolicy, check_base_url, system_resolver
+from security.url_safety import Resolver, UnsafeUrlError, UrlPolicy, check_base_url, check_web_url, system_resolver
 
 if TYPE_CHECKING:
     from api.container import AppContainer
@@ -123,12 +123,22 @@ class ConnectionManager:
 
     # ------------------------------------------------------------------ create / list / test
 
+    @staticmethod
+    def _web_url(web_url: str | None) -> str | None:
+        if web_url is None or not web_url.strip():
+            return None
+        try:
+            return check_web_url(web_url)
+        except UnsafeUrlError as exc:
+            raise ConnectionRequestError(f"web address refused: {exc}") from exc
+
     def create(self, *, name: str, base_url: str, api_version: str, environment: str, credentials: dict[str, str | None],
-               principal: Principal) -> AirflowConnectionView:
+               principal: Principal, web_url: str | None = None) -> AirflowConnectionView:
         if api_version not in SUPPORTED_VERSIONS:
             raise ConnectionRequestError(f"API version {api_version!r} is not supported (supported: {SUPPORTED_VERSIONS})")
         base_url = base_url.strip().rstrip("/")
         self._validate_url(base_url)
+        web_url = self._web_url(web_url)
         if not (credentials.get("token") or (credentials.get("username") and credentials.get("password"))):
             raise ConnectionRequestError("read credentials are required: username and password, or a token")
         try:
@@ -140,13 +150,31 @@ class ConnectionManager:
             connection_id="conn-" + _secrets.token_hex(6), name=name.strip()[:128], base_url=base_url,
             api_version=api_version, environment=environment.strip()[:64],
             read_auth="env_reference" if kind == "env_reference" else SecretStore.auth_kind(credentials),
-            created_by=principal.principal_id, created_at=self._c.clock(), demo=self._is_fake(base_url))
+            created_by=principal.principal_id, created_at=self._c.clock(), demo=self._is_fake(base_url),
+            web_url=web_url)
         self.repo.save(view, sealed)
         self._c.audit.record(incident_id=f"connection:{view.connection_id}", actor=principal.audit_actor,
                              event_type=AuditEventType.AIRFLOW_CONNECTED,
                              payload={"name": view.name, "base_url": view.base_url, "environment": view.environment,
-                                      "read_auth": view.read_auth, "demo": view.demo})
+                                      "read_auth": view.read_auth, "demo": view.demo, "web_url": view.web_url})
         return view
+
+    def set_web_url(self, connection_id: str, web_url: str | None, principal: Principal) -> AirflowConnectionView:
+        """HUMAN ADMIN only (checked by the route): the browser address for links, when it differs from base_url."""
+        self._stored(connection_id)
+        web_url = self._web_url(web_url)
+        self.repo.set_web_url(connection_id, web_url)
+        self._c.audit.record(incident_id=f"connection:{connection_id}", actor=principal.audit_actor,
+                             event_type=AuditEventType.AIRFLOW_CONNECTED,
+                             payload={"web_url": web_url, "by": principal.principal_id})
+        return self.view(connection_id)
+
+    def web_target(self, connection_id: str) -> tuple[str, str] | None:
+        """(browser address, API version) for links into this Airflow, or None for FAKE AIRFLOW (no web UI)."""
+        view = self.view(connection_id)
+        if view.demo:
+            return None
+        return view.web_url or view.base_url, view.api_version
 
     def views(self) -> list[AirflowConnectionView]:
         return [s.view.model_copy(update={"demo": self._is_fake(s.view.base_url)}) for s in self.repo.list()]

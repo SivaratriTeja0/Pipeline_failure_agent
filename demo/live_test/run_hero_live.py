@@ -319,6 +319,7 @@ def agent_pass(report: Report, ops: AirflowOps, agent: Agent, run_id: str) -> di
                          "token": None})
     conn = agent.call("POST", "/airflow-connections", engineer, json={
         "name": f"Local live-test Airflow {ops.target.version}", "base_url": "http://recorder:8099",
+        "web_url": AIRFLOW,  # the agent reads through the recorder; people open Airflow in their browser here
         "environment": "development", "api_version": agent.api_version, **read_creds})
     cid = conn["connection_id"]
     tested = agent.call("POST", f"/airflow-connections/{cid}/test", engineer, json={})

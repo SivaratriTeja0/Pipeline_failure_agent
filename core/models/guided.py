@@ -32,6 +32,18 @@ class AirflowConnectionView(StrictModel):
     created_by: str
     created_at: datetime
     demo: bool = False
+    web_url: str | None = Field(default=None, description="where people open Airflow in a browser, when it differs "
+                                                          "from base_url; only shown as links, never fetched")
+
+
+class PlatformLink(StrictModel):
+    """A link into the person's own orchestrator web UI, built by code from the incident's identifiers. It is for
+    the person, who signs in there with their own account: the agent never opens it and it carries no credential."""
+
+    key: str
+    label: str
+    url: str
+    why: str
 
 
 # --------------------------------------------------------------------------- onboarding questions
