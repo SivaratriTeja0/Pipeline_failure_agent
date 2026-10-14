@@ -368,7 +368,9 @@ sequenceDiagram
 - **VIEWER:** reads.
 - **ENGINEER:** triage, feedback, fix attestation, manual close.
 - **APPROVER:** approve and reject, for pipelines that list them in `approver_ids`.
-- **ADMIN:** kill switches and configuration; can also approve without being listed.
+- **ADMIN:** kill switches and configuration; can also approve without being listed (the break-glass path, recorded as role ADMIN).
+
+A pipeline with healing on must list at least one approver: registration is refused otherwise, and no plan of a pipeline without approvers can be approved (ADMINs included; reject and cancel still work). An approval record states the authority that allowed it (APPROVER when listed, else ADMIN), and the approval service, policy and live re-check count approvals by the same rule.
 
 SERVICE principals, including any agent account, can **never** approve.
 

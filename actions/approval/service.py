@@ -33,6 +33,7 @@ from core.models.enums import (
     RemediationClass,
     Role,
 )
+from core.models.pipeline import PipelineRegistration
 from core.models.remediation import HASH_PATTERN, ApprovalRecord, PlanCondition, RemediationPlan, compute_plan_hash
 from core.remediation.conditions import CODE_CONDITION_RULES, condition_changes
 from core.remediation.audit import AuditLog
@@ -149,6 +150,14 @@ class ApprovalService:
             raise ForbiddenError(f"{human.principal_id} is not an approver for pipeline {registration.pipeline_id}")
         return human
 
+    @staticmethod
+    def _authority(approver: Principal, registration: PipelineRegistration) -> Role:
+        """The role that allowed this decision (SPEC L5): APPROVER when listed for the pipeline, else the ADMIN
+        break-glass path. Policy (L6) and re-validation (L7) count an approval by the same rule."""
+        if approver.has_role(Role.APPROVER) and approver.principal_id in registration.approver_ids:
+            return Role.APPROVER
+        return Role.ADMIN
+
     def _scrub_body(self, body: Mapping[str, Any], plan: RemediationPlan, principal: Principal | None) -> dict[str, Any]:
         claimed = sorted(k for k in body if k.lower() in IDENTITY_FIELDS)
         if claimed:
@@ -216,6 +225,10 @@ class ApprovalService:
         plan = self._plan(remediation_id)
         clean = self._scrub_body(body, plan, principal)
         approver = self._require_approver(principal, plan, "approve")
+        registration = self._store.get_incident(plan.incident_id).registration
+        if not registration.approver_ids:
+            raise PlanStateError(f"pipeline {registration.pipeline_id} lists no approvers; an ADMIN must add at least "
+                                 "one on Register Pipeline before any plan can be approved")
         try:
             request = ApprovalRequest.model_validate(clean)
         except ValidationError as exc:
@@ -242,7 +255,7 @@ class ApprovalService:
         record = ApprovalRecord(
             approval_id=_new_id("apr"), remediation_id=plan.remediation_id, plan_version=plan.plan_version,
             plan_hash=server_hash, decision=ApprovalDecision.APPROVED, decided_by=approver.principal_id,
-            principal_type=PrincipalType.HUMAN, role=Role.APPROVER if approver.has_role(Role.APPROVER) else Role.ADMIN,
+            principal_type=PrincipalType.HUMAN, role=self._authority(approver, registration),
             decided_at=now, conditions_acknowledged=sorted(acknowledged), comment=request.comment,
             expires_at=plan.expires_at)
         self._store.add_approval(record)
@@ -279,7 +292,7 @@ class ApprovalService:
         self._store.add_approval(ApprovalRecord(
             approval_id=_new_id("apr"), remediation_id=plan.remediation_id, plan_version=plan.plan_version,
             plan_hash=compute_plan_hash(plan), decision=ApprovalDecision.REJECTED, decided_by=approver.principal_id,
-            role=Role.APPROVER if approver.has_role(Role.APPROVER) else Role.ADMIN, decided_at=now,
+            role=self._authority(approver, self._store.get_incident(plan.incident_id).registration), decided_at=now,
             comment=reason.strip()[:_MAX_TEXT], expires_at=plan.expires_at))
         rejected = revalidated(plan, approval_status=ApprovalStatus.REJECTED, rejected_by=approver.principal_id,
                                rejected_at=now, rejection_reason=reason.strip()[:_MAX_TEXT])

@@ -467,6 +467,9 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         if body.healing_enabled and not body.allowed_actions:
             raise HTTPException(422, "turning healing on needs at least one allowed action (e.g. RETRY_FAILED_TASK); "
                                      "with none, every plan would be blocked")
+        if body.healing_enabled and not body.approver_ids:
+            raise HTTPException(422, "turning healing on needs at least one approver in approver_ids; with none, "
+                                     "no plan could be approved")
         existing = c.repo.get_pipeline(body.pipeline_id)
         # The Airflow connection a pipeline was imported from is set only by Connect Airflow's import. A re-register
         # that omits it keeps it (otherwise the pipeline would silently be investigated against another Airflow);
@@ -746,6 +749,8 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
             healing_off.append(f"healing is off for pipeline {reg.pipeline_id}")
         if plan is not None and plan.action_type is not None and plan.action_type not in reg.allowed_actions:
             healing_off.append(f"{plan.action_type.value} is not in this pipeline's allowed actions")
+        if not reg.approver_ids:
+            healing_off.append(f"pipeline {reg.pipeline_id} lists no approvers")
         if c.store.is_halted():
             healing_off.append("healing was halted by an administrator")
         return {"card": card.model_copy(update={"primary_action": action}).model_dump(mode="json"),

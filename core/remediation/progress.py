@@ -122,7 +122,7 @@ _TERMINAL = frozenset({S.RESOLVED, S.ESCALATED, S.BLOCKED, S.REJECTED, S.EXPIRED
 # "<check name>: <detail>; ..." (actions/policy), or "healing halted: <reason>" from the admin halt. Matched by the
 # check name at the start of each part, never by the wording of the detail.
 _HEALING_OFF_CHECKS = ("healing_enabled_global", "healing_enabled_pipeline", "not_halted",
-                       "action_allowed_for_pipeline", "healing halted")
+                       "action_allowed_for_pipeline", "approvers_configured", "healing halted")
 
 
 def stage_of(state: IncidentState) -> str:
@@ -177,7 +177,8 @@ def build_progress(incident_id: str, state: IncidentState, events: Sequence[Audi
             what_happened="The plan was approved, but automatic healing is switched off, so the agent stopped before "
             f"contacting Airflow. Reason: {plan.block_reason}.",
             what_you_can_do="Re-run the failed tasks yourself in Airflow, or ask an admin to turn healing on "
-            "(HEALING_ENABLED, this pipeline's healing switch and its allowed actions) and re-run triage.",
+            "(HEALING_ENABLED, this pipeline's healing switch, its allowed actions and its approvers) and re-run "
+            "triage.",
             tone="warn")
     elif state is S.BLOCKED and plan is not None and plan.block_reason:
         outcome = outcome.model_copy(update={"what_happened": f"{outcome.what_happened} Reason: {plan.block_reason}."})

@@ -730,6 +730,10 @@ def page_register(api: TriageApi) -> None:
                 st.error("Turning healing on needs at least one allowed action (e.g. RETRY_FAILED_TASK); with none, "
                          "every plan would be blocked.")
                 return
+            if healing and not body["approver_ids"]:
+                st.error("Turning healing on needs at least one approver id (e.g. your own); with none, no plan "
+                         "could be approved.")
+                return
             if current:  # keep what this form does not show
                 body = {**current, **body}
             if call(api.post, "/pipelines/register", body):

@@ -332,7 +332,7 @@ def agent_pass(report: Report, ops: AirflowOps, agent: Agent, run_id: str) -> di
                json={"pipeline_id": DAG_ID, "answers": ANSWERS})
     agent.call("PUT", f"/airflow-connections/{cid}/write-credentials", admin, json=write_creds)
     registration = agent.call("GET", f"/pipelines/{DAG_ID}", engineer)
-    registration.update(healing_enabled=True, allowed_actions=["RETRY_FAILED_TASK"])
+    registration.update(healing_enabled=True, allowed_actions=["RETRY_FAILED_TASK"], approver_ids=["live-admin"])
     agent.call("POST", "/pipelines/register", admin, json=registration)
     report.step(f"{mode}: pipeline imported via Connect Airflow; admin granted write access and enabled healing")
 

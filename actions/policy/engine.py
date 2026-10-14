@@ -82,6 +82,8 @@ class PolicyEngine:
         check("healing_enabled_global", s.healing_enabled, "HEALING_ENABLED=false")
         check("healing_enabled_pipeline", registration.healing_enabled,
               f"pipeline {registration.pipeline_id} has healing_enabled=false")
+        check("approvers_configured", bool(registration.approver_ids),
+              f"pipeline {registration.pipeline_id} lists no approvers")
         check("not_halted", not ctx.halted, "healing halted by an administrator")
         check("execution_mode_matches", plan.execution_mode is s.healing_execution_mode,
               f"plan was made for {plan.execution_mode.value} but HEALING_EXECUTION_MODE="
