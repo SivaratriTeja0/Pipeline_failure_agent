@@ -23,6 +23,7 @@ from core.models.enums import (
     EvidenceCategory,
     ExecutionMode,
     IncidentState,
+    LLMMode,
     RemediationClass,
     ReportStatus,
     RerunSafety,
@@ -38,6 +39,7 @@ from core.models.guided import (
 from core.models.reasoning import Claim
 from core.models.remediation import RemediationPlan
 from core.models.report import UniversalTriageReport
+from core.remediation.guidance import fill, guidance_for, primary_signal
 from core.remediation.progress import STATE_ONLY_CAVEAT
 from core.taxonomy.categories import FailureCategory
 from security.change_screening import asks_for_secret, screen_suggested_change
@@ -68,7 +70,7 @@ _CREDENTIAL_STEP = ("Rotate or renew the expired or wrong credential, or grant t
 _TEMPLATES: dict[FixType, list[str]] = {
     FixType.AUTO_RETRY: [
         "Read the cause below and the evidence it cites.",
-        "Check the exact plan: which task instances in which run will be cleared.",
+        "Check the exact plan: which task instances in run {run} will be cleared.",
         "If it looks right, click Accept & fix (approvers only), or Request approval.",
     ],
     FixType.GUIDED_MANUAL: [
@@ -82,10 +84,12 @@ _TEMPLATES: dict[FixType, list[str]] = {
         "Check the target data for partial or duplicate writes before re-running anything yourself.",
     ],
     FixType.UNKNOWN: [
-        "The evidence was not enough to name a cause. Open the task log in the Evidence trail.",
+        "The evidence was not enough to name a cause. Open the log of task {task} in run {run} in the Evidence trail.",
         "Fix what the log shows, or ask the pipeline owner. The agent will not guess or retry.",
     ],
 }
+# A manual fix: the code-written guidance for the category or signal (core/remediation/guidance.py), then this.
+_ATTEST_STEP = "Click I applied the fix and describe what you changed (a note for the record, not proof)."
 
 # BLOCKED because rerun safety is UNKNOWN (not UNSAFE): nothing says the rerun would cause harm, it is just not proven.
 # R8 (target write unknown) is the usual reason on Airflow: the platform cannot report whether a task wrote to its
@@ -205,24 +209,49 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
     anchor_ids = root_ids or [i for i in report.primary_failure.evidence_ids if i in known] or log_ids[:1]
     llm_written: list[str] = []
     limitations: list[str] = []
+    # Phase 2.3: code-written guidance naming the task, run, DAG and log line. A real model's prose wins when it passes
+    # every check; scripted MOCK prose is still screened (and its drops recorded) but never shown in its place.
+    live_prose = draft is not None and report.llm_mode is LLMMode.LIVE
+    signal = primary_signal(report)
+    guide = guidance_for(report, signal)
+    names = {"task": report.task_id or "(unknown task)", "run": report.platform_run_id or report.execution_id,
+             "dag": report.pipeline_id}
+
+    def named(text: str) -> str:
+        return fill(text, **names)
 
     # headline + plain cause. A BLOCKED headline states a safety fact computed by code: never LLM-written.
     not_proven = _safety_not_proven(report)
     headline = NOT_PROVEN_HEADLINE if not_proven else _HEADLINES[fix_type]
+    if fix_type is FixType.GUIDED_MANUAL:
+        headline = f"{guide.reading} stopped task {names['task']}; a person needs to fix it."
+    elif fix_type is FixType.AUTO_RETRY:
+        headline = f"{guide.reading} stopped task {names['task']}; it has cleared since, so a retry should fix it."
     if draft is not None and fix_type not in (FixType.UNKNOWN, FixType.BLOCKED):
         cleaned = clean_text(draft.headline, 160)
-        if cleaned:
+        if cleaned and live_prose:
             headline = cleaned
             llm_written.append("headline")
     plain_cause = report.root_cause
+    if fix_type is not FixType.UNKNOWN:
+        cause_ids = ([signal.evidence_id] if signal is not None and signal.evidence_id in known else []) or anchor_ids
+        said = f" Its log says: \"{clean_text(signal.line, 240)}\"." if signal is not None else ""
+        if cause_ids:
+            plain_cause = Claim(
+                claim_id="c-card-cause", kind=ClaimKind.INFERENCE, evidence_ids=cause_ids,
+                text=(f"Task {names['task']} in run {names['run']} of DAG {names['dag']} failed.{said} "
+                      f"{named(guide.explanation)}"),
+                evidence_categories=sorted({e.category for e in report.evidence if e.evidence_id in cause_ids},
+                                           key=lambda c: c.value))
     if draft is not None and fix_type is not FixType.UNKNOWN:
         ids = _cited(draft.plain_cause, known)
         text = clean_text(draft.plain_cause.text)
         if ids and text:
-            plain_cause = Claim(claim_id="c-card-cause", text=text, kind=ClaimKind.INFERENCE, evidence_ids=ids,
-                                evidence_categories=sorted({e.category for e in report.evidence if e.evidence_id in ids},
-                                                           key=lambda c: c.value))
-            llm_written.append("plain_cause")
+            if live_prose:
+                plain_cause = Claim(claim_id="c-card-cause", text=text, kind=ClaimKind.INFERENCE, evidence_ids=ids,
+                                    evidence_categories=sorted({e.category for e in report.evidence
+                                                                if e.evidence_id in ids}, key=lambda c: c.value))
+                llm_written.append("plain_cause")
         else:
             limitations.append("AI-written cause dropped: it cited no evidence from this incident")
 
@@ -255,12 +284,14 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
             if not ids:
                 limitations.append(f"AI-written step {n} dropped: it cited no evidence from this incident")
                 continue
-            steps.append(Claim(claim_id=f"c-step-{n}", text=text, kind=ClaimKind.RECOMMENDATION, evidence_ids=ids))
+            if live_prose:
+                steps.append(Claim(claim_id=f"c-step-{n}", text=text, kind=ClaimKind.RECOMMENDATION, evidence_ids=ids))
         if any(s.claim_id.startswith("c-step-") and s.claim_id != "c-step-credential" for s in steps):
             llm_written.append("steps")
     if not fixed and not any(s.claim_id != "c-step-credential" for s in steps) and anchor_ids:
-        steps += [Claim(claim_id=f"c-step-t{n}", text=text, kind=ClaimKind.RECOMMENDATION, evidence_ids=anchor_ids)
-                  for n, text in enumerate(_TEMPLATES[fix_type], start=1)]
+        written = ([*guide.steps, _ATTEST_STEP] if fix_type is FixType.GUIDED_MANUAL else _TEMPLATES[fix_type])
+        steps += [Claim(claim_id=f"c-step-t{n}", text=named(text), kind=ClaimKind.RECOMMENDATION,
+                        evidence_ids=anchor_ids) for n, text in enumerate(written, start=1)]
     steps = fixed + steps
     if fix_type is FixType.GUIDED_MANUAL:
         steps = [s for s in steps[:MAX_STEPS - 1]]
@@ -303,7 +334,8 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
             if cleaned and not asks_for_secret(cleaned):
                 risks.append(f"(AI-written) {cleaned}")
     if report.llm_mode.value == "MOCK":
-        limitations.append("llm_mode=MOCK: the card's prose is scripted, not written by a real model")
+        limitations.append("llm_mode=MOCK: the headline, cause and steps are written by code from the diagnosis; "
+                           "any suggested change and AI risks are scripted, not written by a real model")
 
     card = SolutionCard(
         incident_id=report.incident_id,

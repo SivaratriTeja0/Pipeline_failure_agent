@@ -12,7 +12,7 @@ import re
 import pytest
 
 from api.auto_recheck import AutoRechecker, auto_recheck_settings
-from core.models.enums import AuditEventType, IncidentState
+from core.models.enums import AuditEventType, IncidentState, LLMMode
 from core.models.guided import DraftClaim, FixType, SolutionDraft
 from core.models.report import UniversalTriageReport
 from core.remediation.fix_confirmation import FixVerdict, assess_fix
@@ -61,7 +61,9 @@ def test_every_manual_fix_card_ends_with_the_test_run_step(scenario, category, s
 
 def test_the_test_run_step_survives_a_long_ai_step_list_and_cites_evidence():
     api, incident_id = code_bug_incident()
-    report = UniversalTriageReport.model_validate(api.get(f"/triage/{incident_id}").json())
+    # the steps stand for a real model's prose (Phase 2.3: scripted MOCK steps are never shown)
+    report = UniversalTriageReport.model_validate(api.get(f"/triage/{incident_id}").json()).model_copy(
+        update={"llm_mode": LLMMode.LIVE})
     log_id = next(e.evidence_id for e in report.evidence if e.category.value in ("LOG", "STACK_TRACE"))
     draft = SolutionDraft(headline="h", plain_cause=DraftClaim(text="cause", evidence_ids=[log_id]),
                           steps=[DraftClaim(text=f"AI step {n}", evidence_ids=[log_id]) for n in range(MAX_STEPS)])

@@ -616,6 +616,18 @@ suggested change, and risks. Code writes everything about what the agent would *
 - the plan's risks and the state-only caveat;
 - the primary action: a label plus an existing endpoint.
 
+**Without a model, the card is still specific** (`core/remediation/guidance.py`). Code writes the headline, the
+cause and the steps from a guidance table with an entry for every failure category and every recognised signal. They
+name the task, the run, the DAG and the exact log line, e.g. "A missing Airflow Connection stopped task load ...
+Its log says: "The conn_id `warehouse_prod` isn't defined" ... In Airflow, open Admin > Connections ...".
+- The signal's entry is used only when the diagnosed category is one of that signal's candidates (Part E); otherwise
+  the category's entry, so the card never contradicts the diagnosis.
+- With no recognised signal, the quoted line is the exception line of the failed attempt's stack trace.
+- The quoted line passes the secrets scrubber and PII masker, and is shown as plain text.
+- A real model's prose replaces the guidance when it passes every check below. In MOCK, the scripted prose is
+  still screened (drops are recorded) but never shown in place of the guidance; only the suggested change and AI
+  risks come from it, labelled.
+
 Fix types:
 - `AUTO_RETRY`: the incident is AUTOMATABLE.
 - `GUIDED_MANUAL`: a person changes something.
