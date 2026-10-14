@@ -334,6 +334,17 @@ quota exceeded, rate limit, throttled	QUOTA_EXCEEDED	RESOURCE_QUOTA
 DQ gate failed, expectation failed	DQ_GATE_FAILURE	DATA_QUALITY
 upstream_failed	UPSTREAM_FAILED	UPSTREAM_DEPENDENCY
 duplicate key, unique constraint	DUPLICATE_KEY	DATA_QUALITY, CODE_LOGIC_BUG, CONCURRENCY, ORCHESTRATION_STATE
+ImportError, ModuleNotFoundError, No module named, cannot import name	IMPORT_FAILURE	CODE_LOGIC_BUG, CONFIGURATION
+return code -9, exit code 137, SIGKILL, a line reading only "Killed"	PROCESS_KILLED	RESOURCE_QUOTA (memory), INFRASTRUCTURE
+No space left on device, ENOSPC, disk quota exceeded	DISK_FULL	INFRASTRUCTURE (disk_full), RESOURCE_QUOTA
+certificate verify failed, CERTIFICATE_VERIFY_FAILED, SSLError, certificate has expired	TLS_FAILURE	CONFIGURATION (bad_connection_config), NETWORK_CONNECTIVITY, SECURITY_AUTHORIZATION
+deadlock detected, could not obtain lock, lock wait timeout exceeded, LockNotAvailable	LOCK_CONTENTION	CONCURRENCY (lock_contention), INFRASTRUCTURE
+The conn_id `x` isn't defined	UNDEFINED_CONNECTION	CONFIGURATION (missing_object)
+Variable x does not exist	MISSING_VARIABLE	CONFIGURATION (missing_object)
+worker lost, WorkerLostError, pod evicted, The node was low on resource	WORKER_LOST	INFRASTRUCTURE (node_loss), RESOURCE_QUOTA
+detected as zombie, killed externally	ZOMBIE_TASK	ORCHESTRATION_STATE (scheduler_issue), INFRASTRUCTURE
+
+Each pattern also covers common real-world spellings of the same signal. A pattern only proposes candidates (the first is the default reading, with the subcategory in brackets); it never decides a category, a rerun or a plan.
 
 Ambiguous signals must populate needs_evidence and trigger additional collection.
 
