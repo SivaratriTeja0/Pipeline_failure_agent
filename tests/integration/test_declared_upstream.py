@@ -172,3 +172,17 @@ def test_a_tool_call_about_another_task_never_carries_the_incident_tasks_declara
                            declared_upstream=[DeclaredDependency(dag_id="orders_etl")])
     assert invoker._bind(incident, {}).declared_upstream == incident.declared_upstream
     assert invoker._bind(incident, {"task_id": "extract"}).declared_upstream == []
+
+
+def test_reimporting_from_connect_airflow_keeps_the_declared_upstream_dependencies():
+    from tests.integration.test_guided_fix import ANSWERS
+
+    api, cid = guided_api()
+    reg = api.get("/pipelines/sales_etl").json()
+    reg["upstream_dependencies"] = {"load": [{"dag_id": "orders_etl"}]}
+    assert api.post("/pipelines/register", who="human-admin", json=reg).status_code == 201
+    again = api.post(f"/airflow-connections/{cid}/pipelines", who="human-engineer",
+                     json={"pipeline_id": "sales_etl", "answers": ANSWERS})
+    assert again.status_code == 201, again.text
+    assert api.get("/pipelines/sales_etl").json()["upstream_dependencies"] == {"load": [{"dag_id": "orders_etl",
+                                                                                         "task_id": None}]}

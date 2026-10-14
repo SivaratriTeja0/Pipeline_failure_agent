@@ -960,9 +960,11 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         except (OnboardingError, ValidationError) as exc:
             raise HTTPException(422, str(exc)) from exc
         existing = c.repo.get_pipeline(body.pipeline_id)
-        if existing is not None:  # keep who may approve and what is allowed; healing is switched off again
+        if existing is not None:  # keep who may approve, what is allowed and the declared upstream dependencies;
+            # healing is switched off again
             reg = reg.model_copy(update={"approver_ids": existing.approver_ids,
-                                         "allowed_actions": existing.allowed_actions})
+                                         "allowed_actions": existing.allowed_actions,
+                                         "upstream_dependencies": existing.upstream_dependencies})
         c.repo.save_pipeline(reg, principal.principal_id)
         with c.lock:  # SPEC F1: a digested policy change voids plans resting on that task's declaration
             c.connections.runtime(connection_id).orchestrator.registration_changed(existing, reg, principal)
