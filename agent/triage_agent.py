@@ -37,6 +37,7 @@ from core.models.enums import (
     ReadCapability,
     RemediationClass,
     ReportStatus,
+    RerunSafety,
     TemporalLabel,
 )
 from core.models.events import PipelineFailureEvent
@@ -62,6 +63,7 @@ from core.remediation.conditions import code_conditions
 from core.remediation.plan_builder import build_plan
 from core.remediation.selector import RunSnapshot, SelectionResult, select_action
 from core.remediation.state_machine import IncidentStateMachine
+from core.safety.declaration import IdempotencyDeclaration, check_declaration
 from core.safety.facts import extract_safety_facts
 from core.safety.facts import SafetyFacts
 from core.safety.rerun_safety import (
@@ -161,7 +163,9 @@ def _combine_safety(results: dict[str, RerunSafetyResult]) -> RerunSafetyResult:
     conditions = {c.condition_id: c for r in results.values() if r.outcome is outcome for c in r.conditions}
     reason = "; ".join(f"{task}: {r.reason}" for task, r in results.items())
     return deciding.model_copy(update={"outcome": outcome, "rule_trace": trace, "reason": reason,
-                                       "conditions": list(conditions.values())})
+                                       "conditions": list(conditions.values()),
+                                       "declaration_used": any(r.declaration_used for r in results.values()),
+                                       "declaration_ignored": any(r.declaration_ignored for r in results.values())})
 
 
 def _signals(event: PipelineFailureEvent, evidence: list[EvidenceItem]) -> list[PreClassifiedSignal]:
@@ -186,6 +190,7 @@ class TriageAgent:
         *,
         action_capabilities: frozenset[ActionCapability] = frozenset(),
         clock: Callable[[], datetime] = utcnow,
+        declarations: Callable[[str, str], IdempotencyDeclaration | None] | None = None,
     ) -> None:
         self._adapter = adapter
         self._provider = provider
@@ -193,6 +198,8 @@ class TriageAgent:
         self._audit = audit
         self._actions = action_capabilities
         self._clock = clock
+        # SPEC F1: the current owner idempotency declaration of a (pipeline, task), read when it is used
+        self._declarations = declarations or (lambda pipeline_id, task_id: None)
 
     # ------------------------------------------------------------------ helpers
 
@@ -403,15 +410,27 @@ class TriageAgent:
             safety_tasks.update({t: tries.get(t) for t in analysis.primary_tasks if t != event.task_id})
         per_task: dict[str, RerunSafetyResult] = {}
         all_facts: dict[str, SafetyFacts] = {}
+        now = self._clock()
         for task, attempt in safety_tasks.items():
             task_policy = registration.policy_for(task)
             task_facts = extract_safety_facts(_task_evidence(evidence, task), task_policy,
                                               failed_attempt=attempt, dq_signal=dq_signal)
             all_facts[str(task)] = task_facts
+            declared = (check_declaration(self._declarations(event.pipeline_id, task), task_policy, now=now,
+                                          ttl_days=self._settings.idempotency_declaration_days)
+                        if task is not None else None)
             per_task[str(task)] = evaluate_rerun_safety(RerunSafetyInput(
                 policy=task_policy, state=None, target_write=task_facts.target_write,
                 concurrency=task_facts.concurrency, failure_stage=task_facts.failure_stage,
-                dq_gate=task_facts.dq_gate, retry_supported=bool(self._actions)))
+                dq_gate=task_facts.dq_gate, retry_supported=bool(self._actions), declaration=declared))
+            if per_task[str(task)].declaration_ignored and declared is not None and declared.declaration is not None:
+                # SPEC F1: evidence over declaration, and the ignored declaration is audited
+                d = declared.declaration
+                self._record(incident_id, AuditEventType.IDEMPOTENCY_DECLARATION_IGNORED,
+                             {"task_id": task, "declared_by": d.declared_by, "declared_at": d.declared_at.isoformat(),
+                              "target_write": task_facts.target_write.value,
+                              "failure_stage": task_facts.failure_stage.value,
+                              "reason": "the failed attempt's own evidence established the target write"})
         facts = all_facts[str(event.task_id)]
         rerun = _combine_safety(per_task)
         if conclusion and conclusion.rerun_safety_opinion and conclusion.rerun_safety_opinion is not rerun.outcome:
@@ -443,7 +462,8 @@ class TriageAgent:
             diagnostic_confidence=confidence.level, rerun_safety=rerun.outcome,
             cause_cleared_items=[by_id[i] for i in cleared.accepted_ids],
             same_action_previously_failed=same_failed and not new_current,
-            cause_cleared_test_capability_unavailable=cause_untestable)
+            cause_cleared_test_capability_unavailable=cause_untestable,
+            rests_on_declaration=rerun.declaration_used and rerun.outcome is RerunSafety.SAFE_WITH_CONDITIONS)
         if fix_attested and rem_conf.level is ConfidenceLevel.HIGH:
             # After a human fix the rerun plan is at most MEDIUM: the fix itself happened outside the system.
             rem_conf = rem_conf.model_copy(update={"level": ConfidenceLevel.MEDIUM, "basis": [*rem_conf.basis, BasisCondition(

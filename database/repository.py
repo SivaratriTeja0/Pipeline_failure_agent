@@ -31,6 +31,7 @@ from core.models.evidence import EvidenceItem
 from core.models.guided import AirflowConnectionView, SolutionCard
 from core.models.pipeline import PipelineRegistration
 from core.models.remediation import ApprovalRecord, RemediationPlan, compute_plan_hash
+from core.safety.declaration import IdempotencyDeclaration
 from core.models.report import UniversalTriageReport
 from core.remediation.audit import AuditStore
 from database.models import (
@@ -44,6 +45,7 @@ from database.models import (
     ExecutionRow,
     FeedbackRow,
     FlagRow,
+    IdempotencyDeclarationRow,
     IncidentRow,
     PipelineRow,
     PlanHistoryRow,
@@ -316,6 +318,28 @@ class SqlHealingStore(HealingStore):
         with self._db.session() as s:
             row = s.get(FlagRow, HALTED_FLAG)
             return row is not None and row.value == "true"
+
+    # owner idempotency declarations (SPEC F1)
+    def get_declaration(self, pipeline_id: str, task_id: str) -> IdempotencyDeclaration | None:
+        with self._db.session() as s:
+            row = s.get(IdempotencyDeclarationRow, (pipeline_id, task_id))
+            return None if row is None else IdempotencyDeclaration.model_validate(row.data)
+
+    def save_declaration(self, declaration: IdempotencyDeclaration) -> None:
+        data = declaration.model_dump(mode="json")
+        with self._db.session() as s:
+            row = s.get(IdempotencyDeclarationRow, (declaration.pipeline_id, declaration.task_id))
+            if row is None:
+                s.add(IdempotencyDeclarationRow(pipeline_id=declaration.pipeline_id, task_id=declaration.task_id,
+                                                data=data))
+            else:
+                row.data = data
+
+    def declarations_for(self, pipeline_id: str) -> list[IdempotencyDeclaration]:
+        with self._db.session() as s:
+            rows = s.scalars(select(IdempotencyDeclarationRow).where(IdempotencyDeclarationRow.pipeline_id == pipeline_id)
+                             .order_by(IdempotencyDeclarationRow.task_id))
+            return [IdempotencyDeclaration.model_validate(r.data) for r in rows]
 
 
 # ----------------------------------------------------------------------------- audit

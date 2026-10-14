@@ -18,7 +18,12 @@ QUESTION_HELP: dict[str, str] = {
     "writes": "How the task changes its target decides whether running it twice could duplicate or lose "
               "rows. 'Don't know' is fine: the agent will then refuse automatic re-runs for this task.",
     "repeat_safe": "Safe to repeat (idempotent) means running it again gives the same result as running it "
-                   "once. Only you can know this; the agent never assumes it.",
+                   "once. Only you can know this; the agent never assumes it. Yes means: the same final state "
+                   "whether a failed attempt wrote fully, partly or not at all (e.g. INSERT OVERWRITE of the run's "
+                   "partition, MERGE or upsert by a stable key, a full refresh, a snapshot named by the run's date; "
+                   "not appending rows or generated keys), and no external side effects that must not repeat "
+                   "(emails, payment or other API calls, queue messages, ledger rows). For overwrite and upsert "
+                   "tasks you can later make an owner idempotency declaration on Register Pipeline.",
     "state": "Some tasks remember where they stopped (a watermark or checkpoint). A rerun after a partial "
              "run could skip or repeat data, so the agent needs to know.",
     "overlap": "Whether two runs of this task may run at the same time. If not, the agent blocks a rerun "

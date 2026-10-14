@@ -31,6 +31,7 @@ from core.models.reads import ReadRequest, ReadStatus
 from core.models.remediation import ApprovalRecord, RemediationPlan, compute_plan_hash
 from core.remediation.hashing import verify_plan_hash
 from core.remediation.selector import RunSnapshot, select_action
+from core.safety.declaration import DECLARATION_SOURCE_RULE, IdempotencyDeclaration, check_declaration
 from core.safety.facts import extract_safety_facts
 from core.safety.rerun_safety import SEVERITY, RerunSafetyInput, evaluate_rerun_safety, most_conservative
 from security.auth import AuthProvider, AuthProviderUnavailableError
@@ -54,11 +55,14 @@ class RevalidationResult(BaseModel):
 
 class LiveStateRevalidator:
     def __init__(self, adapter: PipelineAdapter, auth: AuthProvider, settings: Settings,
-                 clock: Callable[[], datetime] = utcnow) -> None:
+                 clock: Callable[[], datetime] = utcnow,
+                 declarations: Callable[[str, str], IdempotencyDeclaration | None] | None = None) -> None:
         self._adapter = adapter
         self._auth = auth
         self._settings = settings
         self._clock = clock
+        # SPEC F1: the owner idempotency declaration as it is now (revoked or expired since approval -> UNKNOWN)
+        self._declarations = declarations or (lambda pipeline_id, task_id: None)
 
     def revalidate(
         self,
@@ -184,6 +188,8 @@ class LiveStateRevalidator:
         # 5. rerun safety recomputed from fresh state, for every primary failure in the plan
         outcomes: list[RerunSafety] = []
         new_conditions: set[str] = set()
+        changed_declarations: list[str] = []
+        planned = {c.condition_id: c for c in plan.conditions}
         for task in primaries:
             ref = next(t for t in plan.task_instances_to_clear if t.task_id == task and t.observed_state == "failed")
             task_req = req.model_copy(update={"task_id": task, "attempt_number": ref.try_number})
@@ -197,12 +203,17 @@ class LiveStateRevalidator:
             dq_signal = any(e.normalized_signal == NormalizedSignal.DQ_GATE_FAILURE.value for e in labelled)
             policy = registration.policy_for(task)
             facts = extract_safety_facts(labelled, policy, failed_attempt=ref.try_number, dq_signal=dq_signal)
+            declared = check_declaration(self._declarations(target.dag_id, task), policy, now=now,
+                                         ttl_days=s.idempotency_declaration_days)
             fresh_safety = evaluate_rerun_safety(RerunSafetyInput(
                 policy=policy, target_write=facts.target_write, concurrency=concurrency,
                 failure_stage=facts.failure_stage, dq_gate=facts.dq_gate, retry_supported=True,
-                at_execution_time=True))
+                at_execution_time=True, declaration=declared))
             outcomes.append(fresh_safety.outcome)
             new_conditions |= {c.condition_id for c in fresh_safety.conditions} - condition_ids
+            changed_declarations += [c.condition_id for c in fresh_safety.conditions
+                                     if c.source_rule == DECLARATION_SOURCE_RULE and c.condition_id in planned
+                                     and planned[c.condition_id] != c]
         fresh_outcome = most_conservative(outcomes) if outcomes else RerunSafety.UNKNOWN
         result.fresh_rerun_safety = fresh_outcome
         check("rerun_safety_still_permits",
@@ -210,6 +221,8 @@ class LiveStateRevalidator:
               and SEVERITY[fresh_outcome] <= SEVERITY[plan.rerun_safety],
               f"rerun safety {plan.rerun_safety.value} -> {fresh_outcome.value} on fresh state")
         check("no_new_conditions", not new_conditions, f"fresh state adds unacknowledged conditions {sorted(new_conditions)}")
+        check("declaration_unchanged", not changed_declarations,
+              f"the owner idempotency declaration changed since approval: {sorted(changed_declarations)}")
 
         # 6. machine-checkable conditions and preconditions
         for condition in plan.conditions:

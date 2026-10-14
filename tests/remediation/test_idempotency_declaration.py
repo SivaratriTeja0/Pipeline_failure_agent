@@ -23,25 +23,20 @@ from core.models.evidence import StateEvidence
 from core.models.policy import TaskExecutionPolicy
 from core.models.remediation import compute_plan_hash
 from core.reasoning.remediation_confidence import compute_remediation_confidence
-try:  # Phase 2.1b (next commit) adds the module and removes this guard and the xfail marker below
-    from core.safety.declaration import (
-        DECLARATION_SOURCE_RULE,
-        DIGEST_FIELDS,
-        IdempotencyDeclaration,
-        check_declaration,
-        declaration_condition,
-        policy_digest,
-        refusal_reason,
-    )
-except ImportError:
-    pass
+from core.safety.declaration import (
+    DECLARATION_SOURCE_RULE,
+    DIGEST_FIELDS,
+    IdempotencyDeclaration,
+    check_declaration,
+    declaration_condition,
+    policy_digest,
+    refusal_reason,
+)
 from core.safety.rerun_safety import RerunSafetyInput, evaluate_rerun_safety
 from demo.scenarios.run_triage import DEMO_NOW
 from tests.api_helpers import build_api
 from tests.healing_helpers import build, trigger
 
-# Committed ahead of the implementation (Phase 2.1b, next commit), which removes this marker.
-pytestmark = pytest.mark.xfail(reason="Phase 2.1b not implemented yet", strict=False)
 
 DAYS = 90
 TTL = timedelta(days=DAYS)
@@ -49,7 +44,7 @@ ELIGIBLE = TaskExecutionPolicy(task_type=TaskType.UPSERT, write_mode=WriteMode.M
                                state_mechanism=StateMechanism.NONE, concurrency_behavior="forbid_overlap")
 
 
-def declaration(policy=ELIGIBLE, *, at=DEMO_NOW, by="alice", **update):
+def declaration(policy=ELIGIBLE, *, at=DEMO_NOW, by="alice", **update) -> IdempotencyDeclaration:
     return IdempotencyDeclaration(pipeline_id="sales_etl", task_id="load", declared_by=by, declared_at=at,
                                   policy_digest=policy_digest(policy), same_final_state=True,
                                   no_external_side_effects=True).model_copy(update=update)

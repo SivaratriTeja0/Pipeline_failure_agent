@@ -80,6 +80,13 @@ from core.remediation.conditions import current_conditions, describe_changes
 from core.remediation.fix_confirmation import FixCheck, FixVerdict, assess_fix
 from core.remediation.outcome import ended_by_dry_run_only
 from core.remediation.selector import FAILED, action_signature
+from core.safety.declaration import (
+    DECLARATION_CONDITION_PREFIX,
+    DeclarationError,
+    IdempotencyDeclaration,
+    policy_digest,
+    refusal_reason,
+)
 from core.remediation.solution_card import build_solution_card, fix_type_for
 from notifications.notifier import (
     NotificationKind,
@@ -142,13 +149,14 @@ class HealingOrchestrator:
         self._clock = clock
         capabilities = backend.action_capabilities() if backend is not None else frozenset()
         self.action_capabilities = capabilities
-        self._agent = TriageAgent(adapter, provider, settings, audit, action_capabilities=capabilities, clock=clock)
+        self._agent = TriageAgent(adapter, provider, settings, audit, action_capabilities=capabilities, clock=clock,
+                                  declarations=store.get_declaration)
         self.approvals = ApprovalService(store, audit, settings, clock)
         self._life = Lifecycle(store, audit)
         self._executor = None if backend is None else HealingExecutor(
             store=store, audit=audit, settings=settings,
             policy=PolicyEngine(settings, ACTION_REGISTRY, capabilities),
-            revalidator=LiveStateRevalidator(adapter, auth, settings, clock),
+            revalidator=LiveStateRevalidator(adapter, auth, settings, clock, declarations=store.get_declaration),
             backend=backend, reader=adapter, verifier=Verifier(adapter, settings, clock=clock, sleep=sleep),
             clock=clock, sleep=sleep)
 
@@ -624,6 +632,120 @@ class HealingOrchestrator:
                 blocked.append(plan.remediation_id)
         self.audit.record(incident_id="GLOBAL", actor=principal.audit_actor, event_type=AuditEventType.HEALING_HALTED,
                           payload={"reason": reason, "blocked_plans": blocked})
+        return blocked
+
+    # ------------------------------------------------------------------ owner idempotency declarations (SPEC F1)
+
+    @staticmethod
+    def _require_declarer(principal: Principal | None) -> Principal:
+        if (principal is None or principal.principal_type is not PrincipalType.HUMAN
+                or not (principal.has_role(Role.ENGINEER) or principal.has_role(Role.ADMIN))):
+            raise ForbiddenError("only a HUMAN ENGINEER or ADMIN can declare, re-confirm or revoke an idempotency "
+                                 "declaration")
+        return principal
+
+    def _record_declaration(self, event_type: AuditEventType, declaration: IdempotencyDeclaration,
+                            principal: Principal, **extra: object) -> None:
+        self.audit.record(
+            incident_id=f"pipeline:{declaration.pipeline_id}", actor=principal.audit_actor, event_type=event_type,
+            payload={"task_id": declaration.task_id, "principal": principal.principal_id,
+                     "policy_digest": declaration.policy_digest, "declared_by": declaration.declared_by,
+                     "declared_at": declaration.declared_at.isoformat(),
+                     "valid_from": declaration.valid_from.isoformat(),
+                     "expires_at": declaration.expires_at(self.settings.idempotency_declaration_days).isoformat(),
+                     **extra})
+
+    def declare_idempotency(self, pipeline_id: str, task_id: str, registration: PipelineRegistration,
+                            principal: Principal | None, *, same_final_state: bool,
+                            no_external_side_effects: bool) -> IdempotencyDeclaration:
+        """SPEC F1: declarer and time come from the authenticated principal and the server clock only."""
+        principal = self._require_declarer(principal)
+        if task_id not in registration.task_policies:
+            raise DeclarationError(f"task {task_id} has no registered execution policy in {pipeline_id}")
+        refusal = refusal_reason(registration.task_policies[task_id])
+        if refusal is not None:
+            raise DeclarationError(refusal)
+        try:
+            declaration = IdempotencyDeclaration(
+                pipeline_id=pipeline_id, task_id=task_id, declared_by=principal.principal_id,
+                declared_at=self._clock(), policy_digest=policy_digest(registration.task_policies[task_id]),
+                same_final_state=same_final_state, no_external_side_effects=no_external_side_effects)
+        except ValueError as exc:
+            raise DeclarationError(str(exc)) from exc
+        self.store.save_declaration(declaration)
+        self._record_declaration(AuditEventType.IDEMPOTENCY_DECLARED, declaration, principal)
+        self._void_plans_using(pipeline_id, task_id, principal, "declared again")
+        return declaration
+
+    def reconfirm_idempotency(self, pipeline_id: str, task_id: str, registration: PipelineRegistration,
+                              principal: Principal | None) -> IdempotencyDeclaration:
+        principal = self._require_declarer(principal)
+        current = self.store.get_declaration(pipeline_id, task_id)
+        if current is None or current.revoked_at is not None:
+            raise DeclarationError(f"task {task_id} has no active declaration to re-confirm; declare it instead")
+        policy = registration.policy_for(task_id)
+        refusal = refusal_reason(policy)
+        if refusal is not None:
+            raise DeclarationError(refusal)
+        if current.policy_digest != policy_digest(policy):
+            raise DeclarationError("the task's safety-relevant policy fields changed since it was declared; declare "
+                                   "it again instead")
+        updated = current.model_copy(update={"reconfirmed_at": self._clock(), "reconfirmed_by": principal.principal_id})
+        self.store.save_declaration(updated)
+        self._record_declaration(AuditEventType.IDEMPOTENCY_RECONFIRMED, updated, principal)
+        self._void_plans_using(pipeline_id, task_id, principal, "re-confirmed")
+        return updated
+
+    def revoke_idempotency(self, pipeline_id: str, task_id: str, principal: Principal | None,
+                           reason: str) -> IdempotencyDeclaration:
+        principal = self._require_declarer(principal)
+        if not reason or not reason.strip():
+            raise DeclarationError("a reason is required to revoke a declaration")
+        current = self.store.get_declaration(pipeline_id, task_id)
+        if current is None or current.revoked_at is not None:
+            raise DeclarationError(f"task {task_id} has no active declaration to revoke")
+        updated = current.model_copy(update={"revoked_at": self._clock(), "revoked_by": principal.principal_id,
+                                             "revoke_reason": reason.strip()[:500]})
+        self.store.save_declaration(updated)
+        self._record_declaration(AuditEventType.IDEMPOTENCY_REVOKED, updated, principal, reason=reason.strip()[:500])
+        self._void_plans_using(pipeline_id, task_id, principal, "revoked")
+        return updated
+
+    def registration_changed(self, old: PipelineRegistration | None, new: PipelineRegistration,
+                             principal: Principal | None) -> list[str]:
+        """A digested policy field of a declared task changed: plans resting on that declaration are voided."""
+        if old is None:
+            return []
+        blocked: list[str] = []
+        for declaration in self.store.declarations_for(new.pipeline_id):
+            task = declaration.task_id
+            if policy_digest(old.policy_for(task)) != policy_digest(new.policy_for(task)):
+                blocked += self._void_plans_using(new.pipeline_id, task, principal,
+                                                  "has changed safety-relevant policy fields")
+        return blocked
+
+    def _void_plans_using(self, pipeline_id: str, task_id: str, principal: Principal | None, what: str) -> list[str]:
+        """SPEC F1: every unexecuted plan of the pipeline whose rerun safety used a declaration for this task is
+        BLOCKED; a new plan needs a new triage."""
+        condition_id = f"{DECLARATION_CONDITION_PREFIX}:{task_id}"
+        actor = principal.audit_actor if principal is not None else "SYSTEM"
+        reason = f"idempotency declaration changed: task {task_id} {what}"
+        blocked: list[str] = []
+        for plan in self.store.all_plans():
+            if (plan.target is None or plan.target.dag_id != pipeline_id
+                    or not any(c.condition_id == condition_id for c in plan.conditions)
+                    or plan.execution_status is not ExecutionStatus.NOT_EXECUTED or plan.action_execution_id is not None
+                    or plan.approval_status not in (ApprovalStatus.PENDING, ApprovalStatus.APPROVED)):
+                continue
+            if not self.store.save_plan_if_unexecuted(revalidated(plan, execution_status=ExecutionStatus.BLOCKED,
+                                                                  block_reason=reason)):
+                continue  # it started executing meanwhile; the live re-check still applies (A-04)
+            self.audit.record(incident_id=plan.incident_id, actor=actor,
+                              event_type=AuditEventType.PLAN_VOIDED_DECLARATION_CHANGED,
+                              remediation_id=plan.remediation_id, payload={"task_id": task_id, "reason": reason})
+            self._life.move_if_legal(plan.incident_id, IncidentState.BLOCKED, actor=actor, reason=reason,
+                                     remediation_id=plan.remediation_id)
+            blocked.append(plan.remediation_id)
         return blocked
 
     def startup(self) -> list[ExecutionReport]:

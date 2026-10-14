@@ -21,6 +21,7 @@ from core.models.events import PipelineFailureEvent
 from core.models.evidence import EvidenceItem
 from core.models.pipeline import PipelineRegistration
 from core.models.remediation import ApprovalRecord, RemediationPlan, compute_plan_hash
+from core.safety.declaration import IdempotencyDeclaration
 from core.taxonomy.categories import FailureCategory
 
 
@@ -120,6 +121,16 @@ class HealingStore(ABC):
     @abstractmethod
     def is_halted(self) -> bool: ...
 
+    # ---------------------------------------------------------------- owner idempotency declarations (SPEC F1)
+    @abstractmethod
+    def get_declaration(self, pipeline_id: str, task_id: str) -> IdempotencyDeclaration | None: ...
+
+    @abstractmethod
+    def save_declaration(self, declaration: IdempotencyDeclaration) -> None: ...
+
+    @abstractmethod
+    def declarations_for(self, pipeline_id: str) -> list[IdempotencyDeclaration]: ...
+
     # ---------------------------------------------------------------- derived counts
     def executions_for_incident(self, incident_id: str) -> int:
         return sum(1 for e in self.executions() if e.incident_id == incident_id)
@@ -167,6 +178,7 @@ class InMemoryHealingStore(HealingStore):
         self._executions: list[ExecutionRecord] = []
         self._idempotency_keys: set[str] = set()
         self._halted = False
+        self._declarations: dict[tuple[str, str], IdempotencyDeclaration] = {}
 
     def save_incident(self, record: IncidentRecord) -> None:
         with self._lock:
@@ -276,6 +288,18 @@ class InMemoryHealingStore(HealingStore):
     def set_halted(self, halted: bool) -> None:
         with self._lock:
             self._halted = halted
+
+    def get_declaration(self, pipeline_id: str, task_id: str) -> IdempotencyDeclaration | None:
+        with self._lock:
+            return self._declarations.get((pipeline_id, task_id))
+
+    def save_declaration(self, declaration: IdempotencyDeclaration) -> None:
+        with self._lock:
+            self._declarations[(declaration.pipeline_id, declaration.task_id)] = declaration
+
+    def declarations_for(self, pipeline_id: str) -> list[IdempotencyDeclaration]:
+        with self._lock:
+            return sorted((d for (p, _), d in self._declarations.items() if p == pipeline_id), key=lambda d: d.task_id)
 
     def is_halted(self) -> bool:
         with self._lock:

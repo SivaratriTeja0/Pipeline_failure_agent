@@ -244,7 +244,7 @@ Rerun safety is deterministic; the LLM never decides it. Every rule is evaluated
 | R5 | PARTIAL_POSSIBLE: non-idempotent gives UNSAFE; idempotency unknown gives UNKNOWN | as stated |
 | R6 | OVERLAP_CONFIRMED: non-idempotent gives UNSAFE, otherwise UNKNOWN | as stated |
 | R7 | Concurrency UNKNOWN | caps at SAFE_WITH_CONDITIONS when planning; at execution time it must be resolved, or the plan is BLOCKED |
-| R8 | Target write UNKNOWN | UNKNOWN |
+| R8 | Target write UNKNOWN | UNKNOWN, except with a valid owner idempotency declaration (below): SAFE_WITH_CONDITIONS, with a condition naming the declarer and dates |
 | R9 | The applicable state mechanism is UNAVAILABLE or UNKNOWN | UNKNOWN |
 | R10 | Mechanism unknown and write safety not otherwise proven | UNKNOWN |
 | R11 | DQ gate failed PRE_WRITE and retry supported | SAFE_WITH_CONDITIONS |
@@ -282,6 +282,31 @@ Rules the agent applies:
 - **What it does not change:** the marker never makes a rerun SAFE by itself. SAFE (R12) also needs the registered task policy to say the task is idempotent, and the state mechanism to be unchanged or `none`. A non-idempotent task that logged `committed` is UNSAFE (R1).
 - **Allowed values:** `target_write` = `none_confirmed | committed | partial_confirmed | partial_possible | unknown`; `failure_stage` = `pre_write | mid_write | post_write | unknown`. Anything else is ignored.
 - **Tasks that never write:** register them with "writes: none" (write mode `none`) instead of logging a marker.
+
+### Owner idempotency declaration (SPEC F1, amends R8 only)
+
+If a task can't log the marker, its owner can declare it instead, on Register Pipeline. The declaration needs an explicit yes to both of these, and "don't know" never counts:
+- **Same final state** after a full, partial or no write. Qualifies: an INSERT OVERWRITE of the run's partition, a MERGE or upsert by a stable key, a full refresh of the whole table, a snapshot named by the run's date. Doesn't qualify: appending rows, generated keys, files with random or time-stamped names, counters.
+- **No external side effects that must not repeat:** no emails or alerts, no payment or other non-idempotent API calls, no queue or topic messages, no other system triggered, no ledger rows a repeat would duplicate.
+
+What it does:
+- **It only fills in R8.** While valid, an UNKNOWN target write gives SAFE_WITH_CONDITIONS instead of UNKNOWN. It is not idempotency evidence for any other rule, so R1, R3, R5 and R6 still give UNSAFE, R9 and R10 still give UNKNOWN, and the result is never SAFE.
+- **Evidence wins.** If the failed attempt's own marker says what was written, the declaration is ignored (audited as `IDEMPOTENCY_DECLARATION_IGNORED`), and the result is exactly what it would be without it. A possible partial write stays UNKNOWN.
+- **The approver sees it.** The plan carries a code-written condition: "Rerun safety rests on an owner declaration, not on evidence: <declarer> declared on <date> (valid until <date>) ...". It is part of the plan hash and must be acknowledged.
+- **Never HIGH.** Remediation confidence is capped at MEDIUM.
+
+When it counts:
+- **Only some tasks:** task type `overwrite`, `upsert`, `full_refresh` or `snapshot`, with write mode not `append` or `unknown`, state mechanism `none`, and idempotent `true`. Anything else is refused.
+- **Until a safety-relevant field changes.** The declaration records a digest of task type, write mode, idempotent, state mechanism, concurrency behavior, duplicate risk and partial-write risk. A change to any of them makes it count as absent.
+- **Until it expires** (`IDEMPOTENCY_DECLARATION_DAYS`, default 90), from the declaration or the last re-confirm. At expiry it counts as absent.
+
+Who and when:
+- **Who:** only a HUMAN ENGINEER or ADMIN may declare, re-confirm or revoke (`POST /pipelines/{id}/tasks/{task}/idempotency-declaration`, `.../reconfirm`, `.../revoke`). Each is audited with the principal, task, policy digest and dates. The declarer and time come from the login and the server clock, never the request body, and `POST /pipelines/register` can't set a declaration.
+- **Changes void plans.** Declaring, re-confirming, revoking, or changing a digested policy field BLOCKS every unexecuted plan that rested on that task's declaration. Triage again for a new plan.
+- **Live re-check.** Live re-validation reads the declaration as it is right before execution, so one revoked or expired after approval BLOCKS there too.
+- **Pipelines page.** It shows each declaration's declarer, date and expiry, with a warning 14 days before expiry.
+
+**Clock.** Validity uses the server's injected clock. Under the labeled DEMO CLOCK (fake Airflow only), a declaration doesn't expire within a demo session. The demo clock restarts at the demo date on every start, so a declaration made before a restart is dated in the future and counts as absent until re-confirmed. The server refuses to start with the DEMO CLOCK outside DEMO_MODE.
 
 ## Remediation classes and eligibility
 
@@ -987,6 +1012,7 @@ All variables are listed in `.env.example` with safe defaults.
 | `HEALING_EXECUTION_MODE` | `DRY_RUN` | `DRY_RUN` or `LIVE` |
 | `MAX_HEALING_CYCLES` | `2` | Healing executions per incident before escalating |
 | `APPROVAL_TTL_MINUTES` | `60` | Approval validity, checked at execution time |
+| `IDEMPOTENCY_DECLARATION_DAYS` | `90` | An owner idempotency declaration expires this long after it was made or re-confirmed (SPEC F1) |
 | `SESSION_TTL_MINUTES` | `480` | UI password sign-in session lifetime (token auth only) |
 | `LOGIN_ATTEMPTS_PER_MINUTE` | `10` | Password sign-in attempts per client per minute; more get HTTP 429 |
 | `HIGH_RISK_APPROVALS` | `2` | Distinct approvers for HIGH risk |

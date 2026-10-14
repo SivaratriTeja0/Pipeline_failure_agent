@@ -192,6 +192,17 @@ class AirflowConnectionWebRow(Base):
     web_url: Mapped[str] = mapped_column(String(2048))
 
 
+class IdempotencyDeclarationRow(Base):
+    """The current owner idempotency declaration of one task (SPEC F1). Its history (declare, re-confirm, revoke)
+    is in the hash-chained audit log; this row is the state that rerun safety reads when it is used."""
+
+    __tablename__ = "idempotency_declarations"
+
+    pipeline_id: Mapped[str] = mapped_column(String(250), primary_key=True)
+    task_id: Mapped[str] = mapped_column(String(250), primary_key=True)
+    data: Mapped[dict] = mapped_column(JSON)
+
+
 class SolutionCardRow(Base):
     """Solution cards (Phase 7, X3), one per investigation cycle. Read models only."""
 

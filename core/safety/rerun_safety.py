@@ -12,6 +12,9 @@ Interpretations (documented, conservative):
   evidence about a different mechanism). R10 applies when the mechanism itself is unknown.
 - 'Write safety otherwise proven' (R10) = target write NONE_CONFIRMED and either the task is
   idempotent or the failure stage is PRE_WRITE.
+- R8 with a valid owner idempotency declaration (F1) gives SAFE_WITH_CONDITIONS, with the declaration's condition.
+  The declaration is used by R8 only, and only when the target write is UNKNOWN: it is never an idempotency input
+  to any other rule. When the write is known from evidence, R8 records that the declaration was not used.
 """
 
 from collections.abc import Callable
@@ -30,6 +33,7 @@ from core.models.evidence import StateEvidence
 from core.models.policy import TaskExecutionPolicy
 from core.models.reasoning import RuleEvaluation
 from core.models.remediation import PlanCondition
+from core.safety.declaration import DeclarationCheck
 from core.safety.state import ResolvedState, resolve_state
 
 SEVERITY: dict[RerunSafety, int] = {
@@ -53,6 +57,8 @@ class RerunSafetyInput(BaseModel):
     dq_gate: DQGateFinding = DQGateFinding.NOT_APPLICABLE
     retry_supported: bool = False
     at_execution_time: bool = False
+    # SPEC F1: the owner idempotency declaration as checked by the caller (validity uses the caller's clock).
+    declaration: DeclarationCheck | None = None
 
 
 class RerunSafetyResult(BaseModel):
@@ -61,6 +67,8 @@ class RerunSafetyResult(BaseModel):
     rule_trace: list[RuleEvaluation]
     conditions: list[PlanCondition] = Field(default_factory=list)
     resolved_state: ResolvedState
+    declaration_used: bool = False          # R8 gave SAFE_WITH_CONDITIONS because of a valid declaration (F1)
+    declaration_ignored: bool = False       # a valid declaration existed, but evidence established the write
 
 
 class _Ctx:
@@ -148,6 +156,19 @@ def _r7(c: _Ctx) -> RuleEvaluation:
 
 def _r8(c: _Ctx) -> RuleEvaluation:
     hit = c.tw is TargetWrite.UNKNOWN
+    decl = c.inp.declaration
+    if decl is not None and decl.valid and decl.declaration is not None:
+        d = decl.declaration
+        if hit:
+            return RuleEvaluation(rule="R8", matched=True, outcome=RerunSafety.SAFE_WITH_CONDITIONS,
+                                  detail=(f"target write unknown; valid owner idempotency declaration (F1) by "
+                                          f"{d.reconfirmed_by or d.declared_by}, dated {d.valid_from.date()}"))
+        return RuleEvaluation(rule="R8", matched=False,
+                              detail=(f"declaration not used: the target write is known from evidence "
+                                      f"({c.tw.value}); evidence wins over a declaration"))
+    if hit and decl is not None and decl.declaration is not None:
+        return RuleEvaluation(rule="R8", matched=True, outcome=RerunSafety.UNKNOWN,
+                              detail=f"target write unknown; {decl.reason}")
     return RuleEvaluation(rule="R8", matched=hit, outcome=RerunSafety.UNKNOWN if hit else None,
                           detail="target write unknown" if hit else "")
 
@@ -222,6 +243,9 @@ def evaluate_rerun_safety(inp: RerunSafetyInput) -> RerunSafetyResult:
     outcome = most_conservative([t.outcome for t in matched if t.outcome is not None])
     deciding = [t.rule for t in matched if t.outcome is outcome]
 
+    r8 = next(t for t in trace if t.rule == "R8")
+    declaration_used = r8.matched and r8.outcome is RerunSafety.SAFE_WITH_CONDITIONS
+    declaration_ignored = (inp.declaration is not None and inp.declaration.valid and not r8.matched)
     conditions: list[PlanCondition] = []
     if outcome is RerunSafety.SAFE_WITH_CONDITIONS:
         for t in matched:
@@ -231,6 +255,8 @@ def evaluate_rerun_safety(inp: RerunSafetyInput) -> RerunSafetyResult:
                     PlanCondition(condition_id=f"cond-{t.rule}", text=text, source_rule=t.rule,
                                   machine_check=machine_check)
                 )
+        if declaration_used and inp.declaration is not None and inp.declaration.condition is not None:
+            conditions.append(inp.declaration.condition)
 
     return RerunSafetyResult(
         outcome=outcome,
@@ -238,4 +264,6 @@ def evaluate_rerun_safety(inp: RerunSafetyInput) -> RerunSafetyResult:
         rule_trace=trace,
         conditions=conditions,
         resolved_state=ctx.state,
+        declaration_used=declaration_used,
+        declaration_ignored=declaration_ignored,
     )

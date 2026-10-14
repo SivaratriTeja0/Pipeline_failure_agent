@@ -37,6 +37,7 @@ def compute_remediation_confidence(
     same_action_previously_failed: bool,
     cause_cleared_test_capability_unavailable: bool,
     llm_suggested: ConfidenceLevel | None = None,
+    rests_on_declaration: bool = False,
 ) -> RemediationConfidenceResult:
     usable = [e for e in cause_cleared_items if e.temporal_label is not TemporalLabel.MISMATCHED]
     # The cap is applied here, not trusted from the adapter: an INFERRED item never counts as HIGH.
@@ -77,9 +78,13 @@ def compute_remediation_confidence(
         basis.append(BasisCondition(name="later_run_capped", passed=False,
                                     detail="a later run confirms the fix, not the original interval; capped at "
                                            f"MEDIUM: {', '.join(later_run)}"))
+    if rests_on_declaration:
+        # SPEC F1/L4: rerun safety that rests on an owner declaration never yields HIGH
+        basis.append(BasisCondition(name="declaration_capped", passed=False,
+                                    detail="rerun safety rests on an owner idempotency declaration; capped at MEDIUM"))
     p = {b.name: b.passed for b in basis}
 
-    if all(
+    if not rests_on_declaration and all(
         p[n]
         for n in (
             "diagnostic_high",

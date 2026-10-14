@@ -30,7 +30,7 @@ from agent.llm_budget import LLMBudget, limits_from_settings
 from agent.llm_provider import LLMProvider, build_provider
 from agent.mock_llm import scripted_triage
 from api.orchestrator import HealingOrchestrator
-from core.config import AuthProviderName, Settings, validate_startup
+from core.config import AuthProviderName, ConfigurationError, Settings, validate_startup
 from core.incidents.dedup import IncidentIndex
 from core.logging_setup import get_logger
 from core.models.base import utcnow
@@ -108,6 +108,9 @@ class AppContainer:
             # FAKE AIRFLOW (DEMO) fixtures are dated around DEMO_NOW; run the demo on a clock that starts
             # there and advances in real time, so "after the failure" comparisons behave as in the demo.
             clock = DemoClock()
+        if isinstance(clock, DemoClock) and not settings.demo_mode:
+            # SPEC F1: declarations (and everything else) are timed by the real clock outside DEMO_MODE
+            raise ConfigurationError("the DEMO CLOCK can only be used in DEMO_MODE")
         self.settings = settings
         self.env = e
         self.clock = clock

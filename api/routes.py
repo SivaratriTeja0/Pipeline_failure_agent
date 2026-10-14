@@ -27,7 +27,7 @@ from typing import Any
 from fastapi import BackgroundTasks, Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from actions.approval.service import ApprovalError
 from actions.store import StoreError
@@ -62,6 +62,7 @@ from core.remediation.audit import verify_audit_chain
 from core.remediation.outcome import ended_by_dry_run_only
 from core.remediation.progress import build_progress
 from core.remediation.solution_card import primary_action_for
+from core.safety.declaration import DeclarationError, IdempotencyDeclaration, declaration_view
 from evaluation.feedback import feedback_accuracy, similar_incidents
 from security.auth import AuthProviderUnavailableError, LoginError, PasswordPolicyError, TokenAuthProvider
 from security.secret_store import SecretStoreError
@@ -111,6 +112,16 @@ class ConnectionRequest(Credentials):
     api_version: str = Field(default="v1", max_length=8)
     environment: str = Field(min_length=1, max_length=64)
     web_url: str | None = Field(default=None, max_length=2048)
+
+
+class DeclarationRequest(BaseModel):
+    """SPEC F1: both statements must be an explicit JSON true. Identity and time are never taken from the body:
+    unknown fields (declared_by, declared_at, ...) are ignored and logged."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    same_final_state: StrictBool
+    no_external_side_effects: StrictBool
 
 
 class WebUrlRequest(BaseModel):
@@ -215,6 +226,10 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
     @app.exception_handler(SecretStoreError)
     async def secret_error(request: Request, exc: SecretStoreError) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=503)
+
+    @app.exception_handler(DeclarationError)
+    async def declaration_error(request: Request, exc: DeclarationError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=422)
 
     @app.exception_handler(StoreError)
     async def store_error(request: Request, exc: StoreError) -> JSONResponse:
@@ -473,7 +488,14 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
     # ------------------------------------------------------------------ pipelines
 
     @app.post("/pipelines/register", status_code=201)
-    def register_pipeline(body: PipelineRegistration, principal: Principal = engineer) -> dict[str, Any]:
+    def register_pipeline(raw: dict[str, Any] = Body(...), principal: Principal = engineer) -> dict[str, Any]:
+        # SPEC F1: declarations are shown on GET /pipelines/{id} but can never be set or changed here; the view
+        # a client sends back is dropped, never stored.
+        raw.pop("idempotency_declarations", None)
+        try:
+            body = PipelineRegistration.model_validate(raw)
+        except ValidationError as exc:
+            raise RequestValidationError(exc.errors()) from exc
         if body.healing_enabled and not body.allowed_actions:
             raise HTTPException(422, "turning healing on needs at least one allowed action (e.g. RETRY_FAILED_TASK); "
                                      "with none, every plan would be blocked")
@@ -503,15 +525,63 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                        payload={"healing_enabled": body.healing_enabled,
                                 "allowed_actions": [a.value for a in body.allowed_actions],
                                 "approver_ids": body.approver_ids})
+        orch = c.orchestrator_for_registration(body)
+        if orch is not None:
+            with c.lock:  # SPEC F1: a digested policy change voids plans resting on that task's declaration
+                orch.registration_changed(existing, body, principal)
         return {"pipeline_id": body.pipeline_id, "registered_by": principal.principal_id}
+
+    def pipeline_view(reg: PipelineRegistration) -> dict[str, Any]:
+        """The registration plus each owner idempotency declaration as the Pipelines page shows it (SPEC F1)."""
+        now, ttl = c.clock(), c.settings.idempotency_declaration_days
+        views = {d.task_id: declaration_view(d, reg.policy_for(d.task_id), now=now, ttl_days=ttl)
+                 for d in c.store.declarations_for(reg.pipeline_id)}
+        return {**reg.model_dump(mode="json"), "idempotency_declarations": views}
 
     @app.get("/pipelines")
     def list_pipelines(principal: Principal = reader) -> list[dict[str, Any]]:
-        return [p.model_dump(mode="json") for p in c.repo.list_pipelines()]
+        return [pipeline_view(p) for p in c.repo.list_pipelines()]
 
     @app.get("/pipelines/{pipeline_id}")
     def get_pipeline(pipeline_id: str, principal: Principal = reader) -> dict[str, Any]:
-        return registration(pipeline_id).model_dump(mode="json")
+        return pipeline_view(registration(pipeline_id))
+
+    def declaration_response(reg: PipelineRegistration, declaration: IdempotencyDeclaration) -> dict[str, Any]:
+        return {"pipeline_id": reg.pipeline_id, "task_id": declaration.task_id,
+                **declaration_view(declaration, reg.policy_for(declaration.task_id), now=c.clock(),
+                                   ttl_days=c.settings.idempotency_declaration_days)}
+
+    @app.post("/pipelines/{pipeline_id}/tasks/{task_id}/idempotency-declaration", status_code=201)
+    def declare_idempotency(pipeline_id: str, task_id: str, raw: dict[str, Any] = Body(...),
+                            principal: Principal = human_engineer) -> dict[str, Any]:
+        reg = registration(pipeline_id)
+        ignored = sorted(set(raw) - set(DeclarationRequest.model_fields))
+        if ignored:  # identity or time in a body is never used (SPEC F1, as for approvals in L5)
+            _log.warning("declaration_body_fields_ignored", extra={"fields": ignored, "principal": principal.principal_id})
+        try:
+            body = DeclarationRequest.model_validate(raw)
+        except ValidationError as exc:
+            raise RequestValidationError(exc.errors()) from exc
+        with c.lock:
+            declaration = orchestrator_for(reg).declare_idempotency(
+                pipeline_id, task_id, reg, principal, same_final_state=body.same_final_state,
+                no_external_side_effects=body.no_external_side_effects)
+        return declaration_response(reg, declaration)
+
+    @app.post("/pipelines/{pipeline_id}/tasks/{task_id}/idempotency-declaration/reconfirm")
+    def reconfirm_idempotency(pipeline_id: str, task_id: str, principal: Principal = human_engineer) -> dict[str, Any]:
+        reg = registration(pipeline_id)
+        with c.lock:
+            declaration = orchestrator_for(reg).reconfirm_idempotency(pipeline_id, task_id, reg, principal)
+        return declaration_response(reg, declaration)
+
+    @app.post("/pipelines/{pipeline_id}/tasks/{task_id}/idempotency-declaration/revoke")
+    def revoke_idempotency(pipeline_id: str, task_id: str, body: ReasonRequest,
+                           principal: Principal = human_engineer) -> dict[str, Any]:
+        reg = registration(pipeline_id)
+        with c.lock:
+            declaration = orchestrator_for(reg).revoke_idempotency(pipeline_id, task_id, principal, body.reason)
+        return declaration_response(reg, declaration)
 
     @app.get("/capabilities/{pipeline_id}")
     def capabilities(pipeline_id: str, principal: Principal = reader) -> dict[str, Any]:
@@ -894,6 +964,8 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
             reg = reg.model_copy(update={"approver_ids": existing.approver_ids,
                                          "allowed_actions": existing.allowed_actions})
         c.repo.save_pipeline(reg, principal.principal_id)
+        with c.lock:  # SPEC F1: a digested policy change voids plans resting on that task's declaration
+            c.connections.runtime(connection_id).orchestrator.registration_changed(existing, reg, principal)
         c.audit.record(incident_id=f"pipeline:{reg.pipeline_id}", actor=principal.audit_actor,
                        event_type=AuditEventType.PIPELINE_REGISTERED,
                        payload={"healing_enabled": False, "connection_id": connection_id, "onboarding": True,

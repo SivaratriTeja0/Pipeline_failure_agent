@@ -648,6 +648,7 @@ def page_pipelines(api: TriageApi) -> None:
                    ("Approvers", ", ".join(p.get("approver_ids") or []) or "none (ADMIN only)"),
                    ("Task policies", f"{len(p.get('task_policies') or {})} task(s)"),
                    ("Healing setting", f"{status}: {detail}")])
+            declarations_summary(p)
             with st.expander(f"Details · healing setting: {status}"):
                 policies, capabilities, raw = st.tabs(["Task policies", "Capabilities", "Raw registration"])
                 with policies:
@@ -666,6 +667,76 @@ def page_pipelines(api: TriageApi) -> None:
                                      width="stretch", hide_index=True)
                 with raw:
                     st.json(p)
+
+
+def _day(value: str | None) -> str:
+    return (value or "")[:10] or "-"
+
+
+def declarations_summary(p: dict[str, Any]) -> None:
+    """SPEC F1 on the Pipelines page: declarer, dates and expiry, with a warning before it expires."""
+    declarations = p.get("idempotency_declarations") or {}
+    for task, d in sorted(declarations.items()):
+        who = d.get("reconfirmed_by") or d["declared_by"]
+        when = _day(d.get("reconfirmed_at") or d["declared_at"])
+        line = (f"**{task}**: owner idempotency declaration by {who} on {when}, valid until {_day(d['expires_at'])}. "
+                "An unknown write state of this task counts as safe with conditions (never safe).")
+        if not d["valid"]:
+            st.caption(f":material/block: {line} **No longer counts:** {d['reason']}.")
+        elif d.get("expires_soon"):
+            st.warning(f"{line} It expires within 14 days; re-confirm it on Register Pipeline if it still holds.",
+                       icon=":material/schedule:")
+        else:
+            st.caption(f":material/verified: {line}")
+
+
+DECLARATION_HELP = (
+    "Declare only if both are true. **Same final state:** running the task again leaves the target exactly as one "
+    "clean run would, whether the failed attempt wrote fully, partly or not at all (e.g. INSERT OVERWRITE of the "
+    "run's partition, a MERGE or upsert by a stable business key, a full refresh of the whole table, a snapshot "
+    "named by the run's date; not appending rows, inserting with generated keys, writing files with random or "
+    "time-stamped names, or incrementing counters). **No external side effects that must not repeat:** no email or "
+    "alert, no payment or other non-idempotent API call, nothing published to a queue or topic, no other system "
+    "triggered, no audit or ledger rows a repeat would duplicate. \"Don't know\" is not a declaration: leave it "
+    "undeclared and the agent keeps refusing to re-run a task whose write state it cannot see.")
+
+
+def declarations_card(api: TriageApi, current: dict[str, Any]) -> None:
+    """SPEC F1: declare, re-confirm or revoke (HUMAN ENGINEER or ADMIN; the server records who and when)."""
+    pipeline_id = current["pipeline_id"]
+    with ui.card("declarations"):
+        ui.section("Owner idempotency declarations", "fact_check",
+                   "only for overwrite, upsert, full_refresh or snapshot tasks with no state mechanism")
+        st.markdown(DECLARATION_HELP)
+        declarations = current.get("idempotency_declarations") or {}
+        tasks = sorted((current.get("task_policies") or {}).keys())
+        if not tasks:
+            st.caption("Register task policies first.")
+            return
+        task = st.selectbox("Task", tasks, key=f"decl-task-{pipeline_id}")
+        base = f"/pipelines/{pipeline_id}/tasks/{task}/idempotency-declaration"
+        existing = declarations.get(task)
+        if existing:
+            declarations_summary({"idempotency_declarations": {task: existing}})
+        with st.form(f"declare-{pipeline_id}-{task}", border=False):
+            same = st.checkbox("Same final state after a full, partial or no write")
+            no_side = st.checkbox("No external side effects that must not repeat")
+            if st.form_submit_button("Declare" if not existing else "Declare again", type="primary"):
+                if not (same and no_side):
+                    st.error("Both statements must be true. If you don't know, don't declare.")
+                elif call(api.post, base, {"same_final_state": True, "no_external_side_effects": True}):
+                    st.success(f"Declared for {task}. Plans that rested on an earlier declaration were voided.")
+        if existing and existing.get("revoked_at") is None:
+            a, b = st.columns(2)
+            if a.button("Re-confirm", key=f"reconfirm-{pipeline_id}-{task}", icon=":material/autorenew:"):
+                if call(api.post, base + "/reconfirm", {}):
+                    st.success("Re-confirmed. Plans that rested on the old dates were voided; triage again.")
+            reason = b.text_input("Reason to revoke", key=f"revoke-reason-{pipeline_id}-{task}")
+            if b.button("Revoke", key=f"revoke-{pipeline_id}-{task}", icon=":material/cancel:"):
+                if not reason.strip():
+                    st.error("Give a reason.")
+                elif call(api.post, base + "/revoke", {"reason": reason}):
+                    st.success("Revoked. Plans that rested on it were voided.")
 
 
 POLICY_TEMPLATE = {"load": {"task_type": "upsert", "write_mode": "merge", "idempotent": True,
@@ -748,6 +819,9 @@ def page_register(api: TriageApi) -> None:
                 body = {**current, **body}
             if call(api.post, "/pipelines/register", body):
                 st.success(f"{'Updated' if current else 'Registered'} {pipeline_id}.")
+    if current:
+        with form_col:
+            declarations_card(api, current)
 
 
 def _failure_template(pipeline_id: str) -> str:
