@@ -1,6 +1,8 @@
 """The optional live-test kit: its safety guards and the throwaway DAG's fail-once logic (no Docker needed)."""
 
 import importlib.util
+import logging
+import sys
 from pathlib import Path
 
 import pytest
@@ -32,20 +34,42 @@ def test_live_runner_refuses_unsafe_or_incomplete_setups(override):
         check_environment({**LIVE, **override})
 
 
-def _logic():
-    spec = importlib.util.spec_from_file_location("live_test_logic", REPO / "demo/live_test/dags/live_test_logic.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+DAGS = REPO / "demo/live_test/dags"
 
 
-def test_live_dag_fails_once_with_a_connection_reset_then_succeeds(tmp_path):
+@pytest.fixture
+def _logic(monkeypatch):
+    """Load the DAG logic as Airflow does: with the DAGs folder on the path (so ``import triage_marker`` resolves to
+    the copy in that folder)."""
+    monkeypatch.syspath_prepend(str(DAGS))
+    monkeypatch.delitem(sys.modules, "triage_marker", raising=False)
+
+    def load():
+        spec = importlib.util.spec_from_file_location("live_test_logic", DAGS / "live_test_logic.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    return load
+
+
+def test_live_dag_fails_once_with_a_connection_reset_then_succeeds(_logic, tmp_path, caplog):
     logic = _logic()
-    logged = []
-    with pytest.raises(ConnectionResetError, match="Connection reset by peer"):
-        logic.load("manual__2026-10-09T10:00:00+00:00", log=logged.append, marker_dir=tmp_path)
-    assert logic.load("manual__2026-10-09T10:00:00+00:00", log=logged.append, marker_dir=tmp_path) == "loaded"
-    assert parse_markers(logged[0]) == {"target_write": "none_confirmed", "failure_stage": "pre_write"}
+    with caplog.at_level(logging.INFO, logger="airflow.task"):
+        with pytest.raises(ConnectionResetError, match="Connection reset by peer"):
+            logic.load("manual__2026-10-09T10:00:00+00:00", marker_dir=tmp_path)
+    first_attempt = [r for r in caplog.records if r.name == "airflow.task"]
+    assert parse_markers(first_attempt[0].getMessage()) == {"target_write": "none_confirmed",
+                                                            "failure_stage": "pre_write"}
+    assert logic.load("manual__2026-10-09T10:00:00+00:00", marker_dir=tmp_path) == "loaded"
+
+
+def test_live_hero_dag_logs_its_marker_through_the_copied_helper_not_a_literal_line():
+    """A1: the hero DAG shows the helper working in a real task log, as a DAG author would use it."""
+    copy = DAGS / "triage_marker.py"
+    assert copy.read_bytes() == (REPO / "dag_helpers/triage_marker.py").read_bytes(),         "demo/live_test/dags/triage_marker.py must be an exact copy of dag_helpers/triage_marker.py"
+    logic = (DAGS / "live_test_logic.py").read_text(encoding="utf-8")
+    assert "from triage_marker import before_first_write" in logic and "before_first_write()" in logic
+    assert "[triage]" not in logic  # no hand-written marker line
 
 
 def test_live_probe_dag_runs_in_the_same_pool_as_the_failing_task():
@@ -65,11 +89,11 @@ def test_live_kit_pins_versions_and_never_uses_admin_for_the_agent():
     assert 'add-perms TriageClear -a can_edit -r "DAGs" "DAG Runs" "Task Instances"' in setup
 
 
-def test_probe_sensor_sees_the_failure_only_after_load_failed(tmp_path):
+def test_probe_sensor_sees_the_failure_only_after_load_failed(_logic, tmp_path):
     logic = _logic()
     assert logic.load_has_failed(tmp_path / "nothing-yet") is False
     with pytest.raises(ConnectionResetError):
-        logic.load("scheduled__2026-01-01T00:00:00+00:00", log=lambda _: None, marker_dir=tmp_path)
+        logic.load("scheduled__2026-01-01T00:00:00+00:00", marker_dir=tmp_path)
     assert logic.load_has_failed(tmp_path) is True
 
 
