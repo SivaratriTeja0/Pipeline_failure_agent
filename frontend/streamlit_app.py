@@ -1013,10 +1013,14 @@ def _saved_then_redraw(message: str, write_check: dict[str, Any] | None = None) 
 def page_connect(api: TriageApi) -> None:
     ui.page_header("Connect Airflow", "Connect once. The agent only reads; healing needs separate admin-granted "
                    "write access and an approval for every plan.", "link")
+    # Always drawn, empty or not: the message lives inside this one slot, so the cards below keep their positions
+    # and Streamlit does not leave faded copies of them on screen while the page redraws after a save.
+    flash_slot = st.container()
     flash = st.session_state.pop("connect_flash", None)
     if flash:
-        st.success(flash[0])
-        _show_write_check(flash[1])
+        with flash_slot:
+            st.success(flash[0])
+            _show_write_check(flash[1])
     conns = _connections(api)
     left, right = st.columns([3, 2], gap="medium")
     with left, ui.card("conn-list"):
@@ -1880,7 +1884,13 @@ def main() -> None:
     ui.inject_css()
     page = sidebar(health)
     banners(health)
-    RENDERERS[page](client())
+    # On a page switch the page area is first replaced by an empty slot, which drops the previous page's cards at once;
+    # otherwise Streamlit leaves them on screen, faded, under the new page until it finishes loading. Reruns of the
+    # same page keep their elements in place, so forms and the tracker do not flicker.
+    area = st.empty() if st.session_state.get("drawn_page") != page else st
+    st.session_state["drawn_page"] = page
+    with area.container():
+        RENDERERS[page](client())
 
 
 main()
