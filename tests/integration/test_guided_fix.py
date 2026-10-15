@@ -391,15 +391,16 @@ def test_healing_off_is_warned_before_approval_and_never_shown_as_fixing():
     incident_id = diagnose(api)
     solution = card_of(api, incident_id)
     assert solution["healing_off_reasons"] == ["healing is off for pipeline sales_etl"]
-    assert accept(api, solution).status_code == 200
+    # SPEC L5 / I22: approval of a plan that would be blocked is refused up front, with the reason; nothing recorded
+    refused = accept(api, solution)
+    assert refused.status_code == 409 and "healing is off for pipeline sales_etl" in refused.text
+    assert api.container.store.approvals_for(solution["card"]["remediation_id"]) == []
     progress = api.get(f"/incidents/{incident_id}/progress").json()
     stages = {s["key"]: s for s in progress["stages"]}
-    assert progress["incident_state"] == "BLOCKED" and progress["healing_off"] is True
-    assert progress["outcome"]["title"] == "Healing is turned off: nothing was changed"
-    assert "healing_enabled=false" in progress["outcome"]["what_happened"]
-    assert stages["fixing"]["label"] == "Not fixed: healing off" and stages["fixing"]["status"] == "skipped"
-    assert stages["healthy"]["status"] == "pending"
+    assert progress["incident_state"] == "AWAITING_APPROVAL"  # never shown as fixing
+    assert stages["fixing"]["status"] != "done" and stages["healthy"]["status"] == "pending"
     assert api.state.clears() == []
+    # how a plan blocked by a switch is then shown is covered in test_healing_config_clarity.py
 
 
 def test_re_registering_keeps_the_airflow_connection_link():

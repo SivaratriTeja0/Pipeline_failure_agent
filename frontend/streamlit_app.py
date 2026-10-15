@@ -956,9 +956,13 @@ def remediation_panel(api: TriageApi, view: dict[str, Any], may_approve: bool, a
                         if st.checkbox(f"{c['condition_id']}: {c['text']}",
                                        key=f"ack-{plan['remediation_id']}-{c['condition_id']}")]
         if may_act:
+            blocked_by = view.get("approval_blocked_by") or []  # Decision 5: never approve a plan that would block
+            if blocked_by:
+                st.warning("Approval is unavailable: " + "; ".join(blocked_by) + ". Reject stays available.",
+                           icon=":material/block:")
             a, r = st.columns(2, gap="medium")
             if a.button("Approve this exact plan", key=f"approve-{plan['remediation_id']}", type="primary",
-                        icon=":material/check_circle:", width="stretch"):
+                        icon=":material/check_circle:", width="stretch", disabled=bool(blocked_by)):
                 body = {"plan_version": plan["plan_version"], "displayed_plan_hash": view["server_plan_hash"],
                         "conditions_acknowledged": acknowledged}
                 if call(api.post, f"/remediation/{plan['remediation_id']}/approve", body):
@@ -1374,7 +1378,12 @@ def solution_card(api: TriageApi, incident_id: str) -> None:
             return
         label = action["label"]
         if label == "Accept & fix":
-            if st.button("Accept & fix", type="primary", icon=":material/build_circle:"):
+            # Decision 5: nobody is asked to approve a plan that would be blocked; the reason is shown instead.
+            blocked_by = solution.get("healing_off_reasons") or []
+            if blocked_by:
+                st.warning("Accept & fix is unavailable: " + "; ".join(blocked_by) + ".", icon=":material/block:")
+            if st.button("Accept & fix", type="primary", icon=":material/build_circle:", disabled=bool(blocked_by),
+                         help="Unavailable while the plan would be blocked" if blocked_by else None):
                 accept_dialog(api, solution)
         elif label == "Request approval":
             st.caption("You are not an approver for this pipeline.")

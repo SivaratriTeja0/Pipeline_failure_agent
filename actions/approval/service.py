@@ -19,7 +19,8 @@ from typing import Any
 from pydantic import BaseModel, Field, ValidationError
 
 from actions.lifecycle import Lifecycle
-from actions.store import HealingStore, revalidated
+from actions.policy.engine import declared_upstream_relied_on
+from actions.store import HealingStore, IncidentRecord, revalidated
 from core.config import Settings
 from core.models.auth import Principal
 from core.models.base import StrictModel, utcnow
@@ -31,9 +32,10 @@ from core.models.enums import (
     IncidentState,
     PrincipalType,
     RemediationClass,
+    RiskLevel,
     Role,
 )
-from core.models.pipeline import PipelineRegistration
+from core.models.pipeline import PipelineRegistration, registration_changes
 from core.models.remediation import HASH_PATTERN, ApprovalRecord, PlanCondition, RemediationPlan, compute_plan_hash
 from core.remediation.conditions import CODE_CONDITION_RULES, condition_changes
 from core.remediation.audit import AuditLog
@@ -96,6 +98,54 @@ class ApprovalOutcome(BaseModel):
     complete: bool = False
     approvals: int = 0
     required: int = 1
+
+
+_RISK_ORDER = (RiskLevel.LOW, RiskLevel.MEDIUM, RiskLevel.HIGH)
+
+
+def risk_raised(plan: RemediationPlan, registration: PipelineRegistration) -> str | None:
+    """Why the plan can no longer be approved because the pipeline's environment now gives it a higher risk than its
+    own (policy's risk_not_raised would block it), or None."""
+    if plan.recovery_scope is None:
+        return None
+    derived = compute_risk_level(registration.environment, plan.recovery_scope)
+    if _RISK_ORDER.index(derived) <= _RISK_ORDER.index(plan.risk_level):
+        return None
+    return (f"the pipeline's environment now gives this plan {derived.value} risk, above its {plan.risk_level.value}; "
+            "policy would block it, so it cannot be approved. Diagnose again for a plan at the current risk")
+
+
+def blocking_reasons(settings: Settings, store: HealingStore, incident: IncidentRecord,
+                     plan: RemediationPlan | None) -> list[str]:
+    """Why ``plan`` would be blocked by policy now, in plain words (SPEC L5, I22). Approval is refused while any holds
+    (HTTP 409, nothing recorded); the UI shows the same list. Empty when nothing blocks. Policy and the live re-check
+    still decide at execution time."""
+    reg = store.effective_registration(incident)  # diagnosis-time AND current settings
+    reasons: list[str] = []
+    if not settings.healing_enabled:
+        reasons.append("HEALING_ENABLED is false")
+    current = store.current_registration(incident.event.pipeline_id)
+    if current is None or not current.healing_enabled:
+        reasons.append(f"healing is off for pipeline {reg.pipeline_id}")
+    # Compared with the combined registration, never the diagnosis-time copy directly (I22): what is on or declared
+    # now but not in the combined one was off or absent at diagnosis, so the same reasons result.
+    reasons += registration_changes(reg, current)
+    if plan is not None and plan.action_type is not None and plan.action_type not in reg.allowed_actions:
+        reasons.append(f"{plan.action_type.value} is not in this pipeline's allowed actions")
+    if not reg.approver_ids:
+        reasons.append(f"pipeline {reg.pipeline_id} lists no approvers")
+    if store.is_halted():
+        reasons.append("healing was halted by an administrator")
+    if plan is not None:
+        if raised := risk_raised(plan, reg):
+            reasons.append(raised)
+        declared = reg.declared_upstream(incident.event.task_id)
+        gone = [d for d in declared_upstream_relied_on(plan, incident.evidence) if d not in declared]
+        if gone:
+            reasons.append("the cause-cleared evidence rests on upstream dependencies no longer declared ("
+                           + ", ".join(f"{d.dag_id}.{d.task_id}" if d.task_id else d.dag_id for d in gone)
+                           + "); diagnose again")
+    return reasons
 
 
 def _new_id(prefix: str) -> str:
@@ -234,6 +284,10 @@ class ApprovalService:
         if not registration.approver_ids:
             raise PlanStateError(f"pipeline {registration.pipeline_id} lists no approvers; an ADMIN must add at least "
                                  "one on Register Pipeline before any plan can be approved")
+        # SPEC L5 / I22: never collect an approval (or ask for more) for a plan policy would block. Nothing is recorded.
+        blocked = blocking_reasons(self._settings, self._store, self._store.get_incident(plan.incident_id), plan)
+        if blocked:
+            raise PlanStateError("this plan cannot be approved now: " + "; ".join(blocked))
         try:
             request = ApprovalRequest.model_validate(clean)
         except ValidationError as exc:

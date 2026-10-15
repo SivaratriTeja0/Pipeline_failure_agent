@@ -1,5 +1,8 @@
 """Phase 4a: the hero path end to end against FAKE AIRFLOW (DEMO) - LIVE (against the fake) and DRY_RUN."""
 
+import pytest
+
+from actions.approval.service import PlanStateError
 from core.models import (
     ActionType,
     ApprovalStatus,
@@ -81,11 +84,12 @@ def test_default_configuration_never_heals():
     # Rule 6 defaults: HEALING_ENABLED=false, pipeline healing_enabled=false, DRY_RUN.
     h = build(mode=ExecutionMode.DRY_RUN, demo_auth=True, healing_enabled=False, pipeline_healing=False)
     assert h.settings.healing_execution_mode is ExecutionMode.DRY_RUN
-    out = h.approve("demo-engineer")
-    assert out.execution.outcome == "BLOCKED"
-    assert "HEALING_ENABLED=false" in out.execution.detail and "healing_enabled=false" in out.execution.detail
-    assert h.state.mutating_requests() == [] and h.state_of() == "BLOCKED"
-    assert "POLICY_BLOCKED" in h.audit_types()
+    # SPEC L5 / I22: approval is refused up front, naming both switches; nothing is recorded or run
+    with pytest.raises(PlanStateError) as refused:
+        h.approve("demo-engineer")
+    assert "HEALING_ENABLED is false" in str(refused.value) and "healing is off for pipeline" in str(refused.value)
+    assert h.state.mutating_requests() == [] and h.state_of() == "AWAITING_APPROVAL"
+    assert h.store.approvals_for(h.plan.remediation_id) == [] and "APPROVAL_GRANTED" not in h.audit_types()
 
 
 def test_dag_run_retry_with_two_independent_failures_needs_two_approvers():

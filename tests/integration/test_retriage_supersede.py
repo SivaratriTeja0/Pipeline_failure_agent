@@ -39,10 +39,14 @@ def set_healing(api, on: bool) -> None:
 
 
 def blocked_by_healing_off(api) -> str:
-    """Diagnose, then approve while pipeline healing is off: the plan is BLOCKED at policy (nothing runs)."""
+    """Diagnose while pipeline healing is off. Approval is refused (SPEC L5, I22; nothing runs); turning healing on
+    then voids the stale plan (I22), so the incident is BLOCKED; healing is switched off again."""
     incident_id = diagnose(api)
-    assert accept(api, card_of(api, incident_id)).status_code == 200
+    refused = accept(api, card_of(api, incident_id))
+    assert refused.status_code == 409 and "healing is off" in refused.text
+    set_healing(api, True)
     assert state(api, incident_id) == "BLOCKED"
+    set_healing(api, False)
     return incident_id
 
 
@@ -91,7 +95,9 @@ def test_repeated_retriage_cannot_create_unlimited_incidents():
     first = blocked_by_healing_off(api)
     second = triage(api)["incident_id"]  # cycle 2 of MAX_HEALING_CYCLES=2
     assert second != first
-    assert accept(api, card_of(api, second)).status_code == 200 and state(api, second) == "BLOCKED"
+    assert accept(api, card_of(api, second)).status_code == 409  # healing off: approval refused
+    set_healing(api, True)  # voids the stale plan (I22)
+    assert state(api, second) == "BLOCKED"
     for _ in range(3):
         refused = triage(api)
         assert refused["incident_id"] == second and refused["retriage_refused"] is True
@@ -152,7 +158,9 @@ def test_failed_runs_offers_diagnose_again_only_when_a_new_incident_would_open()
 
     first = diagnose(api)
     assert row()["latest_incident_id"] == first and row()["can_retriage"] is False  # pending plan: still open
-    assert accept(api, card_of(api, first)).status_code == 200
+    assert accept(api, card_of(api, first)).status_code == 409  # healing off: approval refused, still open
+    assert row()["can_retriage"] is False
+    set_healing(api, True)  # voids the stale plan (I22)
     assert row()["latest_state"] == "BLOCKED" and row()["can_retriage"] is True
     second = triage(api)["incident_id"]
     after = row()

@@ -30,6 +30,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from actions.approval.service import ApprovalError
+from actions.approval.service import blocking_reasons as approval_blocking_reasons
 from actions.store import StoreError
 from adapters.base.interfaces import AdapterError
 from adapters.generic.adapter import GenericAdapter, ManualEvidence
@@ -54,7 +55,7 @@ from core.models.enums import (
 )
 from core.models.base import RUN_ID_PATTERN, TASK_ID_PATTERN
 from core.models.guided import PlatformLink, SolutionCard, TaskAnswers
-from core.models.pipeline import PipelineRegistration, registration_changes
+from core.models.pipeline import PipelineRegistration
 from core.onboarding import MARKER_TIP, QUESTION_HELP, OnboardingError, registration_from_answers
 from core.models.remediation import RemediationPlan, compute_plan_hash
 from core.models.report import UniversalTriageReport
@@ -712,8 +713,13 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
     def incident_remediation(incident_id: str, principal: Principal = reader) -> dict[str, Any]:
         record = c.store.get_incident(incident_id)
         plans = sorted(c.store.plans_for_incident(incident_id), key=lambda p: p.investigation_cycle, reverse=True)
-        return {"incident_id": incident_id, "incident_state": record.state.value,
-                "plans": [plan_view(p) for p in plans]}
+        views = []
+        for p in plans:
+            view = plan_view(p)
+            pending = p.approval_status is ApprovalStatus.PENDING and p.execution_status is ExecutionStatus.NOT_EXECUTED
+            view["approval_blocked_by"] = blocking_reasons(record, p, pending=True) if pending else []
+            views.append(view)
+        return {"incident_id": incident_id, "incident_state": record.state.value, "plans": views}
 
     @app.get("/remediation/{remediation_id}")
     def get_remediation(remediation_id: str, principal: Principal = reader) -> dict[str, Any]:
@@ -820,21 +826,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         if action is not None and action.label == "Accept & fix" and not may_approve:
             action = action.model_copy(update={"label": "Request approval",
                                                "endpoint": f"/remediation/{plan.remediation_id}/request-approval"})
-        # Shown before approval so nobody approves expecting a fix that policy will block (display only; the
-        # policy engine still decides at execution time).
-        healing_off: list[str] = []
-        if not c.settings.healing_enabled:
-            healing_off.append("HEALING_ENABLED is false")
-        current = c.store.current_registration(record.registration.pipeline_id)
-        if current is None or not current.healing_enabled:
-            healing_off.append(f"healing is off for pipeline {reg.pipeline_id}")
-        healing_off += registration_changes(record.registration, current)
-        if plan is not None and plan.action_type is not None and plan.action_type not in reg.allowed_actions:
-            healing_off.append(f"{plan.action_type.value} is not in this pipeline's allowed actions")
-        if not reg.approver_ids:
-            healing_off.append(f"pipeline {reg.pipeline_id} lists no approvers")
-        if c.store.is_halted():
-            healing_off.append("healing was halted by an administrator")
+        healing_off = blocking_reasons(record, plan, pending=pending)
         links, links_note = airflow_links(record, card)
         return {"card": card.model_copy(update={"primary_action": action}).model_dump(mode="json"),
                 "incident_state": record.state.value, "caller_may_approve": bool(may_approve),
@@ -842,6 +834,11 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                 "dry_run": c.settings.healing_execution_mode.value == "DRY_RUN",
                 "healing_off_reasons": healing_off,
                 "airflow_links": [link.model_dump() for link in links], "airflow_links_note": links_note}
+
+    def blocking_reasons(record, plan, *, pending: bool) -> list[str]:
+        """The same reasons the approve endpoint refuses on (SPEC L5, I22), shown so nobody is asked to approve a plan
+        that would be blocked (Decision 5)."""
+        return approval_blocking_reasons(c.settings, c.store, record, plan if pending else None)
 
     def airflow_links(record, card: SolutionCard) -> tuple[list[PlatformLink], str | None]:
         """Phase 2.4: pages in the person's own Airflow that help with this incident. Built by code from the

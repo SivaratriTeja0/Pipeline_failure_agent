@@ -14,7 +14,7 @@ from actions.approval.service import (
 from core.models import ApprovalStatus, ExecutionStatus, IncidentState, PlanCondition
 from core.models.remediation import compute_plan_hash
 from security.auth import AuthProviderUnavailableError
-from tests.healing_helpers import build, force_persisted_plan
+from tests.healing_helpers import build, force_persisted_plan, restarted
 
 HERO_RUN = "scheduled__2026-10-08T00:00:00+00:00"
 MANUAL_CONDITION = PlanCondition(condition_id="cond-manual-1", text="Confirm the warehouse maintenance window ended.",
@@ -239,15 +239,26 @@ def test_approver_losing_the_role_before_execution_blocks():
 
 def test_global_kill_switch_blocks():
     h = build(healing_enabled=False)
-    assert h.approve("alice").execution.outcome == "BLOCKED"
+    with pytest.raises(PlanStateError, match="HEALING_ENABLED is false"):  # SPEC L5 / I22: refused up front
+        h.approve("alice")
     never_cleared(h)
+    on = build()  # approved while on, executed after a restart with the switch off
+    on.approve("alice", execute=False)
+    assert restarted(on, HEALING_ENABLED="false").execute(on.plan.remediation_id).execution.outcome == "BLOCKED"
+    never_cleared(on)
 
 
 def test_pipeline_kill_switch_blocks():
     h = build(pipeline_healing=False)
-    out = h.approve("alice")
-    assert out.execution.outcome == "BLOCKED" and "healing_enabled=false" in out.execution.detail
+    with pytest.raises(PlanStateError, match="healing is off for pipeline sales_etl"):  # refused up front
+        h.approve("alice")
     never_cleared(h)
+    on = build()  # approved while on, then switched off before execution: blocked at policy
+    on.approve("alice", execute=False)
+    on.store.save_registration(on.registration.model_copy(update={"healing_enabled": False}))
+    out = on.orch.execute(on.plan.remediation_id)
+    assert out.execution.outcome == "BLOCKED" and "healing_enabled=false" in out.execution.detail
+    never_cleared(on)
 
 
 def test_admin_halt_blocks_every_pending_plan_immediately():

@@ -246,6 +246,18 @@ def build(
     return harness
 
 
+def restarted(h: Harness, **env: str) -> HealingOrchestrator:
+    """The same store, audit chain and Airflow after a server restart with different configuration (Settings are
+    frozen per process, so the global switch and mode change only across a restart)."""
+    settings = Settings.from_env({"HEALING_ENABLED": "true", "HEALING_EXECUTION_MODE": "LIVE", "DEMO_MODE": "false",
+                                  "AUTH_PROVIDER": "token", **FAKE_WRITE_ENV, **env})
+    backend = build_airflow_executor(AirflowActionConfig(base_url="http://fake-airflow"),
+                                     http=TestClient(create_app(h.state), base_url="http://fake-airflow"))
+    return HealingOrchestrator(adapter=h.adapter, provider=MockLLMProvider(scripted_triage), settings=settings,
+                               audit=h.audit, store=h.store, auth=h.auth, backend=backend, clock=h.clock,
+                               sleep=h.clock.sleep)
+
+
 def trigger(h: Harness, scenario: str, payload: dict[str, Any] | None = None) -> TriageResult:
     event = h.adapter.normalize_failure({"dag_id": "sales_etl", "dag_run_id": HERO_RUN, "state": "failed",
                                          "environment": "production", **FAILURE_PAYLOADS.get(scenario, FAILURE_PAYLOADS[

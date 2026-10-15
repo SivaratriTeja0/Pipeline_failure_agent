@@ -7,7 +7,7 @@ coverage of each invariant lives in tests/integration/test_healing_*.py (see the
 
 import pytest
 
-from actions.approval.service import ForbiddenError
+from actions.approval.service import ForbiddenError, PlanStateError
 from core.config import Settings
 from core.models import (
     ApprovalStatus,
@@ -25,7 +25,7 @@ from core.remediation.audit import verify_audit_chain
 from security.auth import DemoAuthNotAllowedError, DemoAuthProvider
 from tests.architecture import scanner as sc
 from tests.factories import automatable_plan
-from tests.healing_helpers import HERO_RUN, build, force_persisted_plan
+from tests.healing_helpers import HERO_RUN, build, force_persisted_plan, restarted
 from tests.triage_helpers import DEFAULT, investigator
 from tools.catalog import READ_ONLY_TOOLS
 from tools.registry import MUTATION_VERBS
@@ -131,8 +131,17 @@ def test_I9_kill_switches_and_dry_run_default_are_honored():
     dry = build(mode=ExecutionMode.DRY_RUN, demo_auth=True)
     dry.approve("demo-engineer")
     assert dry.state.mutating_requests() == []
+    # SPEC L5 / I22: while the global switch is off, approval is refused up front and nothing is recorded ...
     off = build(healing_enabled=False)
-    assert off.approve("alice").execution.outcome == "BLOCKED" and off.clears() == []
+    with pytest.raises(PlanStateError, match="HEALING_ENABLED is false"):
+        off.approve("alice")
+    assert off.clears() == [] and off.store.approvals_for(off.plan.remediation_id) == []
+    # ... and a plan approved while it was on is BLOCKED at execution after a restart with it off.
+    on = build()
+    on.approve("alice", execute=False)
+    out = restarted(on, HEALING_ENABLED="false").execute(on.plan.remediation_id)
+    assert out.execution.outcome == "BLOCKED" and "healing_enabled_global" in out.execution.detail
+    assert on.clears() == []
 
 
 def test_I10_every_transition_is_audited_and_tampering_is_detected():

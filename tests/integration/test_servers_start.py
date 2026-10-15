@@ -236,6 +236,50 @@ def test_a_new_connection_is_listed_right_after_connect(api_server):
     assert any("Connected UI list test" in s.value for s in at.success)
 
 
+@pytest.fixture(scope="module")
+def api_server_healing_off(tmp_path_factory):
+    """The same demo server and hero incident, but with HEALING_ENABLED=false (Decision 5)."""
+    tmp = tmp_path_factory.mktemp("api-off")
+    port = free_port()
+    log = open(tmp / "api.log", "wb")
+    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "api.main:app", "--port", str(port)], cwd=REPO,
+                            env=demo_env(tmp, HEALING_ENABLED="false"), stdout=log, stderr=subprocess.STDOUT)
+    url = f"http://127.0.0.1:{port}"
+    try:
+        wait_for(f"{url}/health")
+        reg = {"pipeline_id": "sales_etl", "platform": "airflow", "environment": "production", "healing_enabled": True,
+               "allowed_actions": ["RETRY_FAILED_TASK"], "approver_ids": ["demo-engineer"],
+               "task_policies": {t: {"task_type": "upsert", "write_mode": "merge", "idempotent": True,
+                                     "state_mechanism": "none", "concurrency_behavior": "forbid_overlap"}
+                                 for t in ("extract", "load", "publish")}}
+        assert httpx.post(f"{url}/pipelines/register", json=reg,
+                          headers={"X-Demo-Principal": "demo-admin"}).status_code == 201
+        triage = httpx.post(f"{url}/triage", json={"pipeline_id": "sales_etl", "failure": HERO},
+                            headers={"X-Demo-Principal": "demo-engineer"}, timeout=60)
+        assert triage.status_code == 201, triage.text
+        yield url
+    finally:
+        proc.terminate()
+        proc.wait(timeout=20)
+        log.close()
+
+
+def test_accept_and_approve_are_disabled_with_the_reason_while_healing_is_off(api_server_healing_off):
+    """Decision 5: an approver is never asked to approve a plan that would be blocked; the reason is shown, Reject
+    stays available, and a non-approver can still Request approval."""
+    url = api_server_healing_off
+    at = app_for(url, "Incident Details", principal="demo-engineer")
+    by_label = {b.label: b for b in at.button}
+    assert by_label["Accept & fix"].disabled is True
+    assert by_label["Approve this exact plan"].disabled is True and by_label["Reject"].disabled is False
+    warnings = " ".join(w.value for w in at.warning)
+    assert "Accept & fix is unavailable: HEALING_ENABLED is false" in warnings
+    assert "Approval is unavailable: HEALING_ENABLED is false" in warnings
+    other = app_for(url, "Incident Details", principal="demo-approver-2")  # not listed for this pipeline
+    request = [b for b in other.button if b.label == "Request approval"]
+    assert request and request[0].disabled is False
+
+
 def test_approve_button_hidden_for_viewer_and_approval_through_the_ui(api_server):
     url, incident_id = api_server
     viewer = app_for(url, "Incident Details", principal="demo-viewer")

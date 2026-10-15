@@ -13,12 +13,12 @@ Turning healing on after a diagnosis does not revive that incident's plan: diagn
 
 import pytest
 
-from actions.approval.service import ForbiddenError
+from actions.approval.service import ForbiddenError, PlanStateError
 from core.models.enums import ActionType, RecoveryScope, RiskLevel, StateMechanism, TaskType, WriteMode
 from core.models.pipeline import UNKNOWN_POLICY
 from core.remediation.risk import compute_risk_level
 from demo.scenarios.registrations import SALES_ETL
-from tests.healing_helpers import APPROVERS, build
+from tests.healing_helpers import APPROVERS, build, restarted
 
 
 def _strictest(diagnosed, current):
@@ -109,12 +109,13 @@ def test_unchanged_settings_still_heal(sql):
 
 @STORES
 def test_pipeline_healing_turned_off_after_diagnosis_blocks_and_never_clears(sql):
-    """The rehearsal finding: before the fix this sent a real clear."""
+    """The rehearsal finding: before the fix this sent a real clear. Now approval is refused up front (SPEC L5);
+    the policy-time block is covered by the between-approval-and-execution test below."""
     h = harness(sql)
     set_current(h, healing_enabled=False)
-    out = h.approve("alice")
-    assert out.execution.outcome == "BLOCKED" and "healing_enabled_pipeline" in out.execution.detail
-    assert "POLICY_BLOCKED" in h.audit_types()
+    with pytest.raises(PlanStateError, match="healing is off for pipeline sales_etl"):
+        h.approve("alice")
+    assert h.store.approvals_for(h.plan.remediation_id) == []
     never_cleared(h)
 
 
@@ -132,8 +133,8 @@ def test_pipeline_healing_turned_off_between_approval_and_execution_blocks(sql):
 def test_pipeline_healing_turned_on_after_diagnosis_does_not_revive_the_plan(sql):
     h = harness(sql, pipeline_healing=False)
     set_current(h, healing_enabled=True)
-    out = h.approve("alice")
-    assert out.execution.outcome == "BLOCKED" and "healing_enabled_pipeline" in out.execution.detail
+    with pytest.raises(PlanStateError, match="when this incident was diagnosed"):
+        h.approve("alice")
     never_cleared(h)
 
 
@@ -141,7 +142,17 @@ def test_pipeline_healing_turned_on_after_diagnosis_does_not_revive_the_plan(sql
 def test_action_no_longer_allowed_after_diagnosis_blocks(sql):
     h = harness(sql)
     set_current(h, allowed_actions=[ActionType.RETRY_FAILED_DAG_RUN])
-    out = h.approve("alice")
+    with pytest.raises(PlanStateError, match="RETRY_FAILED_TASK is not in this pipeline's allowed actions"):
+        h.approve("alice")
+    never_cleared(h)
+
+
+@STORES
+def test_action_no_longer_allowed_between_approval_and_execution_blocks_at_policy(sql):
+    h = harness(sql)
+    h.approve("alice", execute=False)
+    set_current(h, allowed_actions=[ActionType.RETRY_FAILED_DAG_RUN])
+    out = h.orch.execute(h.plan.remediation_id)
     assert out.execution.outcome == "BLOCKED" and "action_allowed_for_pipeline" in out.execution.detail
     never_cleared(h)
 
@@ -212,27 +223,6 @@ def test_policy_differs_on_exactly_the_seven_f1_digest_fields():
 # ------------------------------------------------------------------ (2) halt, global switch and mode read fresh
 
 
-def _restarted(h, **env):
-    """The same store and Airflow after a server restart with different configuration."""
-    from fastapi.testclient import TestClient
-
-    from actions.airflow_actions import AirflowActionConfig, build_airflow_executor
-    from agent.llm_provider import MockLLMProvider
-    from agent.mock_llm import scripted_triage
-    from api.orchestrator import HealingOrchestrator
-    from core.config import Settings
-    from demo.fake_airflow.app import create_app
-    from tests.healing_helpers import FAKE_WRITE_ENV
-
-    settings = Settings.from_env({"HEALING_ENABLED": "true", "HEALING_EXECUTION_MODE": "LIVE", "DEMO_MODE": "false",
-                                  "AUTH_PROVIDER": "token", **FAKE_WRITE_ENV, **env})
-    backend = build_airflow_executor(AirflowActionConfig(base_url="http://fake-airflow"),
-                                     http=TestClient(create_app(h.state), base_url="http://fake-airflow"))
-    return HealingOrchestrator(adapter=h.adapter, provider=MockLLMProvider(scripted_triage), settings=settings,
-                               audit=h.audit, store=h.store, auth=h.auth, backend=backend, clock=h.clock,
-                               sleep=h.clock.sleep)
-
-
 def _on_live_recheck(h, monkeypatch, change) -> None:
     """Run ``change`` just before the second registration read of an execution: after policy, before the live
     re-check (the executor reads once for policy, once for the live re-check)."""
@@ -266,7 +256,7 @@ def test_global_switch_and_mode_are_the_running_configuration_not_the_diagnosis(
     off or another mode is checked against the running configuration."""
     h = harness(False)
     h.approve("alice", execute=False)
-    out = _restarted(h, **env).execute(h.plan.remediation_id)
+    out = restarted(h, **env).execute(h.plan.remediation_id)
     assert out.execution.outcome == "BLOCKED" and check in out.execution.detail
     never_cleared(h)
 
@@ -302,12 +292,28 @@ def test_a_declaration_made_after_the_diagnosis_does_not_make_that_plan_executab
 
 
 @STORES
-def test_environment_made_riskier_after_diagnosis_blocks_instead_of_running_on_the_lower_risk_approval(sql):
+def test_environment_made_riskier_after_diagnosis_is_refused_at_approval_and_records_nothing(sql):
+    """Behind the registration hook (which would have voided the plan): approval is refused up front, never
+    collected for a plan policy would block."""
+    from actions.approval.service import PlanStateError
+
     h = harness(sql, registration=SALES_ETL.model_copy(update={"environment": "development"}))
     assert h.plan.risk_level is RiskLevel.LOW
     set_current(h, environment="production")
-    out = h.approve("alice")
+    with pytest.raises(PlanStateError, match="MEDIUM risk, above its LOW"):
+        h.approve("alice")
+    assert h.store.approvals_for(h.plan.remediation_id) == []
+    never_cleared(h)
+
+
+@STORES
+def test_environment_made_riskier_after_approval_blocks_at_policy(sql):
+    h = harness(sql, registration=SALES_ETL.model_copy(update={"environment": "development"}))
+    h.approve("alice", execute=False)
+    set_current(h, environment="production")
+    out = h.orch.execute(h.plan.remediation_id)
     assert out.execution.outcome == "BLOCKED" and "risk_not_raised" in out.execution.detail
+    assert "POLICY_BLOCKED" in h.audit_types()
     never_cleared(h)
 
 
@@ -321,17 +327,57 @@ def test_environment_made_riskier_between_policy_and_live_recheck_blocks(monkeyp
     never_cleared(h)
 
 
-def test_dag_run_plan_made_high_risk_needs_two_approvals_and_still_never_runs_on_the_medium_risk_approval():
+@STORES
+def test_high_risk_whole_run_plan_is_never_offered_for_approval(sql):
+    """FAILED_DAG_RUN made HIGH by a production environment after the diagnosis (behind the hook): the first approver
+    is refused with the reason; nobody is asked for a second approval on a plan policy would block."""
+    from actions.approval.service import PlanStateError
     from demo.scenarios.registrations import ORDERS_ETL
 
-    h = harness(False, scenario="multi_failure", registration=ORDERS_ETL.model_copy(update={"environment": "dev"}))
+    h = harness(sql, scenario="multi_failure", registration=ORDERS_ETL.model_copy(update={"environment": "dev"}))
     assert h.plan.recovery_scope is RecoveryScope.FAILED_DAG_RUN and h.plan.risk_level is RiskLevel.MEDIUM
     set_current(h, environment="production")  # FAILED_DAG_RUN in production is HIGH
-    first = h.approve("alice")
-    assert first.approval is not None and first.approval.complete is False and first.approval.required == 2
-    second = h.approve("bob")
-    assert second.execution.outcome == "BLOCKED" and "risk_not_raised" in second.execution.detail
+    for approver in ("alice", "bob"):
+        with pytest.raises(PlanStateError, match="HIGH risk, above its MEDIUM"):
+            h.approve(approver)
+    assert h.store.approvals_for(h.plan.remediation_id) == []
     never_cleared(h)
+
+
+def test_high_risk_whole_run_plan_is_voided_at_registration_save_and_never_listed_for_approval():
+    from tests.api_helpers import build_api
+
+    api = build_api(live=True, scenario="multi_failure")
+    assert api.register("orders_etl", environment="dev").status_code == 201
+    incident_id = api.triage("multi_failure").json()["incident_id"]
+    plan = api.plan(incident_id)["plan"]
+    assert plan["recovery_scope"] == "FAILED_DAG_RUN" and plan["risk_level"] == "MEDIUM"
+    assert [p["plan"]["remediation_id"] for p in api.get("/approvals/pending").json()] == [plan["remediation_id"]]
+    assert api.register("orders_etl", environment="production").status_code == 201
+    voided = api.plan(incident_id)
+    assert voided["plan"]["execution_status"] == "BLOCKED" and voided["approval_blocked_by"] == []
+    assert "environment changed" in voided["plan"]["block_reason"]
+    assert api.get("/approvals/pending").json() == []
+    assert api.container.store.get_incident(incident_id).state.value == "BLOCKED"
+    r = api.post(f"/remediation/{plan['remediation_id']}/approve", json=api.approval_body(voided))
+    assert r.status_code == 409 and api.container.store.approvals_for(plan["remediation_id"]) == []
+    assert api.state.clears() == []
+
+
+def test_the_remediation_view_lists_why_a_pending_plan_would_block():
+    """Behind the hook: the approval page receives the reasons, so it never asks for approvers (Decision 5)."""
+    from tests.api_helpers import build_api
+
+    api = build_api(live=True, scenario="multi_failure")
+    assert api.register("orders_etl", environment="dev").status_code == 201
+    incident_id = api.triage("multi_failure").json()["incident_id"]
+    reg = api.container.repo.get_pipeline("orders_etl")
+    api.container.repo.save_pipeline(reg.model_copy(update={"environment": "production"}), "behind-the-hook")
+    view = api.plan(incident_id)
+    assert any("HIGH risk, above its MEDIUM" in r for r in view["approval_blocked_by"]), view["approval_blocked_by"]
+    r = api.post(f"/remediation/{view['plan']['remediation_id']}/approve", json=api.approval_body(view))
+    assert r.status_code == 409 and "cannot be approved" in r.text
+    assert api.state.clears() == []
 
 
 # ------------------------------------------------------------------ declared upstream dependencies
@@ -347,16 +393,28 @@ def _upstream_incident():
     return api, report["incident_id"]
 
 
-def test_upstream_dependency_undeclared_behind_the_hook_blocks_at_policy():
+def test_upstream_dependency_undeclared_behind_the_hook_is_refused_at_approval():
     from tests.integration.test_guided_fix import accept, card_of
 
     api, incident_id = _upstream_incident()
     reg = api.container.repo.get_pipeline("sales_etl")
     api.container.repo.save_pipeline(reg.model_copy(update={"upstream_dependencies": {}}), "behind-the-hook")
-    accept(api, card_of(api, incident_id))
-    plan = api.container.store.get_plan(card_of(api, incident_id)["card"]["remediation_id"])
-    assert plan.execution_status.value == "BLOCKED" and "declared_upstream_still_declared" in plan.block_reason
+    refused = accept(api, card_of(api, incident_id))
+    assert refused.status_code == 409 and "no longer declared" in refused.text
     assert api.state.clears() == []
+
+
+def test_policy_blocks_a_plan_resting_on_an_upstream_dependency_no_longer_declared():
+    """The policy (and live re-check) side of the same rule, for a change after approval."""
+    from core.models.pipeline import DeclaredDependency
+    from tests.remediation.test_healing_units import CTX, REG, live_plan, policy_check
+
+    dep = DeclaredDependency(dag_id="orders_etl")
+    ctx = CTX.model_copy(update={"task_id": "load", "relied_declared_upstream": [dep]})
+    still = REG.model_copy(update={"upstream_dependencies": {"load": [dep]}})
+    assert policy_check(live_plan(), reg=still, ctx=ctx).allowed
+    gone = policy_check(live_plan(), reg=REG, ctx=ctx)
+    assert not gone.allowed and "declared_upstream_still_declared" in gone.block_reason
 
 
 # ------------------------------------------------------------------ (4) re-registration voids stale plans; no dead end

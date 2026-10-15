@@ -61,9 +61,13 @@ def test_diagnose_again_is_offered_only_when_a_retriage_would_be_accepted():
                     if i["dag_run_id"] == RUN)
 
     first = diagnose(api)
-    assert accept(api, card_of(api, first)).status_code == 200
+    assert accept(api, card_of(api, first)).status_code == 409  # healing off: approval refused (SPEC L5, I22)
+    set_healing(api, True)  # voids the stale plan (I22): BLOCKED
+    set_healing(api, False)
     assert row()["can_retriage"] is True and row()["retriage_note"] == ""
     second = triage(api)["incident_id"]  # cycle 2 of MAX_HEALING_CYCLES=2
-    assert accept(api, card_of(api, second)).status_code == 200 and row()["latest_state"] == "BLOCKED"
+    assert accept(api, card_of(api, second)).status_code == 409
+    set_healing(api, True)
+    assert row()["latest_state"] == "BLOCKED"
     at_limit = row()
     assert at_limit["can_retriage"] is False and "MAX_HEALING_CYCLES" in at_limit["retriage_note"]
