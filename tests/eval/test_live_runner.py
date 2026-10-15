@@ -84,7 +84,8 @@ def test_interactive_steps_say_where_to_go_and_never_contain_a_secret():
     from demo.live_test import run_hero_live as runner
 
     text = runner.interactive_steps_message(TARGETS["2.10.5"], "triage-live-2105-airflow-1",
-                                            "scheduled__2026-01-01T00:00:00+00:00")
+                                            {s.dag_id: "scheduled__2026-01-01T00:00:00+00:00"
+                                             for s in runner.SCENARIOS})
     for expected in ("http://127.0.0.1:8502", "http://127.0.0.1:8080", "presenter", "http://recorder:8099",
                      "env:LIVE_READ_USERNAME", "env:LIVE_READ_PASSWORD", "env:AIRFLOW_WRITE_USERNAME",
                      "env:AIRFLOW_WRITE_PASSWORD", "RETRY_FAILED_TASK", "triage_live_test", "Healthy"):

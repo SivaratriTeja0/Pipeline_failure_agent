@@ -3,9 +3,12 @@
     python -m demo.live_test.run_hero_live --airflow 2.10.5 [--keep] [--record-fixtures]
     python -m demo.live_test.run_hero_live --airflow 2.10.5 --interactive [--skip-build] [--keep]
 
---interactive (Airflow 2.10.5 only): after the DAG has failed, starts the agent in LIVE mode and its Streamlit UI on
-127.0.0.1:8502, asks for a presenter password (never echoed or stored), and waits while you do every step yourself
-in the browser. When you press Enter it checks real Airflow and the request log, then tears down.
+--interactive (Airflow 2.10.5 only), the three-scenario rehearsal: waits until the hero, the sensor pair and the
+declared DAG have all failed as designed (and the probe and the upstream succeeded after them), starts the agent in
+LIVE mode (MAX_HEALING_CYCLES=3, for scenario 3's three diagnoses) and its Streamlit UI on 127.0.0.1:8502, asks for a
+presenter password (never echoed or stored), and waits while you do every step yourself in the browser. When you type
+done it checks real Airflow and the request log (exactly three real clears, one per scenario; nothing else changed),
+then tears down.
 
 What it does, in order (every step is recorded in demo/live_test/results/airflow-<version>.json):
 
@@ -67,8 +70,33 @@ UI_CONTAINER = "triage-live-ui"
 PRESENTER = "presenter"
 MIN_PASSWORD = 12  # security/auth.py MIN_PASSWORD_LENGTH
 DAG_ID, PROBE_DAG = "triage_live_test", "triage_live_probe"
+DECLARED_DAG, UPSTREAM_DAG, DOWNSTREAM_DAG = "triage_live_declared", "triage_live_upstream", "triage_live_downstream"
+ALL_DAGS = (DAG_ID, PROBE_DAG, DECLARED_DAG, UPSTREAM_DAG, DOWNSTREAM_DAG)
 TASKS = ("extract", "load", "publish")
-ANSWERS = {t: {"writes": "upsert", "repeat_safe": "yes", "state": "none", "overlap": "not_allowed"} for t in TASKS}
+UPSERT = {"writes": "upsert", "repeat_safe": "yes", "state": "none", "overlap": "not_allowed"}
+WRITES_NOTHING = {**UPSERT, "writes": "none"}
+ANSWERS = {t: UPSERT for t in TASKS}
+# The rehearsal (--interactive, --rehearsal): what each DAG is imported with, and the one declared upstream dependency.
+IMPORTS = {DAG_ID: ANSWERS, DECLARED_DAG: ANSWERS, UPSTREAM_DAG: {"export": UPSERT},
+           DOWNSTREAM_DAG: {"wait_for_upstream": WRITES_NOTHING, "report": WRITES_NOTHING}}
+DECLARED_UPSTREAM = {DOWNSTREAM_DAG: {"wait_for_upstream": [{"dag_id": UPSTREAM_DAG}]}}
+SENSOR_TIMEOUT_SECONDS = 60  # demo/live_test/dags/live_test_logic.py (the DAG folder is not importable from here)
+# Scenario 3 diagnoses the declared run three times (BLOCKED; declared; revoked, declared again), so the rehearsal
+# agent allows a chain of three healing cycles. The scripted hero keeps the default (2).
+REHEARSAL_MAX_HEALING_CYCLES = 3
+
+
+@dataclass(frozen=True)
+class Scenario:
+    name: str
+    dag_id: str
+    task_id: str               # the failed task the presenter diagnoses
+    cleared: tuple[str, ...]   # the task instances its one approved clear covers
+
+
+SCENARIOS = (Scenario("hero", DAG_ID, "load", ("load", "publish")),
+             Scenario("sensor", DOWNSTREAM_DAG, "wait_for_upstream", ("wait_for_upstream", "report")),
+             Scenario("declared", DECLARED_DAG, "load", ("load", "publish")))
 
 
 @dataclass(frozen=True)
@@ -221,12 +249,23 @@ class AirflowOps:
 
     def task_instances(self, dag_id: str, run_id: str) -> dict[str, dict[str, Any]]:
         items = self.get(f"/dags/{dag_id}/dagRuns/{quote(run_id, safe='')}/taskInstances")["task_instances"]
-        return {ti["task_id"]: {k: ti.get(k) for k in ("state", "try_number", "start_date", "end_date", "map_index")}
+        return {ti["task_id"]: {k: ti.get(k) for k in ("state", "try_number", "start_date", "end_date", "map_index",
+                                                       "duration")}
                 for ti in items}
+
+    def scenario_runs(self) -> dict[str, dict[str, Any]]:
+        """Every rehearsal DAG's @once run: its id, state and task instances (read-only). Missing runs are absent."""
+        out = {}
+        for dag in ALL_DAGS:
+            run_ = self.first_run(dag)
+            if run_ is not None:
+                out[dag] = {"run_id": run_["dag_run_id"], "state": run_.get("state"),
+                            "tis": self.task_instances(dag, run_["dag_run_id"])}
+        return out
 
     def all_task_instances(self) -> dict[str, dict[str, Any]]:
         out = {}
-        for dag in (DAG_ID, PROBE_DAG):
+        for dag in ALL_DAGS:
             for run_ in self.get(f"/dags/{dag}/dagRuns", limit=100)["dag_runs"]:
                 for task, ti in self.task_instances(dag, run_["dag_run_id"]).items():
                     out[f"{dag}/{run_['dag_run_id']}/{task}"] = ti
@@ -240,15 +279,27 @@ class Agent:
     """The agent's API container plus the operator's HTTP session to it."""
 
     def __init__(self, network: str, mode: str, reader: tuple[str, str], writer: tuple[str, str],
-                 api_version: str, tokens: tuple[str, str] | None = None) -> None:
+                 api_version: str, tokens: tuple[str, str] | None = None, *, rehearsal: bool = False) -> None:
         self.name = f"triage-live-api-{mode.lower()}"
         self.mode = mode
+        self.rehearsal = rehearsal
         self.network = network
         self.reader, self.writer = reader, writer
         self.api_version = api_version
         self.airflow_tokens = tokens  # (read JWT, write JWT) for Airflow 3; None for Airflow 2 (basic auth)
         self.http = httpx.Client(base_url=API, timeout=60.0)
         self.tokens: dict[str, str] = {}
+
+    def fixed_env(self) -> dict[str, str]:
+        """The agent's non-secret settings. LLM keys are set to empty strings (MOCK), never left unset."""
+        fixed = {"DEMO_MODE": "false", "AUTH_PROVIDER": "token", "HEALING_ENABLED": "true",
+                 "HEALING_EXECUTION_MODE": self.mode, "AIRFLOW_ALLOWED_HOSTS": "recorder",
+                 "VERIFY_POLL_SECONDS": "5", "VERIFY_TIMEOUT_SECONDS": "420", "RECONCILE_INTERVAL_SECONDS": "5",
+                 "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "", "ALLOW_LIVE_LLM": "false",
+                 "DATABASE_URL": "sqlite:////data/triage.db"}
+        if self.rehearsal:
+            fixed["MAX_HEALING_CYCLES"] = str(REHEARSAL_MAX_HEALING_CYCLES)
+        return fixed
 
     def start(self) -> None:
         run(["docker", "rm", "-f", self.name], check=False)
@@ -257,11 +308,7 @@ class Agent:
         else:
             env = {"LIVE_READ_USERNAME": self.reader[0], "LIVE_READ_PASSWORD": self.reader[1],
                    "AIRFLOW_WRITE_USERNAME": self.writer[0], "AIRFLOW_WRITE_PASSWORD": self.writer[1]}
-        fixed = {"DEMO_MODE": "false", "AUTH_PROVIDER": "token", "HEALING_ENABLED": "true",
-                 "HEALING_EXECUTION_MODE": self.mode, "AIRFLOW_ALLOWED_HOSTS": "recorder",
-                 "VERIFY_POLL_SECONDS": "5", "VERIFY_TIMEOUT_SECONDS": "420", "RECONCILE_INTERVAL_SECONDS": "5",
-                 "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "", "ALLOW_LIVE_LLM": "false",
-                 "DATABASE_URL": "sqlite:////data/triage.db"}
+        fixed = self.fixed_env()
         args = ["docker", "run", "-d", "--rm", "--name", self.name, "--network", self.network,
                 "-p", "127.0.0.1:8100:8000"]
         for name, value in fixed.items():
@@ -458,6 +505,17 @@ def pause(enabled: bool, message: str, *, prompt: Callable[[str], str] = input) 
     prompt("Press Enter to continue... ")
 
 
+def rehearsal_failed_message(target: Target, container: str, run_ids: dict[str, str]) -> str:
+    lines = [f"  {s.name}: DAG {s.dag_id}, run {run_ids[s.dag_id]}: {s.task_id} FAILED" for s in SCENARIOS]
+    return (f"ALL THREE SCENARIOS HAVE FAILED (Airflow {target.version}). Show them before the agent does anything:\n"
+            f"  Airflow UI: {AIRFLOW}  user: admin\n"
+            f"  password:   docker exec {container} cat /opt/airflow/standalone_admin_password.txt\n"
+            + "\n".join(lines) + "\n"
+            f"  {PROBE_DAG} succeeded in the same pool afterwards; {UPSTREAM_DAG} succeeded after the sensor gave up.\n"
+            "Look only: do not clear, trigger or mark anything in Airflow (the agent would see the change and stop).\n"
+            "Next: the agent and its UI start; you will choose a presenter password.")
+
+
 def failed_dag_message(target: Target, container: str, run_id: str, interactive: bool = False) -> str:
     password_file = ("/opt/airflow/simple_auth_manager_passwords.json.generated (key \"admin\")"
                      if target.api_version == "v2" else "/opt/airflow/standalone_admin_password.txt")
@@ -495,26 +553,136 @@ def wait_until_done(message: str, *, prompt: Callable[[str], str] = input) -> No
         pass
 
 
-def interactive_steps_message(target: Target, container: str, run_id: str) -> str:
-    return (f"READY. Airflow {target.version} has a failed run; the agent runs in LIVE mode. Do every step yourself:\n"
-            f"  Airflow UI (look only): http://127.0.0.1:8080  user admin, password:\n"
+def _ti(runs: dict[str, dict], dag: str, task: str) -> dict[str, Any]:
+    return ((runs.get(dag) or {}).get("tis") or {}).get(task) or {}
+
+
+def _states(runs: dict[str, dict], dag: str, tasks: tuple[str, ...]) -> tuple[Any, ...]:
+    return tuple(_ti(runs, dag, t).get("state") for t in tasks)
+
+
+def scenario_checks(runs: dict[str, dict]) -> list[tuple[str, bool, Any]]:
+    """Did every rehearsal DAG fail (or succeed) as designed, in the right order? ``runs`` is
+    ``AirflowOps.scenario_runs()``. Pure, so it is unit-tested; the timing checks are what only a live run can prove."""
+    out: list[tuple[str, bool, Any]] = []
+    for dag in (DAG_ID, DECLARED_DAG):
+        got = _states(runs, dag, TASKS)
+        out.append((f"{dag} failed as designed (extract success, load failed, publish upstream_failed)",
+                    (runs.get(dag) or {}).get("state") == "failed" and got == ("success", "failed", "upstream_failed"),
+                    got))
+    got = _states(runs, DOWNSTREAM_DAG, ("wait_for_upstream", "report"))
+    out.append((f"{DOWNSTREAM_DAG} failed as designed (wait_for_upstream failed, report upstream_failed)",
+                (runs.get(DOWNSTREAM_DAG) or {}).get("state") == "failed"
+                and got == ("failed", "upstream_failed"), got))
+    sensor = _ti(runs, DOWNSTREAM_DAG, "wait_for_upstream")
+    waited = sensor.get("duration")
+    out.append((f"the sensor waited its full {SENSOR_TIMEOUT_SECONDS} s timeout before failing",
+                waited is not None and float(waited) >= SENSOR_TIMEOUT_SECONDS, waited))
+    export = _ti(runs, UPSTREAM_DAG, "export")
+    out.append(("the upstream succeeded after the sensor gave up (DIRECT cause-cleared evidence for scenario 2)",
+                (runs.get(UPSTREAM_DAG) or {}).get("state") == "success" and export.get("state") == "success"
+                and bool(export.get("end_date")) and bool(sensor.get("end_date"))
+                and export["end_date"] > sensor["end_date"],
+                {"sensor_failed_at": sensor.get("end_date"), "upstream_succeeded_at": export.get("end_date")}))
+    probe = _ti(runs, PROBE_DAG, "connectivity_probe")
+    loads = [_ti(runs, dag, "load").get("end_date") for dag in (DAG_ID, DECLARED_DAG)]
+    out.append(("the probe started after both loads failed (INFERRED cause-cleared evidence for scenarios 1 and 3)",
+                (runs.get(PROBE_DAG) or {}).get("state") == "success" and probe.get("state") == "success"
+                and all(loads) and bool(probe.get("start_date")) and probe["start_date"] > max(loads),
+                {"loads_failed_at": loads, "probe_started_at": probe.get("start_date")}))
+    return out
+
+
+def clear_checks(log: list[dict[str, Any]], before: dict[str, dict], after: dict[str, dict], run_ids: dict[str, str],
+                 reader: str, writer: str) -> list[tuple[str, bool, Any]]:
+    """After the rehearsal: exactly three real clears, one per scenario, each for that scenario's failed run and
+    tasks; nothing else changed in Airflow; the read account only read and the write account only cleared."""
+    mutating = [e for e in log if e["method"] != "GET" and not (e.get("request") or {}).get("dry_run", False)]
+    out: list[tuple[str, bool, Any]] = [
+        ("exactly three real clears (clearTaskInstances, dry_run=false), one per scenario", len(mutating) == 3,
+         [f"{e['method']} {e['path']}" for e in mutating])]
+    for s in SCENARIOS:
+        mine = [e for e in mutating if e["path"].endswith(f"/dags/{s.dag_id}/clearTaskInstances")]
+        req = (mine[0].get("request") or {}) if len(mine) == 1 else {}
+        out.append((f"{s.name}: one clear of {', '.join(s.cleared)} in run {run_ids.get(s.dag_id)}",
+                    len(mine) == 1 and mine[0]["method"] == "POST" and mine[0].get("status") == 200
+                    and req.get("dag_run_id") == run_ids.get(s.dag_id)
+                    and sorted(req.get("task_ids") or []) == sorted(s.cleared) and req.get("only_failed") is True,
+                    [e.get("request") for e in mine]))
+    diff = changed(before, after)
+    expected = {f"{s.dag_id}/{run_ids.get(s.dag_id)}/{t}" for s in SCENARIOS for t in s.cleared}
+    out.append(("the task instances that changed are exactly the three approved sets", set(diff) == expected,
+                {"changed": sorted(diff), "expected": sorted(expected)}))
+    reader_methods = sorted({e["method"] for e in log if e.get("user") == reader})
+    out.append(("the read user sent only GET", reader_methods == ["GET"], reader_methods))
+    writer_requests = sorted({f"{e['method']} {e['path']}" for e in log if e.get("user") == writer})
+    out.append(("the write user sent only clearTaskInstances", all(
+        r.startswith("POST ") and r.endswith("/clearTaskInstances") for r in writer_requests), writer_requests))
+    return out
+
+
+def wait_for_scenarios(report: Report, ops: AirflowOps) -> dict[str, str]:
+    """Wait until every rehearsal DAG's run has settled (the three scenarios failed; the probe and the upstream, after
+    its automatic retry, succeeded), then check they did so as designed. Returns each scenario's failed run id."""
+    def settled() -> dict[str, dict] | None:
+        runs = ops.scenario_runs()
+        done = len(runs) == len(ALL_DAGS) and all(r["state"] in ("success", "failed") for r in runs.values())
+        return runs if done else None
+
+    runs = wait_for("all three scenarios to fail and the probe and upstream to succeed", settled, 900, interval=5)
+    report.step("rehearsal DAG runs settled", runs={d: {"run_id": r["run_id"], "state": r["state"],
+                                                        "tis": {t: v["state"] for t, v in r["tis"].items()}}
+                                                    for d, r in runs.items()})
+    for name, ok, detail in scenario_checks(runs):
+        report.check(name, ok, detail)
+    report.data["scenario_runs"] = runs
+    return {s.dag_id: runs[s.dag_id]["run_id"] for s in SCENARIOS}
+
+
+def interactive_steps_message(target: Target, container: str, run_ids: dict[str, str]) -> str:
+    hero, sensor, declared = (run_ids.get(s.dag_id, "?") for s in SCENARIOS)
+    return (f"READY. Airflow {target.version}: all three scenarios have failed; the agent runs in LIVE mode.\n"
+            f"  Airflow UI (look only): {AIRFLOW}  user admin, password:\n"
             f"      docker exec {container} cat /opt/airflow/standalone_admin_password.txt\n"
             f"  Agent UI:               {UI}  sign in as \"{PRESENTER}\" with the password you just chose\n"
-            "  1. Connect Airflow: Airflow URL http://recorder:8099, environment development,\n"
-            "     username env:LIVE_READ_USERNAME, password env:LIVE_READ_PASSWORD. Connect, then Test.\n"
-            f"  2. Same page, Import pipelines: {DAG_ID}; for extract, load and publish answer 'Upserts by key',\n"
-            "     'Yes, same result', 'Nothing', 'Not allowed'. Register this pipeline.\n"
+            "Setup (once)\n"
+            "  1. Connect Airflow: Airflow URL http://recorder:8099, Airflow web address http://127.0.0.1:8080,\n"
+            "     environment development, username env:LIVE_READ_USERNAME, password env:LIVE_READ_PASSWORD.\n"
+            "     Connect, then Test.\n"
+            f"  2. Same page, Import pipelines, four DAGs. {DAG_ID}, {DECLARED_DAG} and {UPSTREAM_DAG}:\n"
+            "     every task 'Upserts by key', 'Yes, same result', 'Nothing', 'Not allowed'.\n"
+            f"     {DOWNSTREAM_DAG} (wait_for_upstream and report): 'Writes nothing', 'Yes, same result',\n"
+            "     'Nothing', 'Not allowed'. Check the import screen shows the marker-helper tip.\n"
             "  3. Same page, Write access for healing: username env:AIRFLOW_WRITE_USERNAME,\n"
-            "     password env:AIRFLOW_WRITE_PASSWORD. Save write access.\n"
-            f"  4. Register Pipeline: Start from {DAG_ID}; healing_enabled on; Allowed actions RETRY_FAILED_TASK;\n"
-            f"     Approver ids {PRESENTER}. Register pipeline.\n"
-            f"  5. Failed Runs: Diagnose load in run {run_id}.\n"
-            "  6. Incident Details > Solution: tick every condition, then Accept & fix (one real clear of load and\n"
-            "     publish).\n"
-            "  7. Watch the tracker reach Healthy (about a minute), then refresh the Airflow Grid: load try 2 is green.\n"
+            "     password env:AIRFLOW_WRITE_PASSWORD. Save write access: expect 'Write access verified'.\n"
+            "  4. Register Pipeline, for each of the four DAGs: healing_enabled on;\n"
+            f"     Allowed actions RETRY_FAILED_TASK; Approver ids {PRESENTER}.\n"
+            f"     For {DOWNSTREAM_DAG} also set Declared upstream dependencies to\n"
+            '     {"wait_for_upstream": [{"dag_id": "triage_live_upstream"}]}\n'
+            f"Scenario 1: the hero ({DAG_ID}, run {hero})\n"
+            "  1. Failed Runs: Diagnose load. The Solution card names load, quotes 'Connection reset by peer',\n"
+            "     and has no [MOCK] text.\n"
+            "  2. Open in Airflow > Failed task log: Airflow opens load's log with the helper's [triage] line.\n"
+            "  3. Tick every condition, Accept & fix, watch it reach Healthy.\n"
+            f"Scenario 2: sensor timeout, declared upstream ({DOWNSTREAM_DAG}, run {sensor})\n"
+            "  1. Diagnose wait_for_upstream: category UPSTREAM_DEPENDENCY / late_arrival (not network); the evidence\n"
+            "     says the task is a sensor that waited 1m 0s; the Remediation panel lists the upstream item, DIRECT.\n"
+            "  2. Tick every condition, Accept & fix: the sensor finds the upstream done; the run reaches Healthy.\n"
+            f"Scenario 3: owner declaration ({DECLARED_DAG}, run {declared})\n"
+            "  1. Diagnose load: BLOCKED, 'safety is not proven', with a step naming the helper and the declaration.\n"
+            "  2. Register Pipeline > Owner idempotency declarations, task load: tick both statements, Declare.\n"
+            "  3. Pipelines: your name, today's date, expiry 90 days out.\n"
+            "  4. Diagnose again: SAFE_WITH_CONDITIONS, remediation confidence MEDIUM, and the condition\n"
+            "     'Rerun safety rests on an owner declaration, not on evidence: ...'. Do NOT accept yet.\n"
+            "  5. Revoke the declaration, with a reason: the pending plan becomes BLOCKED, 'idempotency declaration\n"
+            "     changed'.\n"
+            "  6. Declare again, Diagnose again, tick every condition (the declaration one too),\n"
+            "     Accept & fix: Healthy.\n"
+            f"  7. Audit Log, pipeline:{DECLARED_DAG}: declared, revoked, declared, each by you.\n"
             "  Do not clear, trigger or mark anything in Airflow yourself (the agent would see the change and stop).\n"
-            "When you have finished presenting, type done here: the script checks real Airflow and the request log,\n"
-            "then removes the agent, the UI and (unless --keep) the throwaway Airflow.")
+            "When you have finished presenting, type done here: the script checks real Airflow and the request log\n"
+            "(exactly three real clears, one per scenario; nothing else changed; the read account only read), then\n"
+            "removes the agent, the UI and (unless --keep) the throwaway Airflow.")
 
 
 def start_recorder(network: str, report: Report) -> None:
@@ -526,12 +694,13 @@ def start_recorder(network: str, report: Report) -> None:
     report.step("recording proxy started (the agent's only allowed Airflow host)")
 
 
-def interactive_session(report: Report, ops: AirflowOps, agent: Agent, network: str, run_id: str,
+def interactive_session(report: Report, ops: AirflowOps, agent: Agent, network: str, run_ids: dict[str, str],
                         reader: tuple[str, str], writer: tuple[str, str], container: str) -> None:
     """LIVE agent + Streamlit UI; the presenter does every step. Afterwards, read-only checks against Airflow."""
     agent.start()
     agent.principal(PRESENTER, "ENGINEER,APPROVER,ADMIN", password=ask_presenter_password())
-    report.step("LIVE agent started; presenter principal created (password chosen at the prompt, not stored)")
+    report.step("LIVE agent started; presenter principal created (password chosen at the prompt, not stored)",
+                max_healing_cycles=agent.fixed_env().get("MAX_HEALING_CYCLES", "default"))
     run(["docker", "rm", "-f", UI_CONTAINER], check=False)
     run(["docker", "run", "-d", "--rm", "--name", UI_CONTAINER, "--network", network, "-p", "127.0.0.1:8502:8501",
          "-e", f"TRIAGE_API_URL=http://{agent.name}:8000", IMAGE, "streamlit", "run", "frontend/streamlit_app.py",
@@ -541,25 +710,16 @@ def interactive_session(report: Report, ops: AirflowOps, agent: Agent, network: 
     report.step("agent UI started", url=UI)
     httpx.post(f"{RECORDER}/_recorder/reset", timeout=10)
     before = ops.all_task_instances()
-    wait_until_done(interactive_steps_message(ops.target, container, run_id))
+    wait_until_done(interactive_steps_message(ops.target, container, run_ids))
 
     after = ops.all_task_instances()
     log = recorded()
-    diff = changed(before, after)
-    hero = {f"{DAG_ID}/{run_id}/{t}" for t in ("load", "publish")}
-    mutating = [e for e in log if e["method"] != "GET" and not (e.get("request") or {}).get("dry_run", False)]
-    state = ops.run_state(DAG_ID, run_id)
-    report.check("interactive: the failed run now succeeded in Airflow", state == "success", state)
-    report.check("interactive: only load and publish of that run changed", bool(diff) and set(diff) <= hero,
-                 sorted(diff))
-    report.check("interactive: exactly one mutating request (clearTaskInstances, dry_run=false)",
-                 len(mutating) == 1 and mutating[0]["path"].endswith(f"/dags/{DAG_ID}/clearTaskInstances"),
-                 [f"{e['method']} {e['path']}" for e in mutating])
-    reader_methods = sorted({e["method"] for e in log if e["user"] == reader[0]})
-    report.check("interactive: the read user sent only GET", reader_methods == ["GET"], reader_methods)
-    report.check("interactive: the write user sent only clearTaskInstances",
-                 all(e["path"].endswith("/clearTaskInstances") for e in log if e["user"] == writer[0]))
-    report.data["interactive"] = {"requests": len(log), "changed": sorted(diff)}
+    for s in SCENARIOS:
+        state = ops.run_state(s.dag_id, run_ids[s.dag_id])
+        report.check(f"interactive: {s.name}: the failed run now succeeded in Airflow", state == "success", state)
+    for name, ok, detail in clear_checks(log, before, after, run_ids, reader[0], writer[0]):
+        report.check(f"interactive: {name}", ok, detail)
+    report.data["interactive"] = {"requests": len(log), "changed": sorted(changed(before, after))}
 
 
 # ----------------------------------------------------------------------------- main flow
@@ -621,32 +781,38 @@ def main(argv: list[str] | None = None) -> int:
                  "/opt/live_test/setup_users.sh"], env_names={"TRIAGE_READER_PASSWORD": reader[1],
                                                              "TRIAGE_WRITER_PASSWORD": writer[1]}, timeout=300)
             report.step("least-privilege users created", reader=reader[0], writer=writer[0])
-        wait_for(f"{DAG_ID} parsed", lambda: ops.dag_ready(DAG_ID) and ops.dag_ready(PROBE_DAG), 300)
+        wait_for("the live-test DAGs parsed", lambda: all(ops.dag_ready(d) for d in ALL_DAGS), 300)
         version = ops.get("/version")
         report.data["airflow_reported_version"] = version.get("version")
 
-        # Both DAGs are @once and unpaused at creation: Airflow's scheduler starts them. Nothing here triggers runs.
-        hero = wait_for("the scheduler's hero run", lambda: ops.first_run(DAG_ID), 300, interval=5)
-        run_id = hero["dag_run_id"]
-        wait_for("the hero run to fail", lambda: ops.run_state(DAG_ID, run_id) == "failed", 400, interval=5)
-        tis = ops.task_instances(DAG_ID, run_id)
-        report.step("hero run failed", run_id=run_id, task_instances=tis)
-        report.check("throwaway DAG failed as designed (extract success, load failed, publish upstream_failed)",
-                     (tis["extract"]["state"], tis["load"]["state"], tis["publish"]["state"])
-                     == ("success", "failed", "upstream_failed"), tis)
-        probe = wait_for("the scheduler's probe run", lambda: ops.first_run(PROBE_DAG), 120, interval=5)
-        wait_for("the probe run", lambda: ops.run_state(PROBE_DAG, probe["dag_run_id"]) == "success", 300, interval=5)
-        probe_ti = ops.task_instances(PROBE_DAG, probe["dag_run_id"])["connectivity_probe"]
-        report.check("probe task started after load failed (valid cause-cleared evidence)",
-                     probe_ti["start_date"] > tis["load"]["end_date"],
-                     {"load_failed_at": tis["load"]["end_date"], "probe_started_at": probe_ti["start_date"]})
-        pause(args.pause or args.interactive, failed_dag_message(target, container, run_id, args.interactive))
+        # Every DAG is @once and unpaused at creation: Airflow's scheduler starts them. Nothing here triggers runs.
+        if args.interactive:
+            run_ids = wait_for_scenarios(report, ops)
+            run_id = run_ids[DAG_ID]
+            pause(True, rehearsal_failed_message(target, container, run_ids))
+        else:
+            hero = wait_for("the scheduler's hero run", lambda: ops.first_run(DAG_ID), 300, interval=5)
+            run_id = hero["dag_run_id"]
+            wait_for("the hero run to fail", lambda: ops.run_state(DAG_ID, run_id) == "failed", 400, interval=5)
+            tis = ops.task_instances(DAG_ID, run_id)
+            report.step("hero run failed", run_id=run_id, task_instances=tis)
+            report.check("throwaway DAG failed as designed (extract success, load failed, publish upstream_failed)",
+                         (tis["extract"]["state"], tis["load"]["state"], tis["publish"]["state"])
+                         == ("success", "failed", "upstream_failed"), tis)
+            probe = wait_for("the scheduler's probe run", lambda: ops.first_run(PROBE_DAG), 300, interval=5)
+            wait_for("the probe run", lambda: ops.run_state(PROBE_DAG, probe["dag_run_id"]) == "success", 300,
+                     interval=5)
+            probe_ti = ops.task_instances(PROBE_DAG, probe["dag_run_id"])["connectivity_probe"]
+            report.check("probe task started after load failed (valid cause-cleared evidence)",
+                         probe_ti["start_date"] > tis["load"]["end_date"],
+                         {"load_failed_at": tis["load"]["end_date"], "probe_started_at": probe_ti["start_date"]})
+            pause(args.pause, failed_dag_message(target, container, run_id))
         start_recorder(network, report)
 
         if args.interactive:
-            live = Agent(network, "LIVE", reader, writer, target.api_version, tokens)
+            live = Agent(network, "LIVE", reader, writer, target.api_version, tokens, rehearsal=True)
             agents.append(live)
-            interactive_session(report, ops, live, network, run_id, reader, writer, container)
+            interactive_session(report, ops, live, network, run_ids, reader, writer, container)
         else:
             # ---------------- Phase A: DRY_RUN
             dry = Agent(network, "DRY_RUN", reader, writer, target.api_version, tokens)
