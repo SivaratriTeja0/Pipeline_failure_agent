@@ -1,8 +1,9 @@
 """Probe DAG for the local LIVE test, scheduled ``@once`` (the scheduler starts it; nothing triggers it).
 
-Its first task, a sensor in reschedule mode, waits until ``triage_live_test.load`` has failed; ``connectivity_probe`` then starts and succeeds in
-``default_pool``, the same pool as ``load``. That later success on a shared pool is the cause-cleared evidence the
-agent requires for a network failure. Without it the agent correctly reports MANUAL_FIX_REQUIRED."""
+Its first task, a sensor in reschedule mode, waits until ``load`` has failed in both ``triage_live_test`` and
+``triage_live_declared``; ``connectivity_probe`` then starts and succeeds in ``default_pool``, the same pool as both
+``load`` tasks. That later success on a shared pool is the cause-cleared evidence the agent requires for a network
+failure (INFERRED basis). Without it the agent correctly reports MANUAL_FIX_REQUIRED."""
 
 from datetime import datetime
 
@@ -19,7 +20,8 @@ from live_test_logic import load_has_failed
 
 with DAG(dag_id="triage_live_probe", start_date=datetime(2026, 1, 1), schedule="@once", catchup=False,
          default_args={"retries": 0}, tags=["triage-live-test"]) as dag:
-    # The sensor holds the run until load has failed (reschedule mode: it frees its executor slot between checks);
+    # The sensor holds the run until both loads have failed (reschedule mode: it frees its executor slot between
+    # checks);
     # connectivity_probe therefore STARTS after the failure, which is what the agent's cause-cleared check requires
     # (start_date >= the failure time, same pool).
     wait = PythonSensor(task_id="wait_for_load_failure", python_callable=load_has_failed, mode="reschedule",

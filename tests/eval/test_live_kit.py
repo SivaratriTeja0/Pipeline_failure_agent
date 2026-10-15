@@ -66,7 +66,8 @@ def test_live_dag_fails_once_with_a_connection_reset_then_succeeds(_logic, tmp_p
 def test_live_hero_dag_logs_its_marker_through_the_copied_helper_not_a_literal_line():
     """A1: the hero DAG shows the helper working in a real task log, as a DAG author would use it."""
     copy = DAGS / "triage_marker.py"
-    assert copy.read_bytes() == (REPO / "dag_helpers/triage_marker.py").read_bytes(),         "demo/live_test/dags/triage_marker.py must be an exact copy of dag_helpers/triage_marker.py"
+    assert copy.read_bytes() == (REPO / "dag_helpers/triage_marker.py").read_bytes(), \
+        "demo/live_test/dags/triage_marker.py must be an exact copy of dag_helpers/triage_marker.py"
     logic = (DAGS / "live_test_logic.py").read_text(encoding="utf-8")
     assert "from triage_marker import before_first_write" in logic and "before_first_write()" in logic
     assert "[triage]" not in logic  # no hand-written marker line
@@ -89,12 +90,46 @@ def test_live_kit_pins_versions_and_never_uses_admin_for_the_agent():
     assert 'add-perms TriageClear -a can_edit -r "DAGs" "DAG Runs" "Task Instances"' in setup
 
 
-def test_probe_sensor_sees_the_failure_only_after_load_failed(_logic, tmp_path):
+RUN = "scheduled__2026-01-01T00:00:00+00:00"  # every @once DAG in the kit gets this same run id
+
+
+def test_probe_sensor_sees_the_failure_only_after_both_loads_failed(_logic, tmp_path):
+    """The probe's later success in the pool is the cause-cleared evidence for the hero AND the declared DAG, so it
+    must start only after both load tasks have failed."""
     logic = _logic()
     assert logic.load_has_failed(tmp_path / "nothing-yet") is False
     with pytest.raises(ConnectionResetError):
-        logic.load("scheduled__2026-01-01T00:00:00+00:00", marker_dir=tmp_path)
+        logic.load(RUN, marker_dir=tmp_path)
+    assert logic.load_has_failed(tmp_path) is False  # the declared DAG has not failed yet
+    with pytest.raises(ConnectionResetError):
+        logic.load(RUN, dag_id=logic.DECLARED_DAG, marker=False, marker_dir=tmp_path)
     assert logic.load_has_failed(tmp_path) is True
+
+
+def test_fail_once_is_kept_per_dag_although_the_run_ids_are_equal(_logic, tmp_path):
+    logic = _logic()
+    with pytest.raises(ConnectionResetError):
+        logic.load(RUN, marker_dir=tmp_path)
+    with pytest.raises(ConnectionResetError):  # the hero's first failure must not let the declared DAG pass
+        logic.load(RUN, dag_id=logic.DECLARED_DAG, marker=False, marker_dir=tmp_path)
+    assert logic.load(RUN, dag_id=logic.DECLARED_DAG, marker=False, marker_dir=tmp_path) == "loaded"
+
+
+def test_declared_dag_load_fails_once_and_logs_no_rerun_safety_marker(_logic, tmp_path, caplog):
+    """A3: without a marker the failed attempt's write state is UNKNOWN, so R8 blocks it until an owner declaration
+    (SPEC F1)."""
+    logic = _logic()
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(ConnectionResetError, match="Connection reset by peer"):
+            logic.load(RUN, dag_id=logic.DECLARED_DAG, marker=False, marker_dir=tmp_path)
+    assert not [r for r in caplog.records if parse_markers(r.getMessage())]
+
+
+def test_declared_dag_is_the_hero_without_the_marker():
+    dag = (DAGS / "triage_live_declared.py").read_text(encoding="utf-8")
+    assert 'dag_id="triage_live_declared"' in dag and 'schedule="@once"' in dag
+    assert "extract >> load_task >> publish" in dag and "pool=" not in dag  # default_pool, like the hero
+    assert "marker=False" in dag and "DECLARED_DAG" in dag
 
 
 def test_probe_sensor_never_holds_an_executor_slot_while_waiting():
@@ -103,7 +138,7 @@ def test_probe_sensor_never_holds_an_executor_slot_while_waiting():
 
 
 def test_live_dags_are_started_by_the_scheduler_and_never_triggered_by_code():
-    for name in ("triage_live_test.py", "triage_live_probe.py"):
+    for name in ("triage_live_test.py", "triage_live_probe.py", "triage_live_declared.py"):
         assert 'schedule="@once"' in (REPO / "demo/live_test/dags" / name).read_text(encoding="utf-8")
     import inspect
 
