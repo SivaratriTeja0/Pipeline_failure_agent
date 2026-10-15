@@ -318,7 +318,7 @@ class HealingOrchestrator:
             self._life.record(incident_id, AuditEventType.RETRIAGE_REFUSED, {"reason": reason})
             return reason
         new_id = "inc-" + canonical_hash([event.platform, event.event_id, "supersedes", incident_id])[:12]
-        ctx = TriageContext(incident_id=new_id, investigation_cycle=cycle,
+        ctx = TriageContext(incident_id=new_id, investigation_cycle=cycle, supersedes=incident_id,
                             previously_failed_signatures=frozenset(incident.failed_signatures))
         result = self._persist(self._agent.triage(event, registration, ctx), event, registration, None,
                                supersedes=incident_id)

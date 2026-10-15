@@ -117,6 +117,9 @@ class TriageContext(BaseModel):
 
     incident_id: str | None = None
     investigation_cycle: int = Field(default=1, ge=1)
+    # Re-triage (SPEC Part N): the incident this new one replaces. A new incident starts with INCIDENT_CREATED even
+    # though its first cycle continues the chain's count.
+    supersedes: str | None = None
     start_state: IncidentState = IncidentState.DETECTED
     previously_failed_signatures: frozenset[str] = frozenset()
     new_current_evidence: bool = False
@@ -245,8 +248,9 @@ class TriageAgent:
         self._record(incident_id, AuditEventType.FAILURE_RECEIVED,
                      {"event_id": event.event_id, "platform": event.platform, "pipeline_id": event.pipeline_id,
                       "execution_id": event.execution_id, "task_id": event.task_id, "cycle": cycle})
-        if cycle == 1:
-            self._record(incident_id, AuditEventType.INCIDENT_CREATED, {"cycle": cycle})
+        if cycle == 1 or ctx.supersedes is not None:  # every new incident starts with INCIDENT_CREATED (B-09)
+            self._record(incident_id, AuditEventType.INCIDENT_CREATED,
+                         {"cycle": cycle, **({"supersedes": ctx.supersedes} if ctx.supersedes else {})})
         if sm.state is not IncidentState.RE_INVESTIGATING:
             sm.transition(IncidentState.INVESTIGATING, reason=f"investigation cycle {cycle}")
 
