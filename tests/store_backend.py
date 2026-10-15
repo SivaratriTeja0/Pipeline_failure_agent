@@ -10,6 +10,7 @@ Tests that pin their own DATABASE_URL, or ask for a specific store (``build(sql=
 
 import os
 import shutil
+import sys
 import tempfile
 import uuid
 from typing import Any
@@ -101,19 +102,32 @@ def after_test() -> None:
             pass
 
 
-def _drop_schemas() -> None:
-    if _schemas:
-        from sqlalchemy import create_engine, text
+def _drop_schemas() -> list[str]:
+    """Drop each schema in its own transaction: one transaction for all of them (about 1,800 in a full run) exceeds
+    PostgreSQL's lock table (max_locks_per_transaction). A schema that cannot be dropped is reported, not raised:
+    cleanup must never replace the test results. Returns the schemas left behind."""
+    if not _schemas:
+        return []
+    from sqlalchemy import create_engine, text
 
-        from database.repository import engine_url
+    from database.repository import engine_url
 
-        admin = create_engine(engine_url(PG_URL))
-        try:
-            with admin.begin() as conn:
-                while _schemas:
-                    conn.execute(text(f'DROP SCHEMA IF EXISTS "{_schemas.pop()}" CASCADE'))
-        finally:
-            admin.dispose()
+    left: list[str] = []
+    admin = create_engine(engine_url(PG_URL))
+    try:
+        while _schemas:
+            schema = _schemas.pop()
+            try:
+                with admin.begin() as conn:
+                    conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+            except Exception as exc:  # noqa: BLE001 - reported below
+                left.append(f"{schema} ({type(exc).__name__})")
+    finally:
+        admin.dispose()
+    if left:
+        sys.stderr.write(f"\nWARNING: {len(left)} test schema(s) were not dropped: {', '.join(left[:5])}"
+                         f"{' ...' if len(left) > 5 else ''}\n")
+    return left
 
 
 def after_session() -> None:
