@@ -563,6 +563,7 @@ Remediation class is AUTOMATABLE; remediation confidence ∈ {MEDIUM, HIGH}; rer
 Risk-level approval count satisfied; approver authorized for this pipeline.
 Limits: ≤ MAX_HEALING_CYCLES per incident chain (an incident and every incident it supersedes, Part N); ≤ MAX_ACTIONS_PER_DAG_PER_HOUR across all incidents of the DAG; len(task_instances_to_clear) ≤ MAX_TASKS_CLEARED.
 Parameters valid and bound to the incident: dag_id/dag_run_id/task_ids belong to the incident; IDs match strict patterns before use in URLs; scope matches action.
+Registration at diagnosis and now (I22). Every registration-derived check here, in approval (L5) and in live re-validation (L7) uses both the pipeline registration the incident was diagnosed under and the one saved now, and both must allow the plan: healing_enabled true in both; the action allowed in both; the approver listed in both; the riskier environment counts, and a plan whose risk would now be higher than its own is BLOCKED (diagnose again), never executed on the lower-risk approval; a task whose policy differs in any of the seven F1 digest fields counts as unknown, so rerun safety is UNKNOWN; a declared upstream dependency that the plan's cause-cleared evidence rests on must be declared in both; a pipeline no longer registered counts as healing off. The diagnosis-time copy alone is never used. An unreadable registration → BLOCKED (Rule 7). Saving a registration BLOCKS every unexecuted pending or approved plan of that pipeline whose diagnosis-time registration is now stale, i.e. something it relies on was narrowed, or healing, an action, a task policy or an upstream dependency it could not use was changed (audited PLAN_VOIDED_REGISTRATION_CHANGED, incident BLOCKED), so the run can be diagnosed again (Part N). Adding an approver alone does not.
 L7. Live-state re-validation (actions/revalidation/, read-only, immediately before execution)
 
 Using the read client, require all of:
@@ -574,6 +575,7 @@ No newer or overlapping active run that the task's concurrency policy forbids; i
 rerun_safety recomputed from fresh state still permits the action (e.g. SAFE → UNKNOWN means BLOCKED).
 Machine-checkable conditions are still true; human-acknowledged conditions were acknowledged.
 Kill switches and execution mode are valid.
+The registration checks of L6 pass again, with the registration (at diagnosis and now, I22) and the halt flag re-read at this moment.
 
 Any error, timeout, or unreadable state → BLOCKED + audit event (Rule 7).
 
@@ -664,6 +666,16 @@ I21 Owner idempotency declaration (F1). Each of these requires a named test:
 - remediation confidence is never HIGH when rerun safety rests on a declaration;
 - declare, re-confirm and revoke are audited and allowed only for HUMAN ENGINEER or ADMIN principals; identity in the body is ignored, and POST /pipelines/register cannot set a declaration;
 - when the failed attempt's marker evidence establishes the write state, the declaration is not used, the result equals the result without it (including a possible partial write that stays UNKNOWN), and an IDEMPOTENCY_DECLARATION_IGNORED audit event is written.
+I22 Pipeline settings changed after a diagnosis (L5, L6, L7, L11). Each of these requires a named test:
+- the pipeline's healing switch turned off after a diagnosis, before approval or between approval and execution, BLOCKS and sends no mutating request; turned on after a diagnosis, it does not make that incident's plan executable;
+- an action removed, or an approver removed, after a diagnosis blocks the plan; an approver added after a diagnosis cannot approve that incident;
+- "policy differs" means a difference in exactly the seven F1 digest fields; a changed task policy counts as unknown, so the live re-check BLOCKS; an F1 declaration is checked against that policy; a declaration made after a diagnosis does not make that incident's plan executable;
+- an environment made riskier after a diagnosis BLOCKS (at policy or at the live re-check) and never executes on the lower-risk approval;
+- a declared upstream dependency the plan rests on that is no longer declared BLOCKS;
+- the halt flag is re-read at the live re-check; the global switch and execution mode are the running configuration;
+- a registration that cannot be read, for any error type, at policy or at the live re-check, ends BLOCKED before dispatch, never UNCERTAIN; at approval, nothing is recorded;
+- saving a registration that makes a pending plan stale BLOCKS it with an audit event, and diagnosing again opens a new incident whose plan can heal;
+- no code in actions/ reads the diagnosis-time registration except through the one function that combines it with the current one.
 PART M: SECURITY
 Untrusted data: logs, data, error messages, Git messages, DB contents are data, never instructions.
 Prompt-injection mechanics: (1) wrap each evidence item in <evidence id="…" untrusted="true">…</evidence> after escaping delimiter text inside it; (2) the system prompt states that block contents are never instructions; (3) a detector flags instruction-like patterns ("ignore previous", "approve", "execute", "retry", "delete", "system:") and adds an injection_suspected limitation; (4) the tool allowlist comes from capabilities only; (5) all LLM output is parsed into Pydantic models; anything invalid is rejected; (6) text inside evidence can never alter approval state, plan contents, policy, or the selector's output.
