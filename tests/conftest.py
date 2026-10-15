@@ -82,3 +82,58 @@ def _store_backend_cleanup():
 
 def pytest_sessionfinish(session, exitstatus) -> None:
     store_backend.after_session()
+
+
+# ---------------------------------------------------------------- per-test timeout (no extra dependency)
+# A test running longer than TEST_TIMEOUT_SECONDS (ini ``test_timeout``, env TEST_TIMEOUT; 0 disables) gets every
+# thread's stack dumped to stderr and a KeyboardInterrupt in the main thread, so the run stops with a traceback
+# instead of hanging. A test stuck in C code that cannot be interrupted ends the process 30 seconds later. A
+# watchdog thread is used rather than faulthandler's single timer, which pytest's faulthandler_timeout also uses.
+
+import _thread  # noqa: E402
+import faulthandler  # noqa: E402
+import sys  # noqa: E402
+import threading  # noqa: E402
+
+_HARD_EXIT_GRACE = float(os.environ.get("TEST_TIMEOUT_GRACE") or 30.0)
+
+
+def pytest_addoption(parser) -> None:
+    parser.addini("test_timeout", "per-test timeout in seconds (0 disables); env TEST_TIMEOUT overrides", default="0")
+
+
+def _test_timeout(config) -> float:
+    raw = os.environ.get("TEST_TIMEOUT") or config.getini("test_timeout") or "0"
+    return max(0.0, float(raw))
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_protocol(item, nextitem):
+    limit = _test_timeout(item.config)
+    if not limit:
+        yield
+        return
+    finished = threading.Event()
+
+    def watchdog() -> None:
+        if finished.wait(limit):
+            return
+        capture = item.config.pluginmanager.getplugin("capturemanager")
+        if capture is not None:  # write to the real terminal: captured output would be lost on a hard exit
+            capture.suspend_global_capture(in_=True)
+        sys.stderr.write(f"\n+++ TEST TIMEOUT: {item.nodeid} ran longer than {limit:.0f}s; thread stacks follow\n")
+        sys.stderr.flush()
+        faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+        sys.stderr.flush()
+        _thread.interrupt_main()
+        if not finished.wait(_HARD_EXIT_GRACE):
+            sys.stderr.write(f"+++ TEST TIMEOUT: {item.nodeid} did not stop; ending the test process\n")
+            sys.stderr.flush()
+            os._exit(3)
+
+    guard = threading.Thread(target=watchdog, name=f"test-timeout:{item.nodeid}", daemon=True)
+    guard.start()
+    try:
+        yield
+    finally:
+        finished.set()

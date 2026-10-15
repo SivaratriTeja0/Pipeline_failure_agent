@@ -8,6 +8,8 @@ requires-python = ">=3.11"
 pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-q --strict-markers"
+# Per-test timeout (tests/conftest.py): about 8x the slowest test (~14 s on 2026-10-15). TEST_TIMEOUT overrides; 0 off.
+test_timeout = "120"
 filterwarnings = [
     # starlette's TestClient (used only to run FAKE AIRFLOW in-process) nudges toward httpx2.
     "ignore:Using `httpx` with `starlette.testclient` is deprecated",
