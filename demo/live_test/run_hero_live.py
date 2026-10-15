@@ -668,7 +668,7 @@ def interactive_steps_message(target: Target, container: str, run_ids: dict[str,
             '     {"wait_for_upstream": [{"dag_id": "triage_live_upstream"}]}\n'
             f"Scenario 1: the hero ({DAG_ID}, run {hero})\n"
             "  1. Failed Runs: Diagnose load. The Solution card names load, quotes 'Connection reset by peer',\n"
-            "     and has no [MOCK] text.\n"
+            "     and its headline, cause and steps have no [MOCK] text (AI-written risk lines are labelled [MOCK]).\n"
             "  2. Open in Airflow > Failed task log: Airflow opens load's log with the helper's [triage] line.\n"
             "  3. Tick every condition, Accept & fix, watch it reach Healthy.\n"
             f"Scenario 2: sensor timeout, declared upstream ({DOWNSTREAM_DAG}, run {sensor})\n"
@@ -824,10 +824,19 @@ class Rehearsal:
         self.check("hero: AUTOMATABLE, SAFE", rep["remediation_class"] == "AUTOMATABLE"
                    and rep["rerun_safety"] == "SAFE", {k: rep[k] for k in ("remediation_class", "rerun_safety")})
         card = self.call("GET", f"/incidents/{incident}/solution")
-        text = json.dumps(card["card"])
-        self.check("hero: the card names load, quotes the connection reset and has no [MOCK] text",
-                   "load" in card["card"]["headline"] and "Connection reset by peer" in text and "[MOCK]" not in text,
-                   card["card"]["headline"])
+        shown = card["card"]
+        code_written = [shown["headline"], shown["plain_cause"]["text"]] + [
+            step["text"] if isinstance(step, dict) else step for step in shown["steps"]]
+        self.check("hero: the headline names load, the cause quotes the connection reset, and the headline, cause "
+                   "and steps (written by code) have no [MOCK] text",
+                   "load" in shown["headline"] and "Connection reset by peer" in shown["plain_cause"]["text"]
+                   and shown["llm_written"] == [] and not any("[MOCK]" in t for t in code_written),
+                   {"headline": shown["headline"], "llm_written": shown["llm_written"]})
+        ai_lines = [r for r in shown["risks"] if r.startswith("(AI-written)")]
+        if shown.get("suggested_change"):
+            ai_lines.append(json.dumps(shown["suggested_change"]))
+        self.check("hero: every AI-written line on the card is labelled [MOCK] (SPEC B3)",
+                   all("[MOCK]" in line for line in ai_lines), ai_lines)
         links = {link["key"]: link["url"] for link in card.get("airflow_links") or []}
         self.check("hero: an Open in Airflow link goes to the failed task log at the web address",
                    links.get("task_log", "").startswith(AIRFLOW), links)
