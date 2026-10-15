@@ -109,6 +109,37 @@ CATEGORY_GUIDANCE: dict[FC, Guide] = {
                                 "Fix what the log shows, or ask the owner of {dag}.")),
 }
 
+# What to watch after an approved retry, per category (AUTO_RETRY cards). Never "retry until it works": the agent
+# re-investigates a failed recovery once per cycle and escalates at MAX_HEALING_CYCLES (SPEC L10).
+_ESCALATES = "the agent re-investigates once and then escalates; it never retries in a loop."
+_FIX_RETRY = ("If task {task} fails again with the same error, the fix has not taken effect: check what was changed "
+              "before anything is retried again; " + _ESCALATES)
+RETRY_WATCH: dict[FC, str] = {
+    FC.NETWORK_CONNECTIVITY: ("If task {task} fails again with the same connection error, the service it calls is still "
+                              "unreachable: check the host named in the log line before anything is retried again; "
+                              + _ESCALATES),
+    FC.INFRASTRUCTURE: ("If task {task} fails again on a worker, the machine problem has not cleared: check the worker's "
+                        "health and free disk and memory before anything is retried again; " + _ESCALATES),
+    FC.RESOURCE_QUOTA: ("If task {task} fails again with the same memory, quota or rate-limit error, the limit is still "
+                        "being hit: raise the limit or reduce the load before anything is retried again; " + _ESCALATES),
+    FC.UPSTREAM_DEPENDENCY: ("If task {task} fails again, what it depends on is still not ready: check the upstream run "
+                             "for the same date before anything is retried again; " + _ESCALATES),
+    FC.CONCURRENCY: ("If task {task} fails again on a lock or conflict, another job is still using the same data: wait "
+                     "for it to finish before anything is retried again; " + _ESCALATES),
+    FC.ORCHESTRATION_STATE: ("If task {task} sticks or fails again without an error of its own, Airflow's scheduler or "
+                             "workers still need attention before anything is retried again; " + _ESCALATES),
+    FC.TRANSIENT_RECOVERED: ("If task {task} fails again, the problem was not as short-lived as it looked: read the new "
+                             "attempt's log before anything is retried again; " + _ESCALATES),
+    FC.SOURCE_SCHEMA_DRIFT: _FIX_RETRY,
+    FC.DATA_QUALITY: _FIX_RETRY,
+    FC.VOLUME_ANOMALY: _FIX_RETRY,
+    FC.CODE_LOGIC_BUG: _FIX_RETRY,
+    FC.CONFIGURATION: _FIX_RETRY,
+    FC.SECURITY_AUTHORIZATION: _FIX_RETRY,
+    FC.OTHER_UNKNOWN: ("If task {task} fails again, read the new attempt's log before anything is retried again; "
+                       + _ESCALATES),
+}
+
 SIGNAL_GUIDANCE: dict[NS, Guide] = {
     NS.SCHEMA_COLUMN_MISMATCH: Guide(reading="A column the task needs is missing", explanation="The task's query names "
                                      "a column the source no longer has, or has under another name or type.",

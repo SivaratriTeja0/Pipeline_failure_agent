@@ -39,7 +39,8 @@ from core.models.guided import (
 from core.models.reasoning import Claim
 from core.models.remediation import RemediationPlan
 from core.models.report import UniversalTriageReport
-from core.remediation.guidance import fill, guidance_for, primary_signal
+from core.evidence.conventions import BASIS_INFERRED, TRIAGE_MARKERS, cause_cleared_basis
+from core.remediation.guidance import RETRY_WATCH, fill, guidance_for, primary_signal
 from core.remediation.progress import STATE_ONLY_CAVEAT
 from core.taxonomy.categories import FailureCategory
 from security.change_screening import asks_for_secret, screen_suggested_change
@@ -116,6 +117,56 @@ _HEADLINES: dict[FixType, str] = {
     FixType.BLOCKED: "A retry could damage data, so it is blocked.",
     FixType.UNKNOWN: "The cause could not be determined from the evidence.",
 }
+
+
+def _retry_steps(report: UniversalTriageReport, plan: RemediationPlan | None, names: dict[str, str],
+                 anchor_ids: list[str]) -> list[Claim]:
+    """AUTO_RETRY steps written by code from this incident: why a retry should work, why re-running is safe, exactly
+    what is cleared, what to watch afterwards, then the decision. Each cites evidence from the incident. Evidence
+    text is untrusted and shown cleaned; nothing a person must not rely on is stated as fact."""
+    by_id = {e.evidence_id: e for e in report.evidence}
+    steps: list[Claim] = []
+
+    def step(key: str, text: str, ids: list[str]) -> None:
+        ids = [i for i in ids if i in by_id] or anchor_ids
+        if ids:
+            steps.append(Claim(claim_id=f"c-step-retry-{key}", text=text, kind=ClaimKind.RECOMMENDATION,
+                               evidence_ids=ids))
+
+    cleared = [by_id[i] for i in (plan.cause_cleared_evidence_ids if plan else []) if i in by_id]
+    if cleared:
+        bases = {cause_cleared_basis(e.metadata) for e in cleared}
+        basis = (f"INFERRED: seen on other work sharing a resource, not on task {names['task']} itself, so the fix "
+                 "confidence is capped at MEDIUM" if BASIS_INFERRED in bases
+                 else f"DIRECT: seen on task {names['task']} itself or the exact thing it depends on")
+        seen = "; ".join(clean_text(e.description, 300) for e in cleared)
+        step("cleared", f"Why a retry should work: {seen} ({basis}).", [e.evidence_id for e in cleared])
+
+    deciding = [f"{t.rule}: {t.detail}" if t.detail else t.rule for t in report.rerun_safety_rule_trace
+                if t.matched and t.outcome in (RerunSafety.SAFE, RerunSafety.SAFE_WITH_CONDITIONS)]
+    markers = [e for e in report.evidence if isinstance(e.metadata.get(TRIAGE_MARKERS), dict)]
+    said = ""
+    if markers:
+        values = markers[0].metadata[TRIAGE_MARKERS]
+        tw, fs = set(values.get("target_write") or []), set(values.get("failure_stage") or [])
+        said = (" The failed attempt's own log says it stopped before its first write ([triage] marker, reported by "
+                "the task itself, not verified)." if tw == {"none_confirmed"} and fs == {"pre_write"} else
+                f" The failed attempt's own log reports target_write={','.join(sorted(tw)) or '?'}, "
+                f"failure_stage={','.join(sorted(fs)) or '?'} ([triage] marker, reported by the task itself).")
+    rules = "; ".join(clean_text(r, 200) for r in deciding) or "see the rule trace"
+    step("safe", f"Why re-running is safe: rerun safety is {report.rerun_safety.value} ({rules}).{said}",
+         [e.evidence_id for e in markers])
+
+    if plan is not None and plan.task_instances_to_clear:
+        listed = ", ".join(f"{t.task_id} (try {t.try_number}, {t.observed_state})" for t in plan.task_instances_to_clear)
+        step("plan", f"Check the exact plan: it clears {listed} in run {names['run']} of DAG {names['dag']}, and "
+                     "nothing else. The agent re-checks Airflow first and stops if anything changed.", anchor_ids)
+
+    watch = RETRY_WATCH.get(report.failure_category or FailureCategory.OTHER_UNKNOWN,
+                            RETRY_WATCH[FailureCategory.OTHER_UNKNOWN])
+    step("watch", "After the retry: " + fill(watch, **names), anchor_ids)
+    step("decide", _TEMPLATES[FixType.AUTO_RETRY][-1], anchor_ids)
+    return steps
 
 
 class CardBuild(BaseModel):
@@ -292,9 +343,12 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
         if any(s.claim_id.startswith("c-step-") and s.claim_id != "c-step-credential" for s in steps):
             llm_written.append("steps")
     if not fixed and not any(s.claim_id != "c-step-credential" for s in steps) and anchor_ids:
-        written = ([*guide.steps, _ATTEST_STEP] if fix_type is FixType.GUIDED_MANUAL else _TEMPLATES[fix_type])
-        steps += [Claim(claim_id=f"c-step-t{n}", text=named(text), kind=ClaimKind.RECOMMENDATION,
-                        evidence_ids=anchor_ids) for n, text in enumerate(written, start=1)]
+        if fix_type is FixType.AUTO_RETRY:  # written by code from this incident (rehearsal 2026-10-15)
+            steps += _retry_steps(report, plan, names, anchor_ids)
+        else:
+            written = [*guide.steps, _ATTEST_STEP] if fix_type is FixType.GUIDED_MANUAL else _TEMPLATES[fix_type]
+            steps += [Claim(claim_id=f"c-step-t{n}", text=named(text), kind=ClaimKind.RECOMMENDATION,
+                            evidence_ids=anchor_ids) for n, text in enumerate(written, start=1)]
     steps = fixed + steps
     if fix_type is FixType.GUIDED_MANUAL:
         steps = [s for s in steps[:MAX_STEPS - 1]]
