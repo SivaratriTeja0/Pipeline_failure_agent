@@ -91,12 +91,17 @@ def track(database: Any) -> None:
 
 
 def after_test() -> None:
-    """Dispose the engines a test created and drop its Postgres schemas (no connection pile-up across tests)."""
+    """Dispose the engines created so far, so idle connections never pile up across tests. A disposed engine
+    reconnects on next use, so a module-scoped API keeps working. Schemas are kept until the session ends: a
+    module-scoped fixture's schema must outlive the test that created it."""
     while _databases:
         try:
             _databases.pop().engine.dispose()
         except Exception:  # noqa: BLE001 - cleanup must not mask the test's own result
             pass
+
+
+def _drop_schemas() -> None:
     if _schemas:
         from sqlalchemy import create_engine, text
 
@@ -113,5 +118,6 @@ def after_test() -> None:
 
 def after_session() -> None:
     after_test()
+    _drop_schemas()
     if _tmpdir is not None:
         shutil.rmtree(_tmpdir, ignore_errors=True)
