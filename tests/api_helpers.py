@@ -16,6 +16,7 @@ from demo.fake_airflow.state import FakeAirflowState, load_scenario
 from demo.scenarios.run_triage import FAILURE_PAYLOADS
 from notifications.notifier import ConsoleNotifier, FanoutNotifier
 from security.auth import create_principal
+from tests import store_backend
 from tests.healing_helpers import FAKE_WRITE_ENV, HERO_RUN, Clock
 
 ROLES = (Role.VIEWER, Role.ENGINEER, Role.APPROVER, Role.ADMIN)
@@ -87,7 +88,8 @@ def build_api(*, live: bool = False, env: dict[str, str] | None = None, scenario
     state = load_scenario(scenario)
     state.clear_behavior = clear_behavior
     state.sim_clock = clock
-    base = {"DATABASE_URL": "sqlite://", "HEALING_ENABLED": "true",
+    pinned = (env or {}).get("DATABASE_URL")  # a test that pins its database keeps it; others follow TEST_STORE
+    base = {"DATABASE_URL": pinned or store_backend.database_url(), "HEALING_ENABLED": "true",
             "AUTH_PROVIDER": "demo" if demo_auth else "token",
             "HEALING_EXECUTION_MODE": "LIVE" if live else "DRY_RUN", "DEMO_MODE": "false" if live else "true",
             "UI_BASE_URL": "https://triage-ui.example.internal"}

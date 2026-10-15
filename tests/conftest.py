@@ -47,3 +47,38 @@ def _install_sdk_guards() -> list[str]:
 
 
 GUARDED_SDK_CLIENTS = _install_sdk_guards()
+
+
+# ---------------------------------------------------------------- TEST_STORE (tests/store_backend.py)
+
+import pytest  # noqa: E402
+
+from tests import store_backend  # noqa: E402
+
+if store_backend.STORE == "postgres" and not store_backend.PG_URL:
+    raise pytest.UsageError("TEST_STORE=postgres needs TEST_POSTGRES_URL (a throwaway database)")
+
+if store_backend.STORE != "memory":
+    from database import repository as _repository
+
+    _real_database_init = _repository.Database.__init__
+
+    def _tracked_database_init(self, url: str) -> None:
+        _real_database_init(self, url)
+        store_backend.track(self)
+
+    _repository.Database.__init__ = _tracked_database_init
+
+
+def pytest_report_header(config) -> str:
+    return f"TEST_STORE={store_backend.STORE}"
+
+
+@pytest.fixture(autouse=True)
+def _store_backend_cleanup():
+    yield
+    store_backend.after_test()
+
+
+def pytest_sessionfinish(session, exitstatus) -> None:
+    store_backend.after_session()

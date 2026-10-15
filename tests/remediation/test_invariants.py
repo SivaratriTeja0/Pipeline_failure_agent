@@ -25,7 +25,7 @@ from core.remediation.audit import verify_audit_chain
 from security.auth import DemoAuthNotAllowedError, DemoAuthProvider
 from tests.architecture import scanner as sc
 from tests.factories import automatable_plan
-from tests.healing_helpers import HERO_RUN, build
+from tests.healing_helpers import HERO_RUN, build, force_persisted_plan
 from tests.triage_helpers import DEFAULT, investigator
 from tools.catalog import READ_ONLY_TOOLS
 from tools.registry import MUTATION_VERBS
@@ -167,8 +167,8 @@ def test_I12_only_two_actions_no_cross_dag_target_no_dag_scope():
     h = build()
     h.approve("alice", execute=False)
     plan = h.plan
-    h.store._plans[plan.remediation_id] = plan.model_copy(
-        update={"target": PlanTarget(dag_id="inventory_sync", dag_run_id=HERO_RUN, task_id="load")})
+    force_persisted_plan(h.store, plan.model_copy(
+        update={"target": PlanTarget(dag_id="inventory_sync", dag_run_id=HERO_RUN, task_id="load")}))
     assert h.orch.execute(plan.remediation_id).execution.outcome == "BLOCKED"
     assert h.clears() == []
 
@@ -179,7 +179,7 @@ def test_I13_executor_recomputes_the_plan_hash_and_rejects_a_mismatch():
     plan = h.plan
     forged = plan.model_copy(update={"task_instances_to_clear": plan.task_instances_to_clear[:1]})
     assert forged.plan_hash == plan.plan_hash  # the stored hash field is stale and must not be trusted
-    h.store._plans[plan.remediation_id] = forged
+    force_persisted_plan(h.store, forged)
     out = h.orch.execute(plan.remediation_id)
     assert out.execution.outcome == "BLOCKED" and "hash mismatch" in out.execution.detail
     assert h.clears() == []
@@ -246,7 +246,7 @@ def test_I18_fail_closed(failure):
     elif failure == "approval_lookup":
         h.store.approvals_for = lambda _: (_ for _ in ()).throw(RuntimeError("db down"))
     elif failure == "hash_mismatch":
-        h.store._plans[h.plan.remediation_id] = h.plan.model_copy(update={"risk_level": h.plan.risk_level.HIGH})
+        force_persisted_plan(h.store, h.plan.model_copy(update={"risk_level": h.plan.risk_level.HIGH}))
     elif failure == "unreadable_state":
         h.state.fail_paths.append("/taskInstances")
     elif failure == "unknown_concurrency":

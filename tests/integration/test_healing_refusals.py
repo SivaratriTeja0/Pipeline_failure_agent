@@ -14,7 +14,7 @@ from actions.approval.service import (
 from core.models import ApprovalStatus, ExecutionStatus, IncidentState, PlanCondition
 from core.models.remediation import compute_plan_hash
 from security.auth import AuthProviderUnavailableError
-from tests.healing_helpers import build
+from tests.healing_helpers import build, force_persisted_plan
 
 HERO_RUN = "scheduled__2026-10-08T00:00:00+00:00"
 MANUAL_CONDITION = PlanCondition(condition_id="cond-manual-1", text="Confirm the warehouse maintenance window ended.",
@@ -155,7 +155,7 @@ def test_tampered_persisted_plan_is_blocked_by_hash_recomputation():
     h.approve("alice", execute=False)
     plan = h.plan
     # Someone edits the persisted plan behind the approval service's back (no validation, stale hash).
-    h.store._plans[plan.remediation_id] = plan.model_copy(update={"task_instances_to_clear": plan.task_instances_to_clear[:1]})
+    force_persisted_plan(h.store, plan.model_copy(update={"task_instances_to_clear": plan.task_instances_to_clear[:1]}))
     out = h.orch.execute(plan.remediation_id)
     assert out.execution.outcome == "BLOCKED" and "hash mismatch" in out.execution.detail
     never_cleared(h)
@@ -322,7 +322,7 @@ def _approval_lookup_fails(h):
 
 def _hash_mismatch(h):
     plan = h.plan
-    h.store._plans[plan.remediation_id] = plan.model_copy(update={"risk_level": plan.risk_level.LOW})
+    force_persisted_plan(h.store, plan.model_copy(update={"risk_level": plan.risk_level.LOW}))
 
 
 def _state_unreadable(h):

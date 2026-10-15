@@ -1,0 +1,95 @@
+"""Which store the suite runs against: TEST_STORE=memory (default) | sqlite | postgres.
+
+- memory: today's behaviour. The healing harness uses InMemoryHealingStore; API tests use in-memory SQLite.
+- sqlite: every harness and API built by the helpers gets a fresh SQLite *file* (a real on-disk database).
+- postgres: every harness and API gets a fresh schema in the database named by TEST_POSTGRES_URL (a throwaway
+  database; its value is never printed). Schemas are dropped and engines disposed after each test.
+
+Tests that pin their own DATABASE_URL, or ask for a specific store (``build(sql=True/False)``), keep it.
+"""
+
+import os
+import shutil
+import tempfile
+import uuid
+from typing import Any
+from urllib.parse import quote
+
+STORES = ("memory", "sqlite", "postgres")
+STORE = os.environ.get("TEST_STORE", "memory").strip().lower() or "memory"
+if STORE not in STORES:
+    raise RuntimeError(f"TEST_STORE must be one of {STORES}, not {STORE!r}")
+PG_URL = os.environ.get("TEST_POSTGRES_URL", "")
+
+_tmpdir: str | None = None
+_databases: list[Any] = []   # Database objects created during the current test (sqlite/postgres runs)
+_schemas: list[str] = []     # Postgres schemas created during the current test
+
+
+def database_url() -> str:
+    """A fresh database URL for one API or harness, per TEST_STORE."""
+    global _tmpdir
+    if STORE == "memory":
+        return "sqlite://"
+    if STORE == "sqlite":
+        if _tmpdir is None:
+            _tmpdir = tempfile.mkdtemp(prefix="triage-test-sqlite-")
+        return f"sqlite:///{os.path.join(_tmpdir, uuid.uuid4().hex[:12] + '.db').replace(os.sep, '/')}"
+    from sqlalchemy import create_engine, text
+
+    from database.repository import engine_url
+
+    schema = f"triage_suite_{uuid.uuid4().hex[:12]}"
+    admin = create_engine(engine_url(PG_URL))
+    try:
+        with admin.begin() as conn:
+            conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+    finally:
+        admin.dispose()
+    _schemas.append(schema)
+    separator = "&" if "?" in PG_URL else "?"
+    return f"{PG_URL}{separator}options={quote(f'-csearch_path={schema}')}"
+
+
+def healing_store(clock: Any) -> tuple[Any, Any]:
+    """(store, audit) for the healing harness when a test does not ask for a specific store."""
+    from actions.store import InMemoryHealingStore
+    from core.remediation.audit import AuditLog
+
+    if STORE == "memory":
+        return InMemoryHealingStore(), AuditLog(clock=clock)
+    from database.repository import Database, SqlAuditStore, SqlHealingStore
+
+    db = Database(database_url())
+    return SqlHealingStore(db), AuditLog(SqlAuditStore(db), clock=clock)
+
+
+def track(database: Any) -> None:
+    _databases.append(database)
+
+
+def after_test() -> None:
+    """Dispose the engines a test created and drop its Postgres schemas (no connection pile-up across tests)."""
+    while _databases:
+        try:
+            _databases.pop().engine.dispose()
+        except Exception:  # noqa: BLE001 - cleanup must not mask the test's own result
+            pass
+    if _schemas:
+        from sqlalchemy import create_engine, text
+
+        from database.repository import engine_url
+
+        admin = create_engine(engine_url(PG_URL))
+        try:
+            with admin.begin() as conn:
+                while _schemas:
+                    conn.execute(text(f'DROP SCHEMA IF EXISTS "{_schemas.pop()}" CASCADE'))
+        finally:
+            admin.dispose()
+
+
+def after_session() -> None:
+    after_test()
+    if _tmpdir is not None:
+        shutil.rmtree(_tmpdir, ignore_errors=True)

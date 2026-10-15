@@ -33,6 +33,7 @@ from demo.fake_airflow.state import FakeAirflowState, load_scenario
 from demo.scenarios.registrations import ORDERS_ETL, SALES_ETL
 from demo.scenarios.run_triage import DEMO_NOW, FAILURE_PAYLOADS
 from security.auth import DemoAuthProvider, InMemoryPrincipalStore, TokenAuthProvider, create_principal
+from tests import store_backend
 
 HERO_RUN = "scheduled__2026-10-08T00:00:00+00:00"
 APPROVERS = ["alice", "bob", "demo-engineer", "demo-approver-2"]
@@ -83,6 +84,20 @@ class FaultTransport(httpx.BaseTransport):
                 self._state.down = True
             raise httpx.ReadTimeout("response lost after Airflow received the request (simulated)", request=request)
         return response
+
+
+def force_persisted_plan(store: Any, plan: RemediationPlan) -> None:
+    """Tamper: overwrite the persisted plan without the store's checks, like a direct database edit. In memory the
+    stale plan_hash survives; in SQL the hash is recomputed on load, so it no longer matches the approval record.
+    Either way the executor must refuse it (I13)."""
+    if isinstance(store, InMemoryHealingStore):
+        store._plans[plan.remediation_id] = plan
+        return
+    from database.models import PlanRow
+
+    with store._db.session() as s:
+        row = s.get(PlanRow, plan.remediation_id)
+        row.data = plan.model_dump(mode="json")
 
 
 def is_subsequence(needle: list[str], hay: list[str]) -> bool:
@@ -176,7 +191,7 @@ def build(
     clear_behavior: str = "success",
     payload: dict[str, Any] | None = None,
     run_triage: bool = True,
-    sql: bool = False,
+    sql: bool | None = None,
 ) -> Harness:
     clock = Clock()
     state = load_scenario(scenario)
@@ -210,17 +225,19 @@ def build(
         writer._transport = FaultTransport(writer._transport, state, after_clear=fault)
     backend = build_airflow_executor(AirflowActionConfig(base_url="http://fake-airflow"), http=writer)
 
-    if sql:  # the database-backed stores used by the API (fresh in-memory SQLite per harness)
+    if sql is None:  # not asked for: TEST_STORE decides (tests/store_backend.py)
+        store, audit = store_backend.healing_store(clock)
+    elif sql:  # the database-backed stores used by the API (a fresh database per harness)
         from database.repository import Database, SqlAuditStore, SqlHealingStore
 
-        db = Database("sqlite://")
+        db = Database("sqlite://" if store_backend.STORE == "memory" else store_backend.database_url())
         audit = AuditLog(SqlAuditStore(db), clock=clock)
         store: Any = SqlHealingStore(db)
     else:
         audit = AuditLog(clock=clock)
         store = InMemoryHealingStore()
     store.save_registration(registration)  # registered, as POST /pipelines/register does before any triage
-    orch =HealingOrchestrator(adapter=adapter, provider=MockLLMProvider(script), settings=settings, audit=audit,
+    orch = HealingOrchestrator(adapter=adapter, provider=MockLLMProvider(script), settings=settings, audit=audit,
                                store=store, auth=auth, backend=backend, clock=clock, sleep=clock.sleep)
     harness = Harness(orch=orch, state=state, audit=audit, store=store, clock=clock, settings=settings,
                       registration=registration, auth=auth, adapter=adapter, principals=principals)
