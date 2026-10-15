@@ -138,7 +138,8 @@ def test_probe_sensor_never_holds_an_executor_slot_while_waiting():
 
 
 def test_live_dags_are_started_by_the_scheduler_and_never_triggered_by_code():
-    for name in ("triage_live_test.py", "triage_live_probe.py", "triage_live_declared.py"):
+    for name in ("triage_live_test.py", "triage_live_probe.py", "triage_live_declared.py", "triage_live_upstream.py",
+                 "triage_live_downstream.py"):
         assert 'schedule="@once"' in (REPO / "demo/live_test/dags" / name).read_text(encoding="utf-8")
     import inspect
 
@@ -148,3 +149,42 @@ def test_live_dags_are_started_by_the_scheduler_and_never_triggered_by_code():
     ops = inspect.getsource(AirflowOps).replace('httpx.post(f"{AIRFLOW}/auth/token"', "")
     for verb in (".post(", ".patch(", ".put(", ".delete(", ".request("):
         assert verb not in ops, verb
+
+
+# ----------------------------------------------------------------------------- A2: the upstream / sensor DAG pair
+
+
+def test_upstream_export_fails_once_then_succeeds_on_its_own_retry(_logic, tmp_path):
+    logic = _logic()
+    with pytest.raises(RuntimeError, match="not ready"):
+        logic.export(RUN, marker_dir=tmp_path)
+    assert logic.export(RUN, marker_dir=tmp_path) == "exported"
+    assert logic.load_has_failed(tmp_path) is False  # the probe waits for the two loads only
+
+
+def test_upstream_dag_retries_export_automatically_after_the_sensor_has_timed_out(_logic):
+    """The sensor must time out before the upstream can succeed: the retry delay is at least three times the sensor
+    timeout, so the sensor only misses if it starts more than (delay - timeout) after export's first failure."""
+    logic = _logic()
+    assert logic.UPSTREAM_RETRY_DELAY_SECONDS >= 3 * logic.SENSOR_TIMEOUT_SECONDS
+    dag = (DAGS / "triage_live_upstream.py").read_text(encoding="utf-8")
+    assert 'dag_id="triage_live_upstream"' in dag and 'task_id="export"' in dag
+    assert "retries=1" in dag and "retry_delay=timedelta(seconds=UPSTREAM_RETRY_DELAY_SECONDS)" in dag
+
+
+def test_downstream_sensor_waits_for_the_upstream_dag_for_the_same_date_and_times_out():
+    dag = (DAGS / "triage_live_downstream.py").read_text(encoding="utf-8")
+    assert 'dag_id="triage_live_downstream"' in dag
+    assert "ExternalTaskSensor(" in dag and 'task_id="wait_for_upstream"' in dag
+    assert 'external_dag_id="triage_live_upstream"' in dag and "external_task_id=None" in dag  # the whole DAG run
+    assert "execution_delta" not in dag and "execution_date_fn" not in dag  # same logical date (both @once)
+    # poke mode: the sensor holds Airflow 2's only executor slot, so nothing (not the upstream retry) runs while it
+    # waits, and its duration is the full wait. A high priority weight starts it early.
+    assert 'mode="poke"' in dag and "timeout=SENSOR_TIMEOUT_SECONDS" in dag and "priority_weight=" in dag
+    assert "retries\": 0" in dag and "wait >> report" in dag
+
+
+def test_sensor_pair_shares_the_hero_start_date_so_logical_dates_match():
+    for name in ("triage_live_upstream.py", "triage_live_downstream.py"):
+        text = (DAGS / name).read_text(encoding="utf-8")
+        assert "start_date=datetime(2026, 1, 1)" in text and 'schedule="@once"' in text, name

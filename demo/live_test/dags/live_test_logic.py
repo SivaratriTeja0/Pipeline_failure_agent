@@ -16,7 +16,13 @@ from triage_marker import before_first_write
 MARKER_DIR = Path("/tmp/triage_live_test")
 HERO_DAG = "triage_live_test"
 DECLARED_DAG = "triage_live_declared"
+UPSTREAM_DAG = "triage_live_upstream"
 PROBE_WAITS_FOR = (HERO_DAG, DECLARED_DAG)
+# The sensor pair: the downstream sensor gives up after SENSOR_TIMEOUT_SECONDS; the upstream export retries itself
+# only after UPSTREAM_RETRY_DELAY_SECONDS, so the sensor times out first and the upstream succeeds AFTER that failure
+# (the agent's DIRECT cause-cleared evidence for a declared upstream dependency).
+SENSOR_TIMEOUT_SECONDS = 60
+UPSTREAM_RETRY_DELAY_SECONDS = 180
 
 
 def _attempt_file(marker_dir: Path, dag_id: str, run_id: str) -> Path:
@@ -33,6 +39,16 @@ def load(run_id: str, dag_id: str = HERO_DAG, marker: bool = True, marker_dir: P
         attempt.write_text("first attempt failed", encoding="utf-8")
         raise ConnectionResetError("server closed the connection unexpectedly: Connection reset by peer")
     return "loaded"
+
+
+def export(run_id: str, marker_dir: Path = MARKER_DIR) -> str:
+    """The upstream DAG's task: fails on its first attempt, succeeds on Airflow's own automatic retry (no clear)."""
+    attempt = _attempt_file(marker_dir, UPSTREAM_DAG, run_id)
+    if not attempt.exists():
+        attempt.parent.mkdir(parents=True, exist_ok=True)
+        attempt.write_text("first attempt failed", encoding="utf-8")
+        raise RuntimeError("source export not ready yet; Airflow will retry this task")
+    return "exported"
 
 
 def load_has_failed(marker_dir: Path = MARKER_DIR, dag_ids: tuple[str, ...] = PROBE_WAITS_FOR) -> bool:
