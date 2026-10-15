@@ -177,3 +177,28 @@ def test_rehearsal_imports_answer_writes_nothing_only_for_the_sensor_dag():
     for dag in (live.DAG_ID, live.DECLARED_DAG, live.UPSTREAM_DAG):
         assert all(a == live.UPSERT for a in live.IMPORTS[dag].values())
     assert live.DECLARED_UPSTREAM == {live.DOWNSTREAM_DAG: {"wait_for_upstream": [{"dag_id": live.UPSTREAM_DAG}]}}
+
+
+# ----------------------------------------------------------------------------- A6: the scripted rehearsal
+
+
+def test_scripted_rehearsal_supports_only_airflow_2_and_not_with_interactive(capsys):
+    assert live.main(["--airflow", "3.3.2", "--rehearsal"]) == 2
+    assert "Airflow 2.10.5" in capsys.readouterr().err
+    assert live.main(["--airflow", "2.10.5", "--rehearsal", "--interactive"]) == 2
+    assert "either" in capsys.readouterr().err
+
+
+def test_scripted_rehearsal_reads_the_task_log_with_a_get_only():
+    import inspect
+
+    source = inspect.getsource(live.AirflowOps.task_log)
+    assert "self.admin.get(" in source and ".post(" not in source
+
+
+def test_scripted_rehearsal_runs_every_part_b_scenario_in_order():
+    import inspect
+
+    source = inspect.getsource(live.rehearsal_pass)
+    assert source.index("r.setup()") < source.index("r.hero()") < source.index("r.sensor()") \
+        < source.index("r.declared()") < source.index("clear_checks(")

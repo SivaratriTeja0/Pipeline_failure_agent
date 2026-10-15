@@ -253,6 +253,13 @@ class AirflowOps:
                                                        "duration")}
                 for ti in items}
 
+    def task_log(self, dag_id: str, run_id: str, task_id: str, try_number: int) -> str:
+        """One attempt's task log as plain text (GET only)."""
+        r = self.admin.get(f"{self.prefix}/dags/{dag_id}/dagRuns/{quote(run_id, safe='')}/taskInstances/{task_id}"
+                           f"/logs/{try_number}", headers={"Accept": "text/plain"})
+        r.raise_for_status()
+        return r.text
+
     def scenario_runs(self) -> dict[str, dict[str, Any]]:
         """Every rehearsal DAG's @once run: its id, state and task instances (read-only). Missing runs are absent."""
         out = {}
@@ -722,6 +729,204 @@ def interactive_session(report: Report, ops: AirflowOps, agent: Agent, network: 
     report.data["interactive"] = {"requests": len(log), "changed": sorted(changed(before, after))}
 
 
+# ----------------------------------------------------------------------------- scripted rehearsal (--rehearsal, A6)
+
+
+REHEARSAL_PRINCIPAL = "live-presenter"
+HELPER_MARKER = "[triage] target_write=none_confirmed failure_stage=pre_write"
+DECLARATION_CONDITION = "Rerun safety rests on an owner declaration, not on evidence: "
+
+
+class Rehearsal:
+    """Every Part B step a presenter would do in the UI, through the same API, as one HUMAN principal holding
+    ENGINEER, APPROVER and ADMIN (like the presenter), signed in with a password."""
+
+    def __init__(self, report: Report, ops: AirflowOps, agent: Agent, run_ids: dict[str, str]) -> None:
+        self.report, self.ops, self.agent, self.run_ids = report, ops, agent, run_ids
+        self.token = ""
+
+    def call(self, method: str, path: str, **kw: Any) -> Any:
+        return self.agent.call(method, path, self.token, **kw)
+
+    def check(self, name: str, ok: bool, detail: Any = None) -> bool:
+        return self.report.check(f"rehearsal: {name}", ok, detail)
+
+    def setup(self) -> None:
+        password = secrets.token_urlsafe(24)
+        self.agent.principal(REHEARSAL_PRINCIPAL, "ENGINEER,APPROVER,ADMIN", password=password)
+        self.token = self.agent.login(REHEARSAL_PRINCIPAL, password)
+        conn = self.call("POST", "/airflow-connections", json={
+            "name": "Local live-test Airflow 2.10.5", "base_url": "http://recorder:8099", "web_url": AIRFLOW,
+            "environment": "development", "api_version": self.agent.api_version, "username": "env:LIVE_READ_USERNAME",
+            "password": "env:LIVE_READ_PASSWORD", "token": None})
+        cid = conn["connection_id"]
+        tested = self.call("POST", f"/airflow-connections/{cid}/test", json={})
+        self.check("Connect Airflow: the connection test passed", tested.get("ok") is True, tested)
+        listing = self.call("GET", f"/airflow-connections/{cid}/dags")
+        self.check("the import screen shows the marker-helper tip",
+                   "dag_helpers/triage_marker.py" in (listing.get("marker_tip") or ""))
+        for dag, answers in IMPORTS.items():
+            self.call("POST", f"/airflow-connections/{cid}/pipelines", json={"pipeline_id": dag, "answers": answers})
+        saved = self.call("PUT", f"/airflow-connections/{cid}/write-credentials", json={
+            "username": "env:AIRFLOW_WRITE_USERNAME", "password": "env:AIRFLOW_WRITE_PASSWORD", "token": None})
+        self.check("write access verified (one dry-run preview by the write user)",
+                   (saved.get("write_check") or {}).get("status") == "verified", saved.get("write_check"))
+        for dag in IMPORTS:
+            reg = self.call("GET", f"/pipelines/{dag}")
+            reg.update(healing_enabled=True, allowed_actions=["RETRY_FAILED_TASK"],
+                       approver_ids=[REHEARSAL_PRINCIPAL])
+            if dag in DECLARED_UPSTREAM:
+                reg["upstream_dependencies"] = DECLARED_UPSTREAM[dag]
+            self.call("POST", "/pipelines/register", json=reg)
+        self.report.step("rehearsal setup: connected, four DAGs imported and registered, write access saved",
+                         connection=cid)
+
+    def diagnose(self, s: Scenario) -> tuple[str, dict[str, Any]]:
+        triage = self.call("POST", "/triage", json={"pipeline_id": s.dag_id, "airflow_ref": {
+            "dag_run_id": self.run_ids[s.dag_id], "task_id": s.task_id}})
+        rep = triage["report"]
+        self.report.step(f"rehearsal {s.name}: diagnosed", incident=triage["incident_id"], **{
+            k: rep.get(k) for k in ("failure_category", "failure_subcategory", "rerun_safety", "remediation_class",
+                                    "remediation_confidence", "incident_state", "llm_mode")})
+        self.check(f"{s.name}: llm_mode is MOCK", rep.get("llm_mode") == "MOCK", rep.get("llm_mode"))
+        return triage["incident_id"], rep
+
+    def accept_and_fix(self, s: Scenario, incident: str) -> None:
+        solution = self.call("GET", f"/incidents/{incident}/solution")
+        view = solution["plan"]
+        plan = view["plan"]
+        self.check(f"{s.name}: the plan clears exactly {', '.join(s.cleared)}",
+                   sorted(t["task_id"] for t in plan["task_instances_to_clear"]) == sorted(s.cleared),
+                   plan["task_instances_to_clear"])
+        self.check(f"{s.name}: nothing blocks approval", solution.get("healing_off_reasons") == [],
+                   solution.get("healing_off_reasons"))
+        body = {"plan_version": plan["plan_version"], "displayed_plan_hash": view["server_plan_hash"],
+                "conditions_acknowledged": [c["condition_id"] for c in plan["conditions"]]}
+        self.call("POST", solution["card"]["primary_action"]["endpoint"], json=body)
+
+        def settled() -> dict[str, Any] | None:
+            progress = self.call("GET", f"/incidents/{incident}/progress")
+            return None if progress["active"] else progress
+
+        progress = wait_for(f"{s.name} outcome", settled, 480, interval=5)
+        final = self.call("GET", f"/remediation/{plan['remediation_id']}")["plan"]
+        self.check(f"{s.name}: Healthy (executed, VERIFIED)",
+                   progress["healthy"] is True and final["executed"] is True
+                   and final["verification_status"] == "VERIFIED", progress["outcome"]["title"])
+
+    def hero(self) -> None:
+        s = SCENARIOS[0]
+        log = self.ops.task_log(s.dag_id, self.run_ids[s.dag_id], "load", 1)
+        marker_lines = [line for line in log.splitlines() if HELPER_MARKER in line]
+        self.check("hero: load's real task log has the helper's [triage] line (logged by triage_marker.py)",
+                   bool(marker_lines) and all("triage_marker.py" in line for line in marker_lines), marker_lines)
+        incident, rep = self.diagnose(s)
+        self.check("hero: AUTOMATABLE, SAFE", rep["remediation_class"] == "AUTOMATABLE"
+                   and rep["rerun_safety"] == "SAFE", {k: rep[k] for k in ("remediation_class", "rerun_safety")})
+        card = self.call("GET", f"/incidents/{incident}/solution")
+        text = json.dumps(card["card"])
+        self.check("hero: the card names load, quotes the connection reset and has no [MOCK] text",
+                   "load" in card["card"]["headline"] and "Connection reset by peer" in text and "[MOCK]" not in text,
+                   card["card"]["headline"])
+        links = {link["key"]: link["url"] for link in card.get("airflow_links") or []}
+        self.check("hero: an Open in Airflow link goes to the failed task log at the web address",
+                   links.get("task_log", "").startswith(AIRFLOW), links)
+        self.accept_and_fix(s, incident)
+
+    def sensor(self) -> None:
+        s = SCENARIOS[1]
+        incident, rep = self.diagnose(s)
+        self.check("sensor: UPSTREAM_DEPENDENCY / late_arrival, not network",
+                   (rep["failure_category"], rep["failure_subcategory"]) == ("UPSTREAM_DEPENDENCY", "late_arrival"),
+                   (rep["failure_category"], rep["failure_subcategory"]))
+        waits = [e for e in rep["evidence"] if e["metadata"].get("duration_reading") == "SENSOR_WAIT"]
+        seconds = waits[0]["value"].get("failed_seconds") if waits else None
+        self.check(f"sensor: the evidence says it is a sensor that waited at least {SENSOR_TIMEOUT_SECONDS} s",
+                   seconds is not None and seconds >= SENSOR_TIMEOUT_SECONDS,
+                   waits[0]["description"] if waits else None)
+        plan = rep.get("remediation_plan") or {}
+        upstream = [e for e in rep["evidence"] if (e["metadata"].get("declared_dependency") or {}).get("dag_id")
+                    == UPSTREAM_DAG]
+        self.check("sensor: the declared upstream is DIRECT cause-cleared evidence of the plan",
+                   rep["remediation_class"] == "AUTOMATABLE" and bool(upstream)
+                   and upstream[0]["metadata"].get("cause_cleared_basis") == "DIRECT"
+                   and upstream[0]["evidence_id"] in (plan.get("cause_cleared_evidence_ids") or []),
+                   [e["description"] for e in upstream])
+        self.accept_and_fix(s, incident)
+
+    def declaration(self, action: str) -> dict[str, Any]:
+        base = f"/pipelines/{DECLARED_DAG}/tasks/load/idempotency-declaration"
+        if action == "declare":
+            return self.call("POST", base, json={"same_final_state": True, "no_external_side_effects": True})
+        return self.call("POST", f"{base}/revoke", json={"reason": "rehearsal: revoke before approval"})
+
+    def declared(self) -> None:
+        s = SCENARIOS[2]
+        first, rep = self.diagnose(s)
+        self.check("declared: BLOCKED, rerun safety UNKNOWN (no marker, no declaration)",
+                   rep["remediation_class"] == "BLOCKED" and rep["rerun_safety"] == "UNKNOWN",
+                   {k: rep[k] for k in ("remediation_class", "rerun_safety")})
+        card = json.dumps(self.call("GET", f"/incidents/{first}/solution")["card"])
+        self.check("declared: a step names the helper and the declaration",
+                   "triage_marker.py" in card and "declar" in card.lower())
+        made = self.declaration("declare")
+        expires = datetime.fromisoformat(made["expires_at"]) - datetime.fromisoformat(made["declared_at"])
+        self.check("declared: the declaration names the principal and expires 90 days out",
+                   made["declared_by"] == REHEARSAL_PRINCIPAL and made["valid"] is True and expires.days == 90,
+                   {k: made.get(k) for k in ("declared_by", "declared_at", "expires_at", "valid")})
+        second, rep = self.diagnose(s)
+        plan = rep.get("remediation_plan") or {}
+        texts = [c["text"] for c in plan.get("conditions") or []]
+        self.check("declared: re-diagnosed into a new incident: SAFE_WITH_CONDITIONS, MEDIUM, with the declaration "
+                   "condition", second != first and rep["remediation_class"] == "AUTOMATABLE"
+                   and rep["rerun_safety"] == "SAFE_WITH_CONDITIONS" and rep["remediation_confidence"] == "MEDIUM"
+                   and any(t.startswith(DECLARATION_CONDITION + REHEARSAL_PRINCIPAL + " declared on") for t in texts),
+                   texts)
+        self.declaration("revoke")
+        voided = self.call("GET", f"/remediation/{plan['remediation_id']}")["plan"]
+        self.check("declared: revoking BLOCKS the pending plan ('idempotency declaration changed')",
+                   voided["execution_status"] == "BLOCKED"
+                   and "idempotency declaration changed" in (voided.get("block_reason") or ""),
+                   voided.get("block_reason"))
+        self.declaration("declare")
+        third, rep = self.diagnose(s)
+        self.check("declared: declared again and re-diagnosed: a new AUTOMATABLE incident",
+                   third not in (first, second) and rep["remediation_class"] == "AUTOMATABLE",
+                   rep["remediation_class"])
+        self.accept_and_fix(s, third)
+        events = self.call("GET", f"/incidents/{quote('pipeline:' + DECLARED_DAG, safe=':')}/audit")["events"]
+        trail = [(e["event_type"], e["actor"]) for e in events if e["event_type"].startswith("IDEMPOTENCY_")]
+        me = f"HUMAN:{REHEARSAL_PRINCIPAL}"
+        self.check("declared: the pipeline audit shows declared, revoked, declared, each by the presenter",
+                   trail == [("IDEMPOTENCY_DECLARED", me), ("IDEMPOTENCY_REVOKED", me), ("IDEMPOTENCY_DECLARED", me)],
+                   trail)
+
+
+def rehearsal_pass(report: Report, ops: AirflowOps, agent: Agent, run_ids: dict[str, str],
+                   reader: tuple[str, str], writer: tuple[str, str]) -> None:
+    """A6: the whole Part B rehearsal, scripted, against the real local Airflow, then the same checks as after an
+    interactive "done"."""
+    agent.start()
+    report.step("LIVE rehearsal agent started", max_healing_cycles=agent.fixed_env().get("MAX_HEALING_CYCLES"))
+    httpx.post(f"{RECORDER}/_recorder/reset", timeout=10)
+    before = ops.all_task_instances()
+    r = Rehearsal(report, ops, agent, run_ids)
+    r.setup()
+    r.hero()
+    r.sensor()
+    r.declared()
+    after = ops.all_task_instances()
+    log = recorded()
+    for s in SCENARIOS:
+        state = ops.run_state(s.dag_id, run_ids[s.dag_id])
+        report.check(f"rehearsal: {s.name}: the failed run now succeeded in Airflow", state == "success", state)
+    for name, ok, detail in clear_checks(log, before, after, run_ids, reader[0], writer[0]):
+        report.check(f"rehearsal: {name}", ok, detail)
+    chain = r.call("GET", "/audit/verify")
+    report.check("rehearsal: audit chain valid", chain.get("valid") is True)
+    report.data["rehearsal"] = {"requests": len(log), "changed": sorted(changed(before, after))}
+
+
 # ----------------------------------------------------------------------------- main flow
 
 
@@ -736,12 +941,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--interactive", action="store_true",
                         help="Airflow 2.10.5 only: start the LIVE agent and its UI on 127.0.0.1:8502 and do every "
                              "step yourself in the browser")
+    parser.add_argument("--rehearsal", action="store_true",
+                        help="Airflow 2.10.5 only: the scripted three-scenario rehearsal (every Part B step "
+                             "through the API, LIVE), which must pass before an interactive rehearsal")
     args = parser.parse_args(argv)
     target = TARGETS[args.airflow]
-    if args.interactive and target.api_version != "v1":
-        print("--interactive supports Airflow 2.10.5 only (the UI's Connect Airflow form uses API v1).",
-              file=sys.stderr)
+    if args.interactive and args.rehearsal:
+        print("use either --interactive or --rehearsal, not both", file=sys.stderr)
         return 2
+    if (args.interactive or args.rehearsal) and target.api_version != "v1":
+        print(f"--{'interactive' if args.interactive else 'rehearsal'} supports Airflow 2.10.5 only (the UI's Connect "
+              "Airflow form uses API v1).", file=sys.stderr)
+        return 2
+    three_scenarios = args.interactive or args.rehearsal
     report = Report(target)
     if shutil.which("docker") is None:
         print("Docker is not available; the live validation was NOT run. See README 'Validating against a real "
@@ -786,10 +998,10 @@ def main(argv: list[str] | None = None) -> int:
         report.data["airflow_reported_version"] = version.get("version")
 
         # Every DAG is @once and unpaused at creation: Airflow's scheduler starts them. Nothing here triggers runs.
-        if args.interactive:
+        if three_scenarios:
             run_ids = wait_for_scenarios(report, ops)
             run_id = run_ids[DAG_ID]
-            pause(True, rehearsal_failed_message(target, container, run_ids))
+            pause(args.interactive or args.pause, rehearsal_failed_message(target, container, run_ids))
         else:
             hero = wait_for("the scheduler's hero run", lambda: ops.first_run(DAG_ID), 300, interval=5)
             run_id = hero["dag_run_id"]
@@ -813,6 +1025,10 @@ def main(argv: list[str] | None = None) -> int:
             live = Agent(network, "LIVE", reader, writer, target.api_version, tokens, rehearsal=True)
             agents.append(live)
             interactive_session(report, ops, live, network, run_ids, reader, writer, container)
+        elif args.rehearsal:
+            live = Agent(network, "LIVE", reader, writer, target.api_version, tokens, rehearsal=True)
+            agents.append(live)
+            rehearsal_pass(report, ops, live, run_ids, reader, writer)
         else:
             # ---------------- Phase A: DRY_RUN
             dry = Agent(network, "DRY_RUN", reader, writer, target.api_version, tokens)
@@ -921,7 +1137,7 @@ def main(argv: list[str] | None = None) -> int:
             left = run(["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={target.project}",
                         "--format", "{{.Names}}"], check=False).stdout.split()
             report.check("teardown removed every live-test container", not left, left)
-        path = report.write("interactive-" if args.interactive else "")
+        path = report.write("interactive-" if args.interactive else "rehearsal-" if args.rehearsal else "")
         print(f"[{target.version}] {'ALL CHECKS PASSED' if report.ok else 'SOME CHECKS FAILED'}; results: "
               f"{path.relative_to(REPO)}", flush=True)
     return 0 if report.ok else 1
