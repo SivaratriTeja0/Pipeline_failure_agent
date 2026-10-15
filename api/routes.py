@@ -41,6 +41,7 @@ from api.container import FAKE_AIRFLOW_LABEL, AppContainer
 from api.metrics import CONTENT_TYPE, render_metrics
 from api.webhooks import SIGNATURE_HEADER, verify_webhook
 from core.evidence.conventions import BASIS_INFERRED, cause_cleared_basis
+from core.evidence.explorer import build_evidence_view
 from core.evidence.integrity import IntegrityStatus, check_integrity, recorded_digests
 from core.incidents.dedup import DedupOutcome
 from core.logging_setup import get_logger
@@ -720,6 +721,21 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
             view["approval_blocked_by"] = blocking_reasons(record, p, pending=True) if pending else []
             views.append(view)
         return {"incident_id": incident_id, "incident_state": record.state.value, "plans": views}
+
+    @app.get("/incidents/{incident_id}/evidence-view")
+    def evidence_view(incident_id: str, principal: Principal = reader) -> dict[str, Any]:
+        """The Evidence Explorer (display only): each item grouped by the question it answers, its trust, what was
+        excluded or could not be checked, and what happened after the fix. Integrity is checked on the stored items."""
+        record = c.store.get_incident(incident_id)
+        report = c.repo.latest_report(incident_id)
+        if report is None:
+            raise HTTPException(404, f"no report for incident {incident_id}")
+        integrity = check_integrity(record.evidence, recorded_digests(c.audit.events(incident_id)))
+        view = build_evidence_view(report=report, evidence=record.evidence, integrity=integrity,
+                                   plans=c.store.plans_for_incident(incident_id), card=c.cards.latest(incident_id),
+                                   state=record.state, supersedes=record.supersedes,
+                                   superseded_by=record.superseded_by)
+        return view.model_dump(mode="json")
 
     @app.get("/remediation/{remediation_id}")
     def get_remediation(remediation_id: str, principal: Principal = reader) -> dict[str, Any]:

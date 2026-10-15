@@ -1572,40 +1572,69 @@ def page_approvals(api: TriageApi) -> None:
 
 
 def page_evidence(api: TriageApi) -> None:
-    ui.page_header("Evidence Explorer", "Every collected signal with its provenance: adapter → capability → tool → "
-                   "source.", "manage_search")
+    """Which question each evidence item answers and how far to trust it (GET /incidents/{id}/evidence-view).
+    Evidence text and values are untrusted: they are shown only in tables, JSON viewers and plain text, never as
+    Markdown or HTML (labels, captions and expander titles carry only code-written words and identifiers)."""
+    ui.page_header("Evidence Explorer", "Which question each piece of evidence answers, how far to trust it, and what "
+                   "could not be checked.", "manage_search")
     incident_id = _incident_picker(api)
-    report = call(api.get, f"/triage/{incident_id}") if incident_id else None
-    if not report:
+    view = call(api.get, f"/incidents/{incident_id}/evidence-view") if incident_id else None
+    if not view:
         return
-    evidence = report["evidence"]
-    categories = sorted({e["category"] for e in evidence})
-    reliabilities = sorted({e["reliability"] for e in evidence})
-    with ui.card("evidence-filters"):
-        a, b, c = st.columns([2, 1, 1])
-        chosen = a.multiselect("Categories", categories, default=categories)
-        reliability = b.multiselect("Reliability", reliabilities, default=reliabilities)
-        cycle = c.selectbox("Investigation cycle", ["all"] + sorted({str(e["provenance"]["investigation_cycle"])
-                                                                     for e in evidence}))
-    shown = [e for e in evidence if e["category"] in chosen and e["reliability"] in reliability
-             and (cycle == "all" or str(e["provenance"]["investigation_cycle"]) == cycle)]
-    ui.kpis([("Evidence items", f"{len(shown)} / {len(evidence)}", "inventory_2", "blue", "shown / total"),
-             ("High reliability", sum(e["reliability"] == "HIGH" for e in shown), "verified", "green", ""),
-             ("Current", sum(e["temporal_label"] == "CURRENT" for e in shown), "schedule", "orange", "this cycle"),
-             ("Categories", len({e["category"] for e in shown}), "category", "gray", "")])
-    with ui.card("evidence-table"):
-        rows = [{"id": e["evidence_id"], "category": e["category"], "reliability": ui.dot(e["reliability"]),
-                 "temporal": ui.dot(e["temporal_label"]), "attempt": e.get("attempt_number"),
-                 "adapter": e["provenance"]["adapter"], "capability": e["provenance"]["capability"],
-                 "tool": e["provenance"]["tool"], "source": e["provenance"]["source"],
-                 "cycle": e["provenance"]["investigation_cycle"], "description": e["description"]} for e in shown]
-        st.dataframe(rows, width="stretch", hide_index=True)
-        if shown:
-            picked = st.selectbox("Inspect an item", [e["evidence_id"] for e in shown])
-            item = next(e for e in shown if e["evidence_id"] == picked)
-            with st.expander(f"{picked} · {item['category']} · {item['description'][:80]}", expanded=False):
-                st.json({"value": item["value"], "normalized_signal": item.get("normalized_signal"),
-                         "provenance": item["provenance"], "metadata": item.get("metadata")})
+    items = {i["evidence_id"]: i for i in view["items"]}
+    with ui.card("evidence-header"):
+        ui.kv([("Incident state", view["state"]),
+               ("Supersedes", view.get("supersedes") or "none"),
+               ("Superseded by", view.get("superseded_by") or "none"),
+               ("Collected", f"{ui.short_time(view['collected_from'])} – {ui.short_time(view['collected_to'])} UTC"
+                if view.get("collected_from") else "nothing collected"),
+               ("Evidence items", len(items))])
+        if view.get("note"):
+            st.info(view["note"], icon=":material/history:")
+    after = view.get("after_fix")
+    if after:
+        with ui.card("evidence-after"):
+            ui.section("After the fix", "fact_check", "what the agent read when verifying")
+            ui.kv([("Execution", after["execution_status"]), ("Verification", after["verification_status"]),
+                   ("Depth", after["verification_depth"])])
+            st.caption(after["caveat"])
+            st.json(after["readings"], expanded=False)
+    with ui.card("evidence-unchecked"):
+        ui.section("What we couldn't check", "help", "capabilities not read, evidence missing or excluded, "
+                   "integrity failures")
+        if view["couldnt_check"]:
+            st.dataframe([{"kind": c["kind"], "what": c["what"], "why": c["reason"]} for c in view["couldnt_check"]],
+                         width="stretch", hide_index=True)
+        else:
+            ui.empty("Nothing left unchecked", "Every capability was read and every item counts.", "check_circle")
+
+    def rows(ids: list[str]) -> list[dict[str, Any]]:
+        return [{"read from": items[i]["read_from"], "what it says": items[i]["description"],
+                 "trust": items[i]["reliability"], "labels": "; ".join(items[i]["labels"]),
+                 "cited as support": "; ".join(c.removeprefix("cited as support: ")
+                                               for c in items[i]["cited_as_support"]),
+                 "flagged": "integrity" if items[i]["flagged"] else "",
+                 "collected": ui.short_time(items[i]["collected_at"]), "id": i} for i in ids]
+
+    with ui.card("evidence-questions"):
+        ui.section("By question", "quiz", "an item can answer more than one")
+        for group in view["groups"]:
+            if group["evidence_ids"]:
+                with st.expander(f"{group['question']} · {len(group['evidence_ids'])} item(s)"):
+                    st.dataframe(rows(group["evidence_ids"]), width="stretch", hide_index=True)
+        with st.expander(f"All evidence · {len(items)} item(s)"):
+            st.dataframe(rows(list(items)), width="stretch", hide_index=True)
+    with ui.card("evidence-inspect"):
+        ui.section("Inspect an item", "search", "raw value as data; provenance below")
+        picked = st.selectbox("Item", list(items), format_func=lambda i: f"{i} · {items[i]['category']}")
+        item = items[picked]
+        st.text(f"Read from: {item['read_from']}\nWhat it says: {item['description']}\n"
+                f"Trust: {item['reliability']} · {item['temporal_label']} · integrity {item['integrity']}")
+        for label in [*item["labels"], *item["cited_as_support"]]:
+            st.text(f"• {label}")
+        st.json({"value": item["value"]}, expanded=False)
+        with st.expander("Provenance (adapter, capability, tool, source)"):
+            st.json(item["provenance"])
 
 
 def page_audit(api: TriageApi) -> None:
