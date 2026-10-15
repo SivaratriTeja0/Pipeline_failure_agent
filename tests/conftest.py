@@ -57,6 +57,8 @@ from tests import store_backend  # noqa: E402
 
 if store_backend.STORE == "postgres" and not store_backend.PG_URL:
     raise pytest.UsageError("TEST_STORE=postgres needs TEST_POSTGRES_URL (a throwaway database)")
+if store_backend.PG_URL and (_pg_problem := store_backend.postgres_url_problem(store_backend.PG_URL)):
+    raise pytest.UsageError(f"refusing to run: {_pg_problem}")  # never a shared or remote database
 
 if store_backend.STORE != "memory":
     from database import repository as _repository

@@ -172,6 +172,14 @@ def test_application_code_never_imports_demo_fakes():
     assert _scan(dirs, lambda p: sc.forbidden_import_violations(sc.imports_of(p), ("demo", "tests"))) == []
 
 
+def test_no_application_code_imports_the_tests_package():
+    """Test helpers that bypass the store's checks (tests.healing_helpers.force_persisted_plan) or switch stores
+    (tests.store_backend) can never be reached from code that ships."""
+    dirs = ("core", "agent", "tools", "security", "adapters", "actions", "api", "database", "frontend",
+            "notifications", "evaluation", "demo", "dag_helpers")
+    assert _scan(dirs, lambda p: sc.forbidden_import_violations(sc.imports_of(p), ("tests",))) == []
+
+
 def test_only_airflow_adapter_speaks_http_on_the_read_side():
     def check(path):
         if path.relative_to(sc.REPO_ROOT).as_posix().startswith("adapters/airflow/"):

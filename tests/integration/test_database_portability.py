@@ -5,7 +5,6 @@ The PostgreSQL test runs inside a throwaway schema (created and dropped by the t
 tables in the schema your real DATABASE_URL uses.
 """
 
-import os
 import uuid
 from urllib.parse import quote
 
@@ -52,7 +51,7 @@ def test_copy_refuses_an_empty_source(tmp_path):
         copy_database(empty, Database(f"sqlite:///{(tmp_path / 'target.db').as_posix()}"))
 
 
-PG_URL = os.environ.get("TEST_POSTGRES_URL", "")
+from tests.store_backend import PG_URL  # noqa: E402 - checked at session start (localhost, database test_*)
 
 
 @pytest.fixture
