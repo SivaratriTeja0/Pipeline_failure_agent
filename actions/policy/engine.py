@@ -19,9 +19,12 @@ from core.models.enums import (
     ConfidenceLevel,
     RemediationClass,
     RerunSafety,
+    RiskLevel,
     Role,
 )
-from core.models.pipeline import PipelineRegistration
+from core.evidence.conventions import DECLARED_DEPENDENCY
+from core.models.evidence import EvidenceItem
+from core.models.pipeline import DeclaredDependency, PipelineRegistration
 from core.models.remediation import ACTION_SCOPE, ApprovalRecord, RemediationPlan, compute_plan_hash
 from core.remediation.plan_builder import PRECONDITION_CHECKS
 from core.remediation.risk import compute_risk_level, required_approvals
@@ -55,6 +58,23 @@ class PolicyContext(BaseModel):
     executions_for_incident: int = 0  # across the incident chain (SPEC L6: an incident and those it supersedes)
     actions_for_dag_last_hour: int = 0
     halted: bool = False
+    task_id: str | None = None
+    # Declared (registration) upstream dependencies the plan's cause-cleared evidence rests on (I22): each must still
+    # be declared, in the registration at diagnosis and now.
+    relied_declared_upstream: list[DeclaredDependency] = Field(default_factory=list)
+
+
+def declared_upstream_relied_on(plan: RemediationPlan, evidence: list[EvidenceItem]) -> list[DeclaredDependency]:
+    """The registration-declared dependencies behind the plan's cause-cleared evidence (not the DAG's own graph)."""
+    cited = set(plan.cause_cleared_evidence_ids)
+    out: list[DeclaredDependency] = []
+    for item in evidence:
+        found = item.metadata.get(DECLARED_DEPENDENCY)
+        if item.evidence_id in cited and isinstance(found, dict) and found.get("declared_by") == "registration":
+            dep = DeclaredDependency(dag_id=found["dag_id"], task_id=found.get("task_id"))
+            if dep not in out:
+                out.append(dep)
+    return out
 
 
 class PolicyEngine:
@@ -78,22 +98,12 @@ class PolicyEngine:
         def check(name: str, passed: bool, detail: str = "") -> None:
             checks.append(Check(name=name, passed=bool(passed), detail="" if passed else detail))
 
-        # kill switches and mode
-        check("healing_enabled_global", s.healing_enabled, "HEALING_ENABLED=false")
-        check("healing_enabled_pipeline", registration.healing_enabled,
-              f"pipeline {registration.pipeline_id} has healing_enabled=false")
-        check("approvers_configured", bool(registration.approver_ids),
-              f"pipeline {registration.pipeline_id} lists no approvers")
-        check("not_halted", not ctx.halted, "healing halted by an administrator")
-        check("execution_mode_matches", plan.execution_mode is s.healing_execution_mode,
-              f"plan was made for {plan.execution_mode.value} but HEALING_EXECUTION_MODE="
-              f"{s.healing_execution_mode.value}")
+        # kill switches, mode and the pipeline's registration (diagnosis-time AND current, I22)
+        checks += self.registration_checks(plan, registration, ctx)
 
         # action
         action = plan.action_type
         spec = self._registry.get(action) if action else None
-        check("action_allowed_for_pipeline", action is not None and action in registration.allowed_actions,
-              f"{action.value if action else None} not in the pipeline's allowed_actions")
         check("action_registered", spec is not None, "action not in the ActionRegistry")
         check("executor_capability", spec is not None and spec.required_action_capability in self._capabilities,
               "the executor does not declare the required action capability")
@@ -158,3 +168,40 @@ class PolicyEngine:
 
         return PolicyDecision(allowed=all(c.passed for c in checks), checks=checks,
                               approval_ids=[r.approval_id for r in valid.values()])
+
+    def registration_checks(self, plan: RemediationPlan, registration: PipelineRegistration,
+                            ctx: PolicyContext) -> list[Check]:
+        """Switches and registration-derived checks, run at policy (L6) and again, with the registration and the halt
+        flag re-read, at the live re-check (L7). ``registration`` is the strictest of diagnosis-time and current."""
+        s = self._settings
+        checks: list[Check] = []
+
+        def check(name: str, passed: bool, detail: str = "") -> None:
+            checks.append(Check(name=name, passed=bool(passed), detail="" if passed else detail))
+
+        check("healing_enabled_global", s.healing_enabled, "HEALING_ENABLED=false")
+        check("healing_enabled_pipeline", registration.healing_enabled,
+              f"pipeline {registration.pipeline_id} has healing_enabled=false (at diagnosis or now)")
+        check("approvers_configured", bool(registration.approver_ids),
+              f"pipeline {registration.pipeline_id} lists no approvers (at diagnosis and now)")
+        check("not_halted", not ctx.halted, "healing halted by an administrator")
+        check("execution_mode_matches", plan.execution_mode is s.healing_execution_mode,
+              f"plan was made for {plan.execution_mode.value} but HEALING_EXECUTION_MODE="
+              f"{s.healing_execution_mode.value}")
+        action = plan.action_type
+        check("action_allowed_for_pipeline", action is not None and action in registration.allowed_actions,
+              f"{action.value if action else None} not in the pipeline's allowed_actions (at diagnosis and now)")
+        if plan.recovery_scope is not None:
+            derived = compute_risk_level(registration.environment, plan.recovery_scope)
+            check("risk_not_raised", _RISK_ORDER.index(derived) <= _RISK_ORDER.index(plan.risk_level),
+                  f"the pipeline's environment now gives {derived.value} risk, above the plan's "
+                  f"{plan.risk_level.value}; the approval was for the lower risk. Diagnose again")
+        declared = registration.declared_upstream(ctx.task_id)
+        gone = [d for d in ctx.relied_declared_upstream if d not in declared]
+        check("declared_upstream_still_declared", not gone,
+              "cause-cleared evidence rests on upstream dependencies no longer declared: "
+              + ", ".join(f"{d.dag_id}.{d.task_id}" if d.task_id else d.dag_id for d in gone))
+        return checks
+
+
+_RISK_ORDER = [RiskLevel.LOW, RiskLevel.MEDIUM, RiskLevel.HIGH]

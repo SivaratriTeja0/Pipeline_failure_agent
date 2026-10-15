@@ -150,6 +150,13 @@ class SqlHealingStore(HealingStore):
                                       investigation_cycle=item.provenance.investigation_cycle,
                                       data=item.model_dump(mode="json")))
 
+    # current pipeline registrations: the same table Repository.save_pipeline writes (POST /pipelines/register)
+    def save_registration(self, registration: PipelineRegistration) -> None:
+        Repository(self._db).save_pipeline(registration, "healing-store")
+
+    def current_registration(self, pipeline_id: str) -> PipelineRegistration | None:
+        return Repository(self._db).get_pipeline(pipeline_id)
+
     def _evidence(self, s: Session, incident_id: str) -> list[EvidenceItem]:
         rows = s.scalars(select(EvidenceRow).where(EvidenceRow.incident_id == incident_id).order_by(EvidenceRow.id))
         return [EvidenceItem.model_validate(r.data) for r in rows]

@@ -71,7 +71,12 @@ from core.models.enums import (
 from core.models.events import PipelineFailureEvent
 from core.models.evidence import EvidenceItem, Provenance
 from core.models.guided import FixType, SolutionCard
-from core.models.pipeline import PipelineRegistration
+from core.models.pipeline import (
+    PipelineRegistration,
+    registration_changes,
+    registration_narrowed,
+    registration_stale,
+)
 from core.models.reads import ReadRequest, ReadStatus
 from core.models.report import UniversalTriageReport
 from core.taxonomy.categories import FailureCategory
@@ -597,7 +602,7 @@ class HealingOrchestrator:
             raise ForbiddenError("only an authenticated HUMAN can request an approval")
         if (plan.approval_status is not ApprovalStatus.PENDING or plan.execution_status is not ExecutionStatus.NOT_EXECUTED):
             raise PlanStateError(f"plan is {plan.approval_status.value}/{plan.execution_status.value}; nothing to request")
-        approvers = self.store.get_incident(plan.incident_id).registration.approver_ids
+        approvers = self.store.effective_registration(self.store.get_incident(plan.incident_id)).approver_ids
         self._life.record(plan.incident_id, AuditEventType.APPROVAL_REQUESTED,
                           {"requested_by": principal.principal_id, "reminder": True, "approvers": approvers},
                           actor=principal.audit_actor, remediation_id=remediation_id)
@@ -713,15 +718,44 @@ class HealingOrchestrator:
 
     def registration_changed(self, old: PipelineRegistration | None, new: PipelineRegistration,
                              principal: Principal | None) -> list[str]:
-        """A digested policy field of a declared task changed: plans resting on that declaration are voided."""
-        if old is None:
-            return []
+        """A digested policy field of a declared task changed: plans resting on that declaration are voided (F1).
+        Then (I22) every unexecuted pending or approved plan of the pipeline whose diagnosis-time registration is now
+        stale is BLOCKED, so its incident can be diagnosed again instead of waiting on a plan that can never run."""
         blocked: list[str] = []
-        for declaration in self.store.declarations_for(new.pipeline_id):
-            task = declaration.task_id
-            if policy_digest(old.policy_for(task)) != policy_digest(new.policy_for(task)):
-                blocked += self._void_plans_using(new.pipeline_id, task, principal,
-                                                  "has changed safety-relevant policy fields")
+        if old is not None:
+            for declaration in self.store.declarations_for(new.pipeline_id):
+                task = declaration.task_id
+                if policy_digest(old.policy_for(task)) != policy_digest(new.policy_for(task)):
+                    blocked += self._void_plans_using(new.pipeline_id, task, principal,
+                                                      "has changed safety-relevant policy fields")
+        return blocked + self._void_stale_plans(new, principal)
+
+    def _void_stale_plans(self, current: PipelineRegistration, principal: Principal | None) -> list[str]:
+        actor = principal.audit_actor if principal is not None else "SYSTEM"
+        blocked: list[str] = []
+        for plan in self.store.all_plans():
+            if (plan.target is None or plan.target.dag_id != current.pipeline_id
+                    or plan.execution_status is not ExecutionStatus.NOT_EXECUTED or plan.action_execution_id is not None
+                    or plan.approval_status not in (ApprovalStatus.PENDING, ApprovalStatus.APPROVED)):
+                continue
+            diagnosed = self.store.get_incident(plan.incident_id).registration
+            if not registration_stale(diagnosed, current):
+                continue
+            changes = registration_narrowed(diagnosed, current) + registration_changes(diagnosed, current)
+            reason = "pipeline settings changed after the diagnosis: " + "; ".join(changes)
+            if not self.store.save_plan_if_unexecuted(revalidated(plan, execution_status=ExecutionStatus.BLOCKED,
+                                                                  block_reason=reason)):
+                continue  # it started executing meanwhile; the live re-check still applies (A-04)
+            self.audit.record(incident_id=plan.incident_id, actor=actor,
+                              event_type=AuditEventType.PLAN_VOIDED_REGISTRATION_CHANGED,
+                              remediation_id=plan.remediation_id,
+                              payload={"reason": reason, "changes": changes,
+                                       "healing_enabled": current.healing_enabled,
+                                       "allowed_actions": [a.value for a in current.allowed_actions],
+                                       "approver_ids": current.approver_ids})
+            self._life.move_if_legal(plan.incident_id, IncidentState.BLOCKED, actor=actor, reason=reason,
+                                     remediation_id=plan.remediation_id)
+            blocked.append(plan.remediation_id)
         return blocked
 
     def _void_plans_using(self, pipeline_id: str, task_id: str, principal: Principal | None, what: str) -> list[str]:

@@ -88,8 +88,10 @@ def run(dag_run_id: str, env: Mapping[str, str], ask: Callable[[str], str] = inp
         task_policies={t: _POLICY for t in ("extract", "load", "publish")})
     # Always the deterministic scripted MOCK: the live kit validates Airflow, not the model. (This used to pass a
     # bool where a backend name belongs, which silently meant MOCK anyway.)
+    store = InMemoryHealingStore()
+    store.save_registration(registration)  # registered before any triage, as POST /pipelines/register does
     orch = HealingOrchestrator(adapter=adapter, provider=MockLLMProvider(scripted_triage),
-                               settings=settings, audit=AuditLog(), store=InMemoryHealingStore(), auth=auth,
+                               settings=settings, audit=AuditLog(), store=store, auth=auth,
                                backend=backend, sleep=time.sleep)
 
     snapshot = adapter.get_run_snapshot(DAG_ID, dag_run_id)

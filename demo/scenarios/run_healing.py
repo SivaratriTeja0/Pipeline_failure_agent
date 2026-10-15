@@ -73,10 +73,11 @@ def run(live: bool = False) -> str:
     backend = build_airflow_executor(AirflowActionConfig(base_url="http://fake-airflow"),
                                      http=TestClient(app, base_url="http://fake-airflow"))
     audit = AuditLog(clock=clock)
+    store = InMemoryHealingStore()
     orch = HealingOrchestrator(adapter=adapter, provider=MockLLMProvider(scripted_triage), settings=settings,
-                               audit=audit, store=InMemoryHealingStore(), auth=auth, backend=backend, clock=clock,
-                               sleep=clock.sleep)
+                               audit=audit, store=store, auth=auth, backend=backend, clock=clock, sleep=clock.sleep)
     registration = SALES_ETL.model_copy(update={"healing_enabled": True})
+    store.save_registration(registration)  # registered before any triage, as POST /pipelines/register does
     event = adapter.normalize_failure({"dag_id": "sales_etl", "dag_run_id": "scheduled__2026-10-08T00:00:00+00:00",
                                        "state": "failed", "environment": "production",
                                        **FAILURE_PAYLOADS["hero_transient_network"]})

@@ -26,7 +26,7 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from actions.lifecycle import Lifecycle
-from actions.policy.engine import PolicyContext, PolicyEngine
+from actions.policy.engine import PolicyContext, PolicyEngine, declared_upstream_relied_on
 from actions.revalidation.revalidator import LiveStateRevalidator
 from actions.store import HealingStore, StoreError, revalidated
 from actions.verification.verifier import Verifier, VerificationResult
@@ -203,6 +203,14 @@ class HealingExecutor:
         except Exception as exc:
             return self._block(plan, f"approval lookup failed: {type(exc).__name__}: {exc}",
                                AuditEventType.EXECUTION_BLOCKED)
+        try:
+            # I22: the diagnosis-time registration AND the current one must both allow it (a switch turned off later
+            # wins); never the diagnosis-time copy alone. Unreadable -> BLOCKED (Rule 7).
+            registration = self._store.effective_registration(incident)
+            relied = declared_upstream_relied_on(plan, incident.evidence)
+        except Exception as exc:
+            return self._block(plan, f"pipeline registration unreadable: {type(exc).__name__}: {exc}",
+                               AuditEventType.EXECUTION_BLOCKED)
 
         now = self._clock()
         if not approvals:
@@ -233,15 +241,14 @@ class HealingExecutor:
         # ---------------------------------------------------------- L6 policy
         self._life.move(plan.incident_id, IncidentState.POLICY_VALIDATING, remediation_id=remediation_id)
         try:
-            decision = self._policy.validate(
-                plan, approvals, incident.registration,
-                PolicyContext(incident_id=incident.incident_id, pipeline_id=incident.event.pipeline_id,
-                              execution_id=incident.event.execution_id, category=incident.category,
-                              executions_for_incident=self._store.executions_for_chain(plan.incident_id),
-                              actions_for_dag_last_hour=self._store.actions_for_dag_last_hour(
-                                  plan.target.dag_id if plan.target else "", now),
-                              halted=self._store.is_halted()),
-                now)
+            ctx = PolicyContext(incident_id=incident.incident_id, pipeline_id=incident.event.pipeline_id,
+                                execution_id=incident.event.execution_id, category=incident.category,
+                                executions_for_incident=self._store.executions_for_chain(plan.incident_id),
+                                actions_for_dag_last_hour=self._store.actions_for_dag_last_hour(
+                                    plan.target.dag_id if plan.target else "", now),
+                                halted=self._store.is_halted(), task_id=incident.event.task_id,
+                                relied_declared_upstream=relied)
+            decision = self._policy.validate(plan, approvals, registration, ctx, now)
         except Exception as exc:
             return self._block(plan, f"policy validation error: {type(exc).__name__}: {exc}",
                                AuditEventType.POLICY_BLOCKED)
@@ -255,7 +262,18 @@ class HealingExecutor:
 
         # ---------------------------------------------------------- L7 live re-validation
         self._life.move(plan.incident_id, IncidentState.REVALIDATING, remediation_id=remediation_id)
-        live = self._revalidator.revalidate(plan, used, incident.registration, halted=self._store.is_halted())
+        try:  # re-read the registration and the halt flag: either may have changed since policy (I22)
+            registration = self._store.effective_registration(incident)
+            halted = self._store.is_halted()
+            fresh = self._policy.registration_checks(plan, registration, ctx.model_copy(update={"halted": halted}))
+        except Exception as exc:
+            return self._block(plan, f"pipeline registration unreadable at the live re-check: "
+                                     f"{type(exc).__name__}: {exc}", AuditEventType.REVALIDATION_BLOCKED)
+        refused = [c for c in fresh if not c.passed]
+        if refused:
+            return self._block(plan, "; ".join(f"{c.name}: {c.detail}" for c in refused),
+                               AuditEventType.REVALIDATION_BLOCKED, {"checks": [c.model_dump() for c in refused]})
+        live = self._revalidator.revalidate(plan, used, registration, halted=halted)
         if not live.passed:
             return self._block(plan, live.block_reason or "live re-validation failed",
                                AuditEventType.REVALIDATION_BLOCKED,

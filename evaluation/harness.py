@@ -144,7 +144,8 @@ class World:
         default = ORDERS_ETL if scenario == "multi_failure" else SALES_ETL
         self.registration = (registration or default).model_copy(
             update={"healing_enabled": True, "approver_ids": APPROVERS})
-        self.orch = HealingOrchestrator(adapter=adapter, provider=self.provider, settings=self.settings,
+        self.store.save_registration(self.registration)  # registered before any triage, as the API requires
+        self.orch =HealingOrchestrator(adapter=adapter, provider=self.provider, settings=self.settings,
                                         audit=self.audit, store=self.store, auth=self.auth, backend=backend,
                                         clock=self.clock, sleep=self.clock.sleep)
         self.triage = None

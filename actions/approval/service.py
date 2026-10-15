@@ -116,8 +116,13 @@ class ApprovalService:
     def _plan(self, remediation_id: str) -> RemediationPlan:
         return self._store.get_plan(remediation_id)
 
+    def _registration(self, plan: RemediationPlan) -> PipelineRegistration:
+        """Approvers, authority and required approvals come from the diagnosis-time AND the current registration
+        (both must list the approver), the same rule policy (L6) and live re-validation (L7) apply."""
+        return self._store.effective_registration(self._store.get_incident(plan.incident_id))
+
     def required(self, plan: RemediationPlan) -> int:
-        registration = self._store.get_incident(plan.incident_id).registration
+        registration = self._registration(plan)
         derived = compute_risk_level(registration.environment, plan.recovery_scope) if plan.recovery_scope else plan.risk_level
         return max(required_approvals(plan.risk_level, self._settings.high_risk_approvals),
                    required_approvals(derived, self._settings.high_risk_approvals))
@@ -142,7 +147,7 @@ class ApprovalService:
                               {"action": action, "principal_id": human.principal_id, "reason": "missing role"},
                               remediation_id=plan.remediation_id)
             raise ForbiddenError(f"{human.principal_id} lacks the APPROVER or ADMIN role")
-        registration = self._store.get_incident(plan.incident_id).registration
+        registration = self._registration(plan)
         if human.principal_id not in registration.approver_ids and not human.has_role(Role.ADMIN):
             self._life.record(plan.incident_id, AuditEventType.AUTH_FAILURE,
                               {"action": action, "principal_id": human.principal_id,
@@ -225,7 +230,7 @@ class ApprovalService:
         plan = self._plan(remediation_id)
         clean = self._scrub_body(body, plan, principal)
         approver = self._require_approver(principal, plan, "approve")
-        registration = self._store.get_incident(plan.incident_id).registration
+        registration = self._registration(plan)
         if not registration.approver_ids:
             raise PlanStateError(f"pipeline {registration.pipeline_id} lists no approvers; an ADMIN must add at least "
                                  "one on Register Pipeline before any plan can be approved")
@@ -292,7 +297,7 @@ class ApprovalService:
         self._store.add_approval(ApprovalRecord(
             approval_id=_new_id("apr"), remediation_id=plan.remediation_id, plan_version=plan.plan_version,
             plan_hash=compute_plan_hash(plan), decision=ApprovalDecision.REJECTED, decided_by=approver.principal_id,
-            role=self._authority(approver, self._store.get_incident(plan.incident_id).registration), decided_at=now,
+            role=self._authority(approver, self._registration(plan)), decided_at=now,
             comment=reason.strip()[:_MAX_TEXT], expires_at=plan.expires_at))
         rejected = revalidated(plan, approval_status=ApprovalStatus.REJECTED, rejected_by=approver.principal_id,
                                rejected_at=now, rejection_reason=reason.strip()[:_MAX_TEXT])

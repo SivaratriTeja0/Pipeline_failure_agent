@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from core.models.enums import ExecutionMode, ExecutionStatus, IncidentState
 from core.models.events import PipelineFailureEvent
 from core.models.evidence import EvidenceItem
-from core.models.pipeline import PipelineRegistration
+from core.models.pipeline import PipelineRegistration, strictest_registration
 from core.models.remediation import ApprovalRecord, RemediationPlan, compute_plan_hash
 from core.safety.declaration import IdempotencyDeclaration
 from core.taxonomy.categories import FailureCategory
@@ -131,6 +131,20 @@ class HealingStore(ABC):
     @abstractmethod
     def declarations_for(self, pipeline_id: str) -> list[IdempotencyDeclaration]: ...
 
+    # ---------------------------------------------------------------- pipeline registrations (current)
+    @abstractmethod
+    def save_registration(self, registration: PipelineRegistration) -> None:
+        """Save the pipeline's current registration (the API saves it through the repository; same table)."""
+
+    @abstractmethod
+    def current_registration(self, pipeline_id: str) -> PipelineRegistration | None:
+        """The pipeline's registration as saved now; None when it is not registered."""
+
+    def effective_registration(self, incident: IncidentRecord) -> PipelineRegistration:
+        """What approval, policy and live re-validation rely on: the diagnosis-time registration AND the current one
+        must both allow it. Never the diagnosis-time copy alone (a switch turned off later must stop the plan)."""
+        return strictest_registration(incident.registration, self.current_registration(incident.registration.pipeline_id))
+
     # ---------------------------------------------------------------- derived counts
     def executions_for_incident(self, incident_id: str) -> int:
         return sum(1 for e in self.executions() if e.incident_id == incident_id)
@@ -179,6 +193,15 @@ class InMemoryHealingStore(HealingStore):
         self._idempotency_keys: set[str] = set()
         self._halted = False
         self._declarations: dict[tuple[str, str], IdempotencyDeclaration] = {}
+        self._registrations: dict[str, PipelineRegistration] = {}
+
+    def save_registration(self, registration: PipelineRegistration) -> None:
+        with self._lock:
+            self._registrations[registration.pipeline_id] = registration
+
+    def current_registration(self, pipeline_id: str) -> PipelineRegistration | None:
+        with self._lock:
+            return self._registrations.get(pipeline_id)
 
     def save_incident(self, record: IncidentRecord) -> None:
         with self._lock:

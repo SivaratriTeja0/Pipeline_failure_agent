@@ -219,7 +219,8 @@ def build(
     else:
         audit = AuditLog(clock=clock)
         store = InMemoryHealingStore()
-    orch = HealingOrchestrator(adapter=adapter, provider=MockLLMProvider(script), settings=settings, audit=audit,
+    store.save_registration(registration)  # registered, as POST /pipelines/register does before any triage
+    orch =HealingOrchestrator(adapter=adapter, provider=MockLLMProvider(script), settings=settings, audit=audit,
                                store=store, auth=auth, backend=backend, clock=clock, sleep=clock.sleep)
     harness = Harness(orch=orch, state=state, audit=audit, store=store, clock=clock, settings=settings,
                       registration=registration, auth=auth, adapter=adapter, principals=principals)

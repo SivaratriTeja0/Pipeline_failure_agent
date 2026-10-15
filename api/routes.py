@@ -54,7 +54,7 @@ from core.models.enums import (
 )
 from core.models.base import RUN_ID_PATTERN, TASK_ID_PATTERN
 from core.models.guided import PlatformLink, SolutionCard, TaskAnswers
-from core.models.pipeline import PipelineRegistration
+from core.models.pipeline import PipelineRegistration, registration_changes
 from core.onboarding import MARKER_TIP, QUESTION_HELP, OnboardingError, registration_from_answers
 from core.models.remediation import RemediationPlan, compute_plan_hash
 from core.models.report import UniversalTriageReport
@@ -768,7 +768,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         for plan in c.store.all_plans():
             if (plan.remediation_class is RemediationClass.AUTOMATABLE and plan.approval_status is ApprovalStatus.PENDING
                     and plan.execution_status is ExecutionStatus.NOT_EXECUTED):
-                reg = c.store.get_incident(plan.incident_id).registration
+                reg = c.store.effective_registration(c.store.get_incident(plan.incident_id))
                 view = plan_view(plan)
                 view["caller_may_approve"] = principal.can_approve and (
                     principal.principal_id in reg.approver_ids or principal.has_role(Role.ADMIN))
@@ -812,7 +812,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
             raise HTTPException(404, f"no solution card for incident {incident_id}")
         plan = c.store.get_plan(card.remediation_id) if card.remediation_id else None
         action = primary_action_for(card.fix_type, record.state, incident_id, plan)
-        reg = record.registration
+        reg = c.store.effective_registration(record)  # diagnosis-time AND current settings, as approval/policy use
         may_approve = principal.can_approve and (principal.principal_id in reg.approver_ids
                                                  or principal.has_role(Role.ADMIN))
         pending = (plan is not None and plan.approval_status is ApprovalStatus.PENDING
@@ -825,8 +825,10 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         healing_off: list[str] = []
         if not c.settings.healing_enabled:
             healing_off.append("HEALING_ENABLED is false")
-        if not reg.healing_enabled:
+        current = c.store.current_registration(record.registration.pipeline_id)
+        if current is None or not current.healing_enabled:
             healing_off.append(f"healing is off for pipeline {reg.pipeline_id}")
+        healing_off += registration_changes(record.registration, current)
         if plan is not None and plan.action_type is not None and plan.action_type not in reg.allowed_actions:
             healing_off.append(f"{plan.action_type.value} is not in this pipeline's allowed actions")
         if not reg.approver_ids:
