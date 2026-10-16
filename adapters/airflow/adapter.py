@@ -231,6 +231,7 @@ class AirflowAdapter(PipelineAdapter):
                     try_number=ti.try_number,
                     state=ti.state if ti.state is not None else "none",
                     upstream_task_ids=sorted(upstream.get(ti.task_id, [])),
+                    start_date=ti.start_date,
                     end_date=ti.end_date,
                 )
                 for ti in tis

@@ -8,6 +8,7 @@ This module never imports actions/: it produces data (a RemediationPlan) and not
 
 from collections.abc import Callable
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -21,7 +22,7 @@ from core.canonical import canonical_hash
 from core.config import Settings
 from core.evidence.conventions import CAUSE_CLEARED_CANDIDATE, LATER_TASK_RUNS
 from core.evidence.freshness import FreshnessContext
-from core.evidence.normalizer import NormalizedSignal
+from core.evidence.normalizer import NormalizedSignal, normalize
 from core.models.base import utcnow
 from core.models.enums import (
     ActionCapability,
@@ -63,6 +64,7 @@ from core.remediation.conditions import code_conditions
 from core.remediation.plan_builder import build_plan
 from core.remediation.selector import RunSnapshot, SelectionResult, select_action
 from core.remediation.state_machine import IncidentStateMachine
+from core.safety.check_declaration import CheckTaskDeclaration, check_check_declaration, declared_check_line
 from core.safety.declaration import IdempotencyDeclaration, check_declaration
 from core.safety.facts import extract_safety_facts
 from core.safety.facts import SafetyFacts
@@ -171,6 +173,33 @@ def _combine_safety(results: dict[str, RerunSafetyResult]) -> RerunSafetyResult:
                                        "declaration_ignored": any(r.declaration_ignored for r in results.values())})
 
 
+# A failed declared check is steered to DATA_QUALITY only when no signal points first at one of these (SPEC L9a,
+# Part H): a check task that failed on a connection reset, a lost worker, memory or a refused login keeps its normal
+# category. It is still never automatable (core/remediation/classification.py).
+NON_DATA_CATEGORIES = frozenset({FailureCategory.NETWORK_CONNECTIVITY, FailureCategory.INFRASTRUCTURE,
+                                 FailureCategory.RESOURCE_QUOTA, FailureCategory.SECURITY_AUTHORIZATION})
+
+
+def steer_declared_check_to_data_quality(signals: list[PreClassifiedSignal]) -> bool:
+    return not any(s.candidate_categories and s.candidate_categories[0] in NON_DATA_CATEGORIES for s in signals)
+
+
+def final_error_line(event: PipelineFailureEvent, evidence: list[EvidenceItem]) -> str | None:
+    """The failed attempt's final error: the reported exception when the failure carries one, else the last line
+    of the failed task's own log excerpt (that attempt) that matches any signal. Earlier lines (a retried connection
+    reset, say) never decide the steer."""
+    if event.error_message and event.error_message.strip():
+        return event.error_message.strip()
+    logs = [e for e in evidence if e.category is EvidenceCategory.LOG and e.metadata.get("task_id") == event.task_id
+            and (event.attempt_number is None or e.attempt_number in (None, event.attempt_number))]
+    for item in reversed(logs):
+        text = item.value.get("excerpt") if isinstance(item.value, dict) else None
+        for line in reversed((text or "").splitlines()):
+            if normalize(line):
+                return line.strip()
+    return None
+
+
 def _signals(event: PipelineFailureEvent, evidence: list[EvidenceItem]) -> list[PreClassifiedSignal]:
     texts = [event.error_message or ""] + [e.raw_signal for e in evidence if e.raw_signal]
     merged: dict[NormalizedSignal, PreClassifiedSignal] = {}
@@ -194,6 +223,7 @@ class TriageAgent:
         action_capabilities: frozenset[ActionCapability] = frozenset(),
         clock: Callable[[], datetime] = utcnow,
         declarations: Callable[[str, str], IdempotencyDeclaration | None] | None = None,
+        check_declarations: Callable[[str, str], CheckTaskDeclaration | None] | None = None,
     ) -> None:
         self._adapter = adapter
         self._provider = provider
@@ -203,12 +233,28 @@ class TriageAgent:
         self._clock = clock
         # SPEC F1: the current owner idempotency declaration of a (pipeline, task), read when it is used
         self._declarations = declarations or (lambda pipeline_id, task_id: None)
+        # SPEC L9a: the current declared check task of a (pipeline, task), read when it is used
+        self._check_declarations = check_declarations or (lambda pipeline_id, task_id: None)
 
     # ------------------------------------------------------------------ helpers
 
     def _record(self, incident_id: str, event_type: AuditEventType, payload: dict, remediation_id: str | None = None) -> None:
         self._audit.record(incident_id=incident_id, actor="SYSTEM", event_type=event_type, payload=payload,
                            remediation_id=remediation_id)
+
+    def _declared_check(self, event: PipelineFailureEvent, registration: PipelineRegistration,
+                        now: datetime) -> CheckTaskDeclaration | None:
+        """The failed task's check-task declaration if it is valid now (SPEC L9a), else None. The DAG graph is read
+        (GET) only when a declaration exists, so pipelines without one are read exactly as before."""
+        if event.task_id is None:
+            return None
+        declaration = self._check_declarations(event.pipeline_id, event.task_id)
+        if declaration is None:
+            return None
+        validity = check_check_declaration(declaration, registration.task_policies.get(event.task_id),
+                                           self._adapter.task_graph(event.pipeline_id), now=now,
+                                           ttl_days=self._settings.check_declaration_days)
+        return declaration if validity.valid else None
 
     def _snapshot(self, event: PipelineFailureEvent, limitations: list[str]) -> RunSnapshot | None:
         try:
@@ -306,11 +352,23 @@ class TriageAgent:
             evidence = evidence + pipeline.sanitize(EvidencePipeline.label(extra, freshness))
             signals = _signals(event, evidence)
 
+        # ---------------------------------------------------------- declared check task (SPEC L9a, Part H)
+        # A failed declared check steers the diagnosis to DATA_QUALITY and is never automatable. The declaration is
+        # never evidence: it is trusted, code-written context for the investigator and a fixed report line.
+        declared_check = self._declared_check(event, registration, now)
+        context_extra: dict[str, Any] = {"event": {"pipeline_id": event.pipeline_id, "task_id": event.task_id,
+                                                   "attempt": event.attempt_number}}
+        if declared_check is not None:
+            context_extra["declared_check"] = {
+                "task_id": declared_check.task_id, "covered_task_ids": list(declared_check.covered_task_ids),
+                "steer_to_data_quality": steer_declared_check_to_data_quality(
+                    preclassify(final) if (final := final_error_line(event, evidence)) else [])}
+            limitations.append(declared_check_line(declared_check))
+
         # ---------------------------------------------------------- LLM investigation
         loop = InvestigationLoop(self._provider, invoker, pipeline)
         outcome = loop.run(incident=incident, evidence=evidence, signals=signals, freshness=freshness,
-                           context_extra={"event": {"pipeline_id": event.pipeline_id, "task_id": event.task_id,
-                                                    "attempt": event.attempt_number}},
+                           context_extra=context_extra,
                            untrusted_text={"event.error_message": error_text} if error_text else None)
         evidence = outcome.evidence
         for name in outcome.tool_calls:
@@ -485,7 +543,8 @@ class TriageAgent:
             transient_recovered=transient.recovered, dq_gate_worked_as_designed=dq.worked_as_designed,
             dq_target_corrupted=dq.target_corrupted, dq_bad_records_quarantined=dq.bad_records_quarantined,
             overlapping_run_active=(facts.concurrency is ConcurrencyStatus.OVERLAP_CONFIRMED)
-            if category is FailureCategory.CONCURRENCY else None, fix_attested=fix_attested))
+            if category is FailureCategory.CONCURRENCY else None, fix_attested=fix_attested,
+            declared_check_failed=declared_check is not None))
 
         def lower(to: RemediationClass, rule: str, reason: str) -> None:
             nonlocal classification

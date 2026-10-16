@@ -157,7 +157,8 @@ class HealingOrchestrator:
         capabilities = backend.action_capabilities() if backend is not None else frozenset()
         self.action_capabilities = capabilities
         self._agent = TriageAgent(adapter, provider, settings, audit, action_capabilities=capabilities, clock=clock,
-                                  declarations=store.get_declaration)
+                                  declarations=store.get_declaration,
+                                  check_declarations=store.get_check_declaration)
         self.approvals = ApprovalService(store, audit, settings, clock)
         self._life = Lifecycle(store, audit)
         self._executor = None if backend is None else HealingExecutor(

@@ -189,6 +189,8 @@ class ClassificationInput(BaseModel):
     dq_bad_records_quarantined: bool | None = None
     overlapping_run_active: bool | None = None
     fix_attested: bool = False
+    # SPEC L9a / Part H: the failed task is a valid declared check task. Never automatable.
+    declared_check_failed: bool = False
 
 
 class ClassificationResult(BaseModel):
@@ -231,6 +233,16 @@ def classify_remediation(inp: ClassificationInput) -> ClassificationResult:
             remediation_class=R.MANUAL_FIX_REQUIRED,
             rule="L1.dq_violation",
             reason="data quality violation with possible target corruption or unquarantined bad data",
+        )
+
+    # A failed declared check never produces an AUTOMATABLE plan, whatever category the diagnosis reached. Only the
+    # DATA_QUALITY row above may conclude NO_ACTION_REQUIRED, and only with SPEC H's evidence, never a declaration.
+    if inp.declared_check_failed:
+        return ClassificationResult(
+            remediation_class=R.MANUAL_FIX_REQUIRED,
+            rule="L9a.declared_check_failed",
+            reason="a declared check task failed; a person must look at the data it checks (never re-run "
+                   "automatically)",
         )
 
     if not inp.root_cause_known or inp.category is FC.OTHER_UNKNOWN:

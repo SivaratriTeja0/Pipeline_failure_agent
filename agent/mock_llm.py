@@ -82,6 +82,10 @@ def _investigate(ctx: dict[str, Any]) -> dict[str, Any]:
     sensor_ids = [e["id"] for e in evidence if e.get("duration_reading") == "SENSOR_WAIT"]
     if top["normalized_signal"] == "TIMEOUT" and sensor_ids and "UPSTREAM_DEPENDENCY" in top["candidate_categories"]:
         category, subcategory = "UPSTREAM_DEPENDENCY", "late_arrival"
+    # SPEC L9a: the failed task is a declared check task and no network, infrastructure, resource or authorization
+    # signal is present, so a capable model reads its failure as a data problem.
+    if (ctx.get("declared_check") or {}).get("steer_to_data_quality"):
+        category, subcategory = "DATA_QUALITY", "rule_violation"
     support = list(dict.fromkeys(signal_ids + trace_ids + sensor_ids + cleared_ids))
     hypotheses = [{"hypothesis_id": "h1", "category": category,
                    "subcategory": subcategory,
