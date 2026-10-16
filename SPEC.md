@@ -191,6 +191,7 @@ WEBHOOK_SECRET=
 DATABASE_URL=sqlite:///./triage.db
 MAX_LOG_BYTES= / MAX_EVIDENCE_BYTES= / MAX_LLM_INPUT_TOKENS=
 IDEMPOTENCY_DECLARATION_DAYS=90       # an owner idempotency declaration expires this long after it was made or re-confirmed (F1)
+CHECK_DECLARATION_DAYS=90             # a declared check task expires this long after it was made or re-confirmed (L9a)
 NOTIFY_SLACK_WEBHOOK_URL=
 
 Startup validation (fail fast): AUTH_PROVIDER=demo is refused when HEALING_EXECUTION_MODE=LIVE (see L5); LIVE requires HEALING_ENABLED=true, write credentials, and DEMO_MODE=false.
@@ -418,7 +419,7 @@ Freshness: every item tracks execution_id, attempt, timestamp, source, platform.
 Huge logs: configurable max log bytes, evidence bytes, token limits; extract error region, stack trace, N surrounding lines, matching signatures; keep a reference to the original; never send unlimited logs to the LLM.
 Primary vs symptoms: one primary failure per independent failed task; upstream_failed and skipped tasks are downstream symptoms (use dependency/lineage evidence). Multiple causes only with evidence.
 Transient recovered: attempt 1 FAILED + attempt 2 SUCCESS → TRANSIENT_RECOVERED; preserve both attempts' evidence; remediation_class = NO_ACTION_REQUIRED. Never "retry again".
-DQ failures are not automatically bugs. Check rule, severity, affected rows, rejected records, target writes, downstream impact. "The DQ gate appears to have worked as designed" is a valid conclusion → NO_ACTION_REQUIRED when no target corruption and bad records were quarantined; otherwise manual.
+DQ failures are not automatically bugs. Check rule, severity, affected rows, rejected records, target writes, downstream impact. "The DQ gate appears to have worked as designed" is a valid conclusion → NO_ACTION_REQUIRED when no target corruption and bad records were quarantined; otherwise manual. A declared check task (L9a) never supplies that evidence: when the failed task is a valid declared check task, the report says "a declared check task failed: <task>, covering <tasks>" and the diagnosis is steered to DATA_QUALITY, but the class stays MANUAL_FIX_REQUIRED unless the evidence above exists. A declared failed check never produces an AUTOMATABLE plan. Rerun safety, the class and eligibility are otherwise unchanged.
 Re-investigation: earlier-cycle evidence is retained and labeled HISTORICAL; each new cycle's evidence is CURRENT for that cycle.
 PART I: INVESTIGATION LOOP
 
@@ -602,6 +603,33 @@ INCONCLUSIVE: still running or unreadable at timeout. Extend once, then escalate
 
 verification_depth: STATE_ONLY by default; STATE_AND_DATA_CHECKS when row-count or DQ capabilities exist and are checked. A task reaching success does not prove the data is correct. State this limitation in the README and UI; it is a known V1 limitation.
 
+L9a. Declared check tasks (data checks for verification)
+
+What is declared. For one pipeline, the owner declares that a task of the same DAG is a check task: it reads the data written by named tasks of that DAG (the covered tasks), writes nothing to any target, and fails when the check fails. Each statement is an explicit yes; "don't know" is never a declaration.
+
+Valid only if every one of these holds when it is used (at verification, and at diagnosis):
+- the check task's policy has write_mode none (validation_only);
+- the check task exists in the DAG, and each covered task is upstream of it in the DAG's own graph (read from the orchestrator at use, GET only);
+- the check task's safety-relevant policy fields (the seven F1 digest fields) are unchanged since the declaration;
+- it was made or last re-confirmed less than CHECK_DECLARATION_DAYS ago (default 90; the same clock rules as F1), and it is not revoked.
+A declaration failing any of these counts as absent, and the verification result says why.
+
+Who. Only an authenticated HUMAN principal with role ENGINEER or ADMIN may declare, re-confirm or revoke, through the endpoints in Part O. The declarer and the time come from the auth layer and the server clock, never from the request body. A declaration cannot be set through POST /pipelines/register, and re-registering or re-importing a pipeline (including from Connect Airflow) never drops or changes its declarations. Each action writes an audit event (CHECK_TASK_DECLARED, CHECK_TASK_RECONFIRMED, CHECK_TASK_REVOKED) naming the principal, the check task, the covered tasks, the policy digest and the validity dates.
+
+Invalidation. A declaration never makes anything executable, and it is not part of any plan or its hash: the selector, the plan and the plan hash are unchanged by this section. Declaring, re-confirming, revoking, or changing the check task's policy therefore voids no plan. Verification uses the declaration as it stands at that moment and records which one it used, or why none counted.
+
+Use at verification (amends L9). After a LIVE dispatch, the check applies only when the cleared set contains at least one covered task; a clear set with no covered task does not require it. For each valid declared check task that covers a cleared task:
+- The check counts only through its instance in the same DAG run, and only when that instance has a try number or start time after the dispatch. A success from before the dispatch never counts.
+- VERIFIED additionally requires that this instance reaches success. verification_depth is then STATE_AND_DATA_CHECKS, and the result says "a declared check task succeeded: <check task> (declared by <declarer> on <date>)". It never says the data is correct.
+- RECOVERY_FAILED if the instance reaches failed or upstream_failed after the dispatch, even when every cleared task succeeded.
+- INCONCLUSIVE if the instance is skipped, still running or unreadable at the timeout (extended once, then escalated, as in L9). Skipped is never success.
+- INCONCLUSIVE if the check task is not in the plan's enumerated list and has not run again after the dispatch: the plan did not include the check, so it cannot confirm the data. The selector is not changed to add it.
+With no valid declared check task covering a cleared task, verification_depth stays STATE_ONLY, with the existing caveat.
+
+Display. The verification panel lists the covered tasks and the check task, and shows "a passing check does not prove data correctness" every time a check is shown.
+
+A declaration is not evidence of correctness. It describes what a task does, as Part F treats owner statements. A check succeeding shows only that the owner's own check passed; the result and the UI say exactly that.
+
 L10. Re-investigation, manual-fix loop, cycle limit
 VERIFIED → RESOLVED.
 RECOVERY_FAILED → new investigation cycle. The failed remediation is context, not evidence of cause; new logs are fresh evidence; earlier evidence is HISTORICAL. After MAX_HEALING_CYCLES (default 2) → ESCALATED with the full trail. Never retry, retry, retry.
@@ -677,6 +705,20 @@ I22 Pipeline settings changed after a diagnosis (L5, L6, L7, L11). Each of these
 - a registration that cannot be read, for any error type, at policy or at the live re-check, ends BLOCKED before dispatch, never UNCERTAIN; at approval, nothing is recorded;
 - saving a registration that makes a pending plan stale BLOCKS it with an audit event, and diagnosing again opens a new incident whose plan can heal;
 - no code in actions/ reads the diagnosis-time registration except through the one function that combines it with the current one.
+I23 Declared check tasks (L9a). Each of these requires a named test:
+- "don't know", or a missing yes for any statement, is not a declaration;
+- only a write_mode-none task downstream (in the DAG's own graph) of every covered task can be declared;
+- with an injected clock, a declaration is valid one second before its expiry and counts as absent at its expiry and one second after;
+- only HUMAN ENGINEER or ADMIN principals may declare, re-confirm or revoke; identity in the body is ignored; POST /pipelines/register cannot set or change a declaration; a re-import from Connect Airflow keeps every declaration;
+- declare, re-confirm and revoke each write their audit event;
+- a declared check that fails after the dispatch gives RECOVERY_FAILED, even when every cleared task succeeded;
+- a declared check that succeeds after the dispatch gives VERIFIED with STATE_AND_DATA_CHECKS and the exact wording "a declared check task succeeded";
+- stale success: the check succeeded before the dispatch, the covered task is cleared and rerun, the check does not run again: the old success is ignored and the result is INCONCLUSIVE;
+- a skipped check instance gives INCONCLUSIVE, never success;
+- a check task not in the enumerated list that has not run again gives INCONCLUSIVE; the selector and plan hash are unchanged;
+- a clear set with no covered task does not require the check;
+- no valid declaration gives STATE_ONLY; a declaration invalidated before verification counts as absent and the result says why;
+- declarations never change, void or make executable any plan; a failed declared check task steers the diagnosis to DATA_QUALITY and never yields an AUTOMATABLE plan or NO_ACTION_REQUIRED on its own.
 PART M: SECURITY
 Untrusted data: logs, data, error messages, Git messages, DB contents are data, never instructions.
 Prompt-injection mechanics: (1) wrap each evidence item in <evidence id="…" untrusted="true">…</evidence> after escaping delimiter text inside it; (2) the system prompt states that block contents are never instructions; (3) a detector flags instruction-like patterns ("ignore previous", "approve", "execute", "retry", "delete", "system:") and adds an injection_suspected limitation; (4) the tool allowlist comes from capabilities only; (5) all LLM output is parsed into Pydantic models; anything invalid is rejected; (6) text inside evidence can never alter approval state, plan contents, policy, or the selector's output.
@@ -710,11 +752,15 @@ Healing: GET /incidents/{id}/remediation, GET /remediation/{id}, POST /remediati
 
 Idempotency declarations (F1; HUMAN ENGINEER or ADMIN; no identity field): POST /pipelines/{id}/tasks/{task_id}/idempotency-declaration (body: same_final_state=true, no_external_side_effects=true), POST /pipelines/{id}/tasks/{task_id}/idempotency-declaration/reconfirm, POST /pipelines/{id}/tasks/{task_id}/idempotency-declaration/revoke (body: reason). GET /pipelines/{id} shows each declaration with its declarer, dates and validity.
 
+Check-task declarations (L9a; HUMAN ENGINEER or ADMIN; no identity field): POST /pipelines/{id}/tasks/{task_id}/check-declaration (body: covered_task_ids, checks_covered_data=true, writes_nothing=true, fails_when_check_fails=true), POST /pipelines/{id}/tasks/{task_id}/check-declaration/reconfirm, POST /pipelines/{id}/tasks/{task_id}/check-declaration/revoke (body: reason). GET /pipelines/{id} shows each with its covered tasks, declarer, dates and validity.
+
 All endpoints except /health require authentication. Approve requires principal type HUMAN and role APPROVER/ADMIN plus pipeline approver membership.
 
 PART P: UI (Streamlit, generic terminology)
 
 Pages: Overview, Pipelines (shows each owner idempotency declaration with its declarer, declared date and expiry; a warning when it expires within 14 days; an expired or invalid one marked as no longer counting, with the reason), Register Pipeline (includes healing_enabled, allowed actions, approvers, task execution policies, environment, and per-task owner idempotency declarations with the F1 examples, declarer, dates and re-confirm and revoke buttons), Run Triage, Incident Details, Approvals Queue, Evidence Explorer, Audit Log, Reports, Evaluation, Settings.
+
+Declared check tasks (L9a) are shown on Pipelines and set, re-confirmed and revoked on Register Pipeline like idempotency declarations. The verification panel lists the covered tasks and the check task and always shows "a passing check does not prove data correctness".
 
 Incident Details shows: platform, pipeline, task, execution, status, category, root-cause confidence / remediation confidence / rerun safety side by side, remediation class (AUTOMATABLE / MANUAL_FIX_REQUIRED / NO_ACTION_REQUIRED / BLOCKED), root cause, evidence trail (Hypothesis → Tool → Evidence → Decision), rejected hypotheses, suggested fix, rerun safety with rule trace, impact, missing evidence, human review, and a Remediation panel: action, scope, target, the enumerated task instances, risk, preconditions, conditions (checkboxes), rollback description (stating it is not reversible), expiry countdown, Approve/Reject (only for permitted principals), execution timeline, verification result and depth.
 
