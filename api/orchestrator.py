@@ -165,7 +165,8 @@ class HealingOrchestrator:
             store=store, audit=audit, settings=settings,
             policy=PolicyEngine(settings, ACTION_REGISTRY, capabilities),
             revalidator=LiveStateRevalidator(adapter, auth, settings, clock, declarations=store.get_declaration),
-            backend=backend, reader=adapter, verifier=Verifier(adapter, settings, clock=clock, sleep=sleep),
+            backend=backend, reader=adapter,
+            verifier=Verifier(adapter, settings, clock=clock, sleep=sleep, check_declarations=self._declared_checks),
             clock=clock, sleep=sleep)
 
     @property

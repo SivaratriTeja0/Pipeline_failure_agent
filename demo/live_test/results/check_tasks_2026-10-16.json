@@ -1,0 +1,625 @@
+{
+  "validation": "SPEC L9a declared check tasks on real local Airflow (throwaway, 127.0.0.1)",
+  "date": "2026-10-16",
+  "method": "A temporary DAG file (not committed) defined triage_check_pass / _fail / _skip: extract -> load (fails once) -> [publish, validate]; validate succeeds, always raises, or has trigger_rule all_skipped. The real agent (container built from the working tree, LIVE, MOCK LLM) declared validate as a check task covering load, diagnosed load, approved and verified. The run script stays out of the repository.",
+  "runs": {
+    "2.10.5": {
+      "airflow_version": "2.10.5",
+      "started_at": "2026-10-16T10:50:30+00:00",
+      "dags": {
+        "triage_check_pass": {
+          "kind": "PASS",
+          "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+          "before": {
+            "extract": {
+              "state": "success",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:51:16.362851+00:00",
+              "end_date": "2026-10-16T10:51:16.522233+00:00"
+            },
+            "load": {
+              "state": "failed",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:52:41.173208+00:00",
+              "end_date": "2026-10-16T10:52:41.371149+00:00"
+            },
+            "publish": {
+              "state": "upstream_failed",
+              "try_number": 0,
+              "start_date": "2026-10-16T10:52:41.456750+00:00",
+              "end_date": "2026-10-16T10:52:41.456750+00:00"
+            },
+            "validate": {
+              "state": "upstream_failed",
+              "try_number": 0,
+              "start_date": "2026-10-16T10:52:41.458330+00:00",
+              "end_date": "2026-10-16T10:52:41.458330+00:00"
+            }
+          },
+          "diagnosis": {
+            "failure_category": "NETWORK_CONNECTIVITY",
+            "rerun_safety": "SAFE",
+            "remediation_class": "AUTOMATABLE",
+            "llm_mode": "MOCK"
+          },
+          "plan_tasks": [
+            "load",
+            "publish",
+            "validate"
+          ],
+          "after": {
+            "extract": {
+              "state": "success",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:51:16.362851+00:00",
+              "end_date": "2026-10-16T10:51:16.522233+00:00"
+            },
+            "load": {
+              "state": "success",
+              "try_number": 2,
+              "start_date": "2026-10-16T10:53:31.847560+00:00",
+              "end_date": "2026-10-16T10:53:32.032906+00:00"
+            },
+            "publish": {
+              "state": "success",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:53:46.763730+00:00",
+              "end_date": "2026-10-16T10:53:46.918476+00:00"
+            },
+            "validate": {
+              "state": "success",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:53:51.779730+00:00",
+              "end_date": "2026-10-16T10:53:52.074830+00:00"
+            }
+          },
+          "verification": {
+            "status": "VERIFIED",
+            "depth": "STATE_AND_DATA_CHECKS",
+            "detail": "enumerated task instances and the run reached success; a declared check task succeeded: validate (declared by live-validator on 2026-10-16)",
+            "declared_checks": [
+              {
+                "check_task": "validate",
+                "covered_task_ids": [
+                  "load"
+                ],
+                "outcome": "PASSED",
+                "reason": "succeeded after the dispatch",
+                "declared_by": "live-validator",
+                "declared_on": "2026-10-16",
+                "declaration_id": "chk-5050027d262f7108",
+                "policy_digest": "01540dd5cfea53f5815788f9ffd99dbab51d28bce5933f35516df25a8b509544"
+              }
+            ],
+            "check_caveat": "a passing check does not prove data correctness"
+          }
+        },
+        "triage_check_fail": {
+          "kind": "FAIL",
+          "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+          "before": {
+            "extract": {
+              "state": "success",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:51:12.260711+00:00",
+              "end_date": "2026-10-16T10:51:12.549749+00:00"
+            },
+            "load": {
+              "state": "failed",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:52:36.596959+00:00",
+              "end_date": "2026-10-16T10:52:36.797701+00:00"
+            },
+            "publish": {
+              "state": "upstream_failed",
+              "try_number": 0,
+              "start_date": "2026-10-16T10:52:36.863526+00:00",
+              "end_date": "2026-10-16T10:52:36.863526+00:00"
+            },
+            "validate": {
+              "state": "upstream_failed",
+              "try_number": 0,
+              "start_date": "2026-10-16T10:52:36.865040+00:00",
+              "end_date": "2026-10-16T10:52:36.865040+00:00"
+            }
+          },
+          "diagnosis": {
+            "failure_category": "NETWORK_CONNECTIVITY",
+            "rerun_safety": "SAFE",
+            "remediation_class": "AUTOMATABLE",
+            "llm_mode": "MOCK"
+          },
+          "plan_tasks": [
+            "load",
+            "publish",
+            "validate"
+          ],
+          "after": {
+            "extract": {
+              "state": "success",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:51:12.260711+00:00",
+              "end_date": "2026-10-16T10:51:12.549749+00:00"
+            },
+            "load": {
+              "state": "success",
+              "try_number": 2,
+              "start_date": "2026-10-16T10:54:04.739543+00:00",
+              "end_date": "2026-10-16T10:54:04.924040+00:00"
+            },
+            "publish": {
+              "state": "success",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:54:09.540327+00:00",
+              "end_date": "2026-10-16T10:54:09.753921+00:00"
+            },
+            "validate": {
+              "state": "failed",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:54:14.483229+00:00",
+              "end_date": "2026-10-16T10:54:14.689302+00:00"
+            }
+          },
+          "verification": {
+            "status": "RECOVERY_FAILED",
+            "depth": "STATE_ONLY",
+            "detail": "a declared check task failed: validate (declared by live-validator on 2026-10-16): failed after the dispatch (try 1)",
+            "declared_checks": [
+              {
+                "check_task": "validate",
+                "covered_task_ids": [
+                  "load"
+                ],
+                "outcome": "FAILED",
+                "reason": "failed after the dispatch (try 1)",
+                "declared_by": "live-validator",
+                "declared_on": "2026-10-16",
+                "declaration_id": "chk-b0fe5bf674332d9d",
+                "policy_digest": "01540dd5cfea53f5815788f9ffd99dbab51d28bce5933f35516df25a8b509544"
+              }
+            ],
+            "check_caveat": "a passing check does not prove data correctness"
+          }
+        },
+        "triage_check_skip": {
+          "kind": "SKIP_BY_TRIGGER_RULE",
+          "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+          "before": {
+            "extract": {
+              "state": "success",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:51:08.066320+00:00",
+              "end_date": "2026-10-16T10:51:08.415146+00:00"
+            },
+            "load": {
+              "state": "failed",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:52:31.850123+00:00",
+              "end_date": "2026-10-16T10:52:32.130289+00:00"
+            },
+            "publish": {
+              "state": "upstream_failed",
+              "try_number": 0,
+              "start_date": "2026-10-16T10:52:32.207247+00:00",
+              "end_date": "2026-10-16T10:52:32.207247+00:00"
+            },
+            "validate": {
+              "state": "skipped",
+              "try_number": 0,
+              "start_date": "2026-10-16T10:52:32.208682+00:00",
+              "end_date": "2026-10-16T10:52:32.208682+00:00"
+            }
+          },
+          "diagnosis": {
+            "failure_category": "NETWORK_CONNECTIVITY",
+            "rerun_safety": "SAFE",
+            "remediation_class": "AUTOMATABLE",
+            "llm_mode": "MOCK"
+          },
+          "plan_tasks": [
+            "load",
+            "publish"
+          ],
+          "after": {
+            "extract": {
+              "state": "success",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:51:08.066320+00:00",
+              "end_date": "2026-10-16T10:51:08.415146+00:00"
+            },
+            "load": {
+              "state": "success",
+              "try_number": 2,
+              "start_date": "2026-10-16T10:54:27.569583+00:00",
+              "end_date": "2026-10-16T10:54:27.705997+00:00"
+            },
+            "publish": {
+              "state": "success",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:54:32.454297+00:00",
+              "end_date": "2026-10-16T10:54:32.608161+00:00"
+            },
+            "validate": {
+              "state": "skipped",
+              "try_number": 0,
+              "start_date": "2026-10-16T10:52:32.208682+00:00",
+              "end_date": "2026-10-16T10:52:32.208682+00:00"
+            }
+          },
+          "verification": {
+            "status": "INCONCLUSIVE",
+            "depth": "STATE_ONLY",
+            "detail": "declared check task validate: is not in the plan and has not run again since the dispatch, so it cannot confirm the data (an earlier result does not count)",
+            "declared_checks": [
+              {
+                "check_task": "validate",
+                "covered_task_ids": [
+                  "load"
+                ],
+                "outcome": "PENDING",
+                "reason": "is not in the plan and has not run again since the dispatch, so it cannot confirm the data (an earlier result does not count)",
+                "declared_by": "live-validator",
+                "declared_on": "2026-10-16",
+                "declaration_id": "chk-ac88bc2bdbe37996",
+                "policy_digest": "01540dd5cfea53f5815788f9ffd99dbab51d28bce5933f35516df25a8b509544"
+              }
+            ],
+            "check_caveat": "a passing check does not prove data correctness"
+          }
+        }
+      },
+      "finished_at": "2026-10-16T10:54:40+00:00",
+      "checks": [
+        {
+          "check": "connection test",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "check": "triage_check_pass: VERIFIED / STATE_AND_DATA_CHECKS",
+          "ok": true,
+          "detail": "enumerated task instances and the run reached success; a declared check task succeeded: validate (declared by live-validator on 2026-10-16)"
+        },
+        {
+          "check": "triage_check_fail: RECOVERY_FAILED",
+          "ok": true,
+          "detail": "a declared check task failed: validate (declared by live-validator on 2026-10-16): failed after the dispatch (try 1)"
+        },
+        {
+          "check": "triage_check_skip: INCONCLUSIVE / STATE_ONLY",
+          "ok": true,
+          "detail": "declared check task validate: is not in the plan and has not run again since the dispatch, so it cannot confirm the data (an earlier result does not count)"
+        },
+        {
+          "check": "only the three approved clears were sent",
+          "ok": true,
+          "detail": [
+            "/api/v1/dags/triage_check_pass/clearTaskInstances",
+            "/api/v1/dags/triage_check_fail/clearTaskInstances",
+            "/api/v1/dags/triage_check_skip/clearTaskInstances"
+          ]
+        },
+        {
+          "check": "audit chain valid",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "check": "teardown removed every container; temporary DAG file removed",
+          "ok": true,
+          "detail": []
+        }
+      ],
+      "passed": true
+    },
+    "3.3.2": {
+      "airflow_version": "3.3.2",
+      "started_at": "2026-10-16T10:55:20+00:00",
+      "dags": {
+        "triage_check_pass": {
+          "kind": "PASS",
+          "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+          "before": {
+            "extract": {
+              "state": "success",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:55:40.660652Z",
+              "end_date": "2026-10-16T10:55:48.761038Z"
+            },
+            "load": {
+              "state": "failed",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:55:49.912471Z",
+              "end_date": "2026-10-16T10:55:50.115920Z"
+            },
+            "publish": {
+              "state": "upstream_failed",
+              "try_number": 0,
+              "start_date": "2026-10-16T10:55:50.969703Z",
+              "end_date": "2026-10-16T10:55:50.969703Z"
+            },
+            "validate": {
+              "state": "upstream_failed",
+              "try_number": 0,
+              "start_date": "2026-10-16T10:55:50.971842Z",
+              "end_date": "2026-10-16T10:55:50.971842Z"
+            }
+          },
+          "diagnosis": {
+            "failure_category": "NETWORK_CONNECTIVITY",
+            "rerun_safety": "SAFE",
+            "remediation_class": "AUTOMATABLE",
+            "llm_mode": "MOCK"
+          },
+          "plan_tasks": [
+            "load",
+            "publish",
+            "validate"
+          ],
+          "after": {
+            "extract": {
+              "state": "success",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:55:40.660652Z",
+              "end_date": "2026-10-16T10:55:48.761038Z"
+            },
+            "load": {
+              "state": "success",
+              "try_number": 2,
+              "start_date": "2026-10-16T10:56:17.313112Z",
+              "end_date": "2026-10-16T10:56:17.464973Z"
+            },
+            "publish": {
+              "state": "success",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:56:18.398543Z",
+              "end_date": "2026-10-16T10:56:18.631023Z"
+            },
+            "validate": {
+              "state": "success",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:56:18.405473Z",
+              "end_date": "2026-10-16T10:56:18.678741Z"
+            }
+          },
+          "verification": {
+            "status": "VERIFIED",
+            "depth": "STATE_AND_DATA_CHECKS",
+            "detail": "enumerated task instances and the run reached success; a declared check task succeeded: validate (declared by live-validator on 2026-10-16)",
+            "declared_checks": [
+              {
+                "check_task": "validate",
+                "covered_task_ids": [
+                  "load"
+                ],
+                "outcome": "PASSED",
+                "reason": "succeeded after the dispatch",
+                "declared_by": "live-validator",
+                "declared_on": "2026-10-16",
+                "declaration_id": "chk-b42793ab2195bf50",
+                "policy_digest": "01540dd5cfea53f5815788f9ffd99dbab51d28bce5933f35516df25a8b509544"
+              }
+            ],
+            "check_caveat": "a passing check does not prove data correctness"
+          }
+        },
+        "triage_check_fail": {
+          "kind": "FAIL",
+          "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+          "before": {
+            "extract": {
+              "state": "success",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:55:40.632241Z",
+              "end_date": "2026-10-16T10:55:48.692502Z"
+            },
+            "load": {
+              "state": "failed",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:55:49.960851Z",
+              "end_date": "2026-10-16T10:55:50.170494Z"
+            },
+            "publish": {
+              "state": "upstream_failed",
+              "try_number": 0,
+              "start_date": "2026-10-16T10:55:50.947599Z",
+              "end_date": "2026-10-16T10:55:50.947599Z"
+            },
+            "validate": {
+              "state": "upstream_failed",
+              "try_number": 0,
+              "start_date": "2026-10-16T10:55:50.954687Z",
+              "end_date": "2026-10-16T10:55:50.954687Z"
+            }
+          },
+          "diagnosis": {
+            "failure_category": "NETWORK_CONNECTIVITY",
+            "rerun_safety": "SAFE",
+            "remediation_class": "AUTOMATABLE",
+            "llm_mode": "MOCK"
+          },
+          "plan_tasks": [
+            "load",
+            "publish",
+            "validate"
+          ],
+          "after": {
+            "extract": {
+              "state": "success",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:55:40.632241Z",
+              "end_date": "2026-10-16T10:55:48.692502Z"
+            },
+            "load": {
+              "state": "success",
+              "try_number": 2,
+              "start_date": "2026-10-16T10:56:28.583141Z",
+              "end_date": "2026-10-16T10:56:28.758528Z"
+            },
+            "publish": {
+              "state": "success",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:56:29.987638Z",
+              "end_date": "2026-10-16T10:56:30.138836Z"
+            },
+            "validate": {
+              "state": "failed",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:56:30.032345Z",
+              "end_date": "2026-10-16T10:56:30.179809Z"
+            }
+          },
+          "verification": {
+            "status": "RECOVERY_FAILED",
+            "depth": "STATE_ONLY",
+            "detail": "a declared check task failed: validate (declared by live-validator on 2026-10-16): failed after the dispatch (try 1)",
+            "declared_checks": [
+              {
+                "check_task": "validate",
+                "covered_task_ids": [
+                  "load"
+                ],
+                "outcome": "FAILED",
+                "reason": "failed after the dispatch (try 1)",
+                "declared_by": "live-validator",
+                "declared_on": "2026-10-16",
+                "declaration_id": "chk-18547a2617e4e6df",
+                "policy_digest": "01540dd5cfea53f5815788f9ffd99dbab51d28bce5933f35516df25a8b509544"
+              }
+            ],
+            "check_caveat": "a passing check does not prove data correctness"
+          }
+        },
+        "triage_check_skip": {
+          "kind": "SKIP_BY_TRIGGER_RULE",
+          "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+          "before": {
+            "extract": {
+              "state": "success",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:55:40.647484Z",
+              "end_date": "2026-10-16T10:55:48.308272Z"
+            },
+            "load": {
+              "state": "failed",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:55:49.962076Z",
+              "end_date": "2026-10-16T10:55:50.214171Z"
+            },
+            "publish": {
+              "state": "upstream_failed",
+              "try_number": 0,
+              "start_date": "2026-10-16T10:55:50.991497Z",
+              "end_date": "2026-10-16T10:55:50.991497Z"
+            },
+            "validate": {
+              "state": "skipped",
+              "try_number": 0,
+              "start_date": "2026-10-16T10:55:50.993423Z",
+              "end_date": "2026-10-16T10:55:50.993423Z"
+            }
+          },
+          "diagnosis": {
+            "failure_category": "NETWORK_CONNECTIVITY",
+            "rerun_safety": "SAFE",
+            "remediation_class": "AUTOMATABLE",
+            "llm_mode": "MOCK"
+          },
+          "plan_tasks": [
+            "load",
+            "publish"
+          ],
+          "after": {
+            "extract": {
+              "state": "success",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:55:40.647484Z",
+              "end_date": "2026-10-16T10:55:48.308272Z"
+            },
+            "validate": {
+              "state": "skipped",
+              "try_number": 0,
+              "start_date": "2026-10-16T10:55:50.993423Z",
+              "end_date": "2026-10-16T10:55:50.993423Z"
+            },
+            "load": {
+              "state": "success",
+              "try_number": 2,
+              "start_date": "2026-10-16T10:56:40.141442Z",
+              "end_date": "2026-10-16T10:56:40.418972Z"
+            },
+            "publish": {
+              "state": "success",
+              "try_number": 1,
+              "start_date": "2026-10-16T10:56:41.264107Z",
+              "end_date": "2026-10-16T10:56:41.407199Z"
+            }
+          },
+          "verification": {
+            "status": "INCONCLUSIVE",
+            "depth": "STATE_ONLY",
+            "detail": "declared check task validate: is not in the plan and has not run again since the dispatch, so it cannot confirm the data (an earlier result does not count)",
+            "declared_checks": [
+              {
+                "check_task": "validate",
+                "covered_task_ids": [
+                  "load"
+                ],
+                "outcome": "PENDING",
+                "reason": "is not in the plan and has not run again since the dispatch, so it cannot confirm the data (an earlier result does not count)",
+                "declared_by": "live-validator",
+                "declared_on": "2026-10-16",
+                "declaration_id": "chk-9031b71c07e56ee0",
+                "policy_digest": "01540dd5cfea53f5815788f9ffd99dbab51d28bce5933f35516df25a8b509544"
+              }
+            ],
+            "check_caveat": "a passing check does not prove data correctness"
+          }
+        }
+      },
+      "finished_at": "2026-10-16T10:56:51+00:00",
+      "checks": [
+        {
+          "check": "connection test",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "check": "triage_check_pass: VERIFIED / STATE_AND_DATA_CHECKS",
+          "ok": true,
+          "detail": "enumerated task instances and the run reached success; a declared check task succeeded: validate (declared by live-validator on 2026-10-16)"
+        },
+        {
+          "check": "triage_check_fail: RECOVERY_FAILED",
+          "ok": true,
+          "detail": "a declared check task failed: validate (declared by live-validator on 2026-10-16): failed after the dispatch (try 1)"
+        },
+        {
+          "check": "triage_check_skip: INCONCLUSIVE / STATE_ONLY",
+          "ok": true,
+          "detail": "declared check task validate: is not in the plan and has not run again since the dispatch, so it cannot confirm the data (an earlier result does not count)"
+        },
+        {
+          "check": "only the three approved clears were sent",
+          "ok": true,
+          "detail": [
+            "/api/v2/dags/triage_check_pass/clearTaskInstances",
+            "/api/v2/dags/triage_check_fail/clearTaskInstances",
+            "/api/v2/dags/triage_check_skip/clearTaskInstances"
+          ]
+        },
+        {
+          "check": "audit chain valid",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "check": "teardown removed every container; temporary DAG file removed",
+          "ok": true,
+          "detail": []
+        }
+      ],
+      "passed": true
+    }
+  }
+}

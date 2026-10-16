@@ -45,6 +45,9 @@ class FakeAirflowState(BaseModel):
     fail_paths: list[str] = Field(default_factory=list, description="path suffixes answered with 503")
     request_log: list[RecordedRequest] = Field(default_factory=list)
     clear_behavior: str = "success"
+    # task_id -> the state that task reaches after a "success" clear instead of success (failed, skipped,
+    # running): lets a declared check task fail, be skipped or hang while the tasks it covers succeed (SPEC L9a)
+    clear_task_outcomes: dict[str, str] = Field(default_factory=dict)
     scheduler_delay: int = 1
     post_failure_pool_success: bool = False
     sim_time: str = "2026-10-09T00:45:00+00:00"
@@ -126,7 +129,9 @@ class FakeAirflowState(BaseModel):
             if ti is None:
                 continue
             if behavior == "success":
-                ti.update(state="success", try_number=prior["try_number"] + 1, start_date=stamp, end_date=stamp)
+                outcome = self.clear_task_outcomes.get(task_id, "success")
+                ti.update(state=outcome, try_number=prior["try_number"] + 1, start_date=stamp,
+                          end_date=None if outcome == "running" else stamp)
             elif behavior == "running":
                 ti.update(state="running", try_number=prior["try_number"] + 1, start_date=stamp)
             elif prior["state"] == "failed":  # fail_again: the primary fails on a new try
@@ -136,11 +141,16 @@ class FakeAirflowState(BaseModel):
                 self.logs.append({"dag_id": dag_id, "dag_run_id": dag_run_id, "task_id": task_id,
                                   "map_index": int(map_index), "try_number": new_try,
                                   "content": old.replace("attempt 1", f"attempt {new_try}")})
-            else:
-                ti.update(state="upstream_failed", end_date=stamp)
+            else:  # real Airflow stamps a cascaded upstream_failed instance with start = end (2.10.5 and 3.3.2)
+                ti.update(state="upstream_failed", start_date=stamp, end_date=stamp)
         if run is not None:
-            run.update(state={"success": "success", "running": "running"}.get(behavior, "failed"),
-                       end_date=None if behavior == "running" else stamp)
+            run_state = {"success": "success", "running": "running"}.get(behavior, "failed")
+            outcomes = set(self.clear_task_outcomes.values()) if behavior == "success" else set()
+            if "failed" in outcomes:
+                run_state = "failed"
+            elif "running" in outcomes:
+                run_state = "running"
+            run.update(state=run_state, end_date=None if run_state == "running" else stamp)
         if behavior == "fail_again" and self.post_failure_pool_success:
             later = self._tick_time(offset_seconds=-30)
             self.task_instances.append({

@@ -132,6 +132,18 @@ The dummy marker appeared in no response the read account could get.
 - **3.2, pools: skipped.** They are readable, but pool numbers describe the pool now, not at the moment of the failure, and a full pool makes tasks wait rather than fail. They would look relevant without proving anything. The task settings that matter (pool, retries, timeout) are already read.
 - **3.3, connection and variable existence checks: dropped.** The read account stays Viewer. Reading variables, even one by name, returns its value on both versions, so a name-only check would still send secrets to the agent. The card instead quotes the connection or variable name from the log line and links to Airflow's Connections or Variables page, where the person's own login decides what they can see.
 
+## Declared check tasks on real Airflow (2026-10-16)
+
+SPEC L9a was validated end to end on both versions: the real agent, LIVE against the local throwaway Airflow, declared a check task covering `load`, diagnosed `load`'s failure, approved the plan and verified. A temporary DAG file (never committed) defined three DAGs, `extract → load (fails once) → [publish, validate]`, where `validate` succeeds, always raises, or has `trigger_rule="all_skipped"`. Results: [`demo/live_test/results/check_tasks_2026-10-16.json`](../demo/live_test/results/check_tasks_2026-10-16.json).
+
+| `validate` | In the plan | Before the clear → after (real Airflow, same on 2.10.5 and 3.3.2) | Verification |
+|---|---|---|---|
+| succeeds | load, publish, validate | upstream_failed, try 0 → success, try 1 | VERIFIED, STATE_AND_DATA_CHECKS |
+| always raises | load, publish, validate | upstream_failed, try 0 → failed, try 1 | RECOVERY_FAILED |
+| skipped by its trigger rule | load, publish | skipped, try 0 → skipped, try 0 (never cleared or rerun) | INCONCLUSIVE, STATE_ONLY |
+
+On both versions exactly three real clears were sent and the audit chain verified. What real Airflow showed, now mirrored by the fake: an instance that never ran (upstream_failed, or skipped by its trigger rule) has try number 0 and a start time equal to its end time; a skip by trigger rule does not raise the try number, so the agent recognises "skipped" before asking whether the check ran again.
+
 ## Fake Airflow vs real Airflow
 
 Comparing the FAKE AIRFLOW (DEMO) responses with the recorded 2.10.5 responses:
