@@ -110,6 +110,28 @@ Run this only against the local, throwaway Airflow, as the operator, from the Ai
 
 Anything allowed beyond step 1 means the write role is broader than the agent needs. Narrow it as described above.
 
+## What the read account can see (read probe, 2026-10-16)
+
+Before V2-A part 2 we checked what the agent's **read** account can read, on both versions. GET requests only, as `triage_reader`; we recorded the status and the field names, never values. A dummy variable and connection (the marker `dummy-not-a-secret`, no real secret) were created first with the Airflow CLI inside the throwaway container, to see whether values would be visible. Raw results: [`demo/live_test/results/read_probe_2026-10-16.json`](../demo/live_test/results/read_probe_2026-10-16.json).
+
+| Read as the read account | 2.10.5 (Viewer) | 3.3.2 (viewer) |
+|---|---|---|
+| DAG details, including `fileloc` (the file that defines the DAG) | 200 | 200 |
+| DAG source (`GET /dagSources/<file_token>` on v1, `/dagSources/<dag_id>` on v2) | 200, **the DAG's own file only** | 200, same |
+| Pools, list and one pool (slots, running, queued, ...) | 200 | 200 |
+| Task settings (pool, retries, timeout, ...; already used) | 200 | 200 |
+| Connections, list or one by name | **403** | **403** |
+| Variables, list or one by name | **403** | **403** |
+| Airflow config | **403** | **403** |
+
+The dummy marker appeared in no response the read account could get.
+
+**What was decided from it (2026-10-16):**
+
+- **3.1, the failing line from the DAG code: go.** No permission change is needed. Airflow serves only the file that defines the DAG; code in a helper module it imports is never shown, and the card says so.
+- **3.2, pools: skipped.** They are readable, but pool numbers describe the pool now, not at the moment of the failure, and a full pool makes tasks wait rather than fail. They would look relevant without proving anything. The task settings that matter (pool, retries, timeout) are already read.
+- **3.3, connection and variable existence checks: dropped.** The read account stays Viewer. Reading variables, even one by name, returns its value on both versions, so a name-only check would still send secrets to the agent. The card instead quotes the connection or variable name from the log line and links to Airflow's Connections or Variables page, where the person's own login decides what they can see.
+
 ## Fake Airflow vs real Airflow
 
 Comparing the FAKE AIRFLOW (DEMO) responses with the recorded 2.10.5 responses:

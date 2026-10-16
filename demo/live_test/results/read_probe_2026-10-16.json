@@ -1,0 +1,137 @@
+{
+  "probe": "read access of the agent's READ account (V2-A part 2, items 3.1-3.3)",
+  "date": "2026-10-16",
+  "where": "local throwaway Airflow on 127.0.0.1 (demo/live_test compose files), torn down afterwards",
+  "account": {
+    "2.10.5": "triage_reader, FAB role Viewer",
+    "3.3.2": "triage_reader, SimpleAuthManager role viewer"
+  },
+  "method": "GET requests only, as the read account. Recorded: HTTP status, the field NAMES of each response, and yes/no facts; never values. A dummy variable (probe_var) and a dummy connection (probe_conn), both holding the marker string 'dummy-not-a-secret', were created with the Airflow CLI inside the throwaway container first; dummy_secret_visible says whether that marker appeared in a response.",
+  "results": {
+    "2.10.5": {
+      "dag_details": {
+        "status": 200,
+        "has_fileloc": true,
+        "has_file_token": true,
+        "fileloc_is_dag_file": true
+      },
+      "pools": {
+        "status": 200,
+        "shape": {
+          "pools": "list[1] of keys ['deferred_slots', 'description', 'include_deferred', 'name', 'occupied_slots', 'open_slots', 'queued_slots', 'running_slots', 'scheduled_slots', 'slots']",
+          "total_entries": "int"
+        },
+        "dummy_secret_visible": false
+      },
+      "pool_default": {
+        "status": 200,
+        "shape": {
+          "deferred_slots": "int",
+          "description": "str",
+          "include_deferred": "bool",
+          "name": "str",
+          "occupied_slots": "int",
+          "open_slots": "int",
+          "queued_slots": "int",
+          "running_slots": "int",
+          "scheduled_slots": "int",
+          "slots": "int"
+        },
+        "dummy_secret_visible": false
+      },
+      "dag_source": {
+        "status": 200,
+        "lines": 21,
+        "is_the_dag_file": true,
+        "includes_imported_module_body": false
+      },
+      "connections": {
+        "status": 403
+      },
+      "connection_one": {
+        "status": 403
+      },
+      "variables": {
+        "status": 403
+      },
+      "variable_one": {
+        "status": 403
+      },
+      "config": {
+        "status": 403
+      },
+      "tasks": {
+        "status": 200,
+        "shape": {
+          "tasks": "list[3] of keys ['class_ref', 'depends_on_past', 'doc_md', 'downstream_task_ids', 'end_date', 'execution_timeout', 'extra_links', 'is_mapped', 'operator_name', 'owner', 'params', 'pool', 'pool_slots', 'priority_weight', 'queue', 'retries', 'retry_delay', 'retry_exponential_backoff', 'start_date', 'task_display_name', 'task_id', 'template_fields', 'trigger_rule', 'ui_color', 'ui_fgcolor', 'wait_for_downstream', 'weight_rule']",
+          "total_entries": "int"
+        },
+        "dummy_secret_visible": false
+      },
+      "teardown_clean": true
+    },
+    "3.3.2": {
+      "dag_details": {
+        "status": 200,
+        "has_fileloc": true,
+        "has_file_token": true,
+        "fileloc_is_dag_file": true
+      },
+      "pools": {
+        "status": 200,
+        "shape": {
+          "pools": "list[1] of keys ['deferred_slots', 'description', 'include_deferred', 'name', 'occupied_slots', 'open_slots', 'queued_slots', 'running_slots', 'scheduled_slots', 'slots', 'team_name']",
+          "total_entries": "int"
+        },
+        "dummy_secret_visible": false
+      },
+      "pool_default": {
+        "status": 200,
+        "shape": {
+          "name": "str",
+          "slots": "int",
+          "description": "str",
+          "include_deferred": "bool",
+          "occupied_slots": "int",
+          "running_slots": "int",
+          "queued_slots": "int",
+          "scheduled_slots": "int",
+          "open_slots": "int",
+          "deferred_slots": "int",
+          "team_name": "NoneType"
+        },
+        "dummy_secret_visible": false
+      },
+      "dag_source": {
+        "status": 200,
+        "lines": 21,
+        "is_the_dag_file": true,
+        "includes_imported_module_body": false
+      },
+      "connections": {
+        "status": 403
+      },
+      "connection_one": {
+        "status": 403
+      },
+      "variables": {
+        "status": 403
+      },
+      "variable_one": {
+        "status": 403
+      },
+      "config": {
+        "status": 403
+      },
+      "tasks": {
+        "status": 200,
+        "shape": {
+          "tasks": "list[3] of keys ['class_ref', 'depends_on_past', 'doc_md', 'downstream_task_ids', 'end_date', 'execution_timeout', 'extra_links', 'is_mapped', 'operator_name', 'owner', 'params', 'pool', 'pool_slots', 'priority_weight', 'queue', 'retries', 'retry_delay', 'retry_exponential_backoff', 'start_date', 'task_display_name', 'task_id', 'template_fields', 'trigger_rule', 'ui_color', 'ui_fgcolor', 'wait_for_downstream', 'weight_rule']",
+          "total_entries": "int"
+        },
+        "dummy_secret_visible": false
+      },
+      "teardown_clean": true
+    }
+  }
+}
