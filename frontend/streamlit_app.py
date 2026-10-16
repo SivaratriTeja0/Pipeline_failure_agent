@@ -19,6 +19,7 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ui_kit as ui  # noqa: E402
 from api_client import ApiError, TriageApi, version_warning  # noqa: E402
+from check_view import CHECK_CAVEAT_TEXT, check_caveat_line, declared_check_rows  # noqa: E402
 from report_export import incident_markdown  # noqa: E402
 from status_view import DRY_RUN_HINT, resolved_count, split_attention  # noqa: E402
 
@@ -649,6 +650,7 @@ def page_pipelines(api: TriageApi) -> None:
                    ("Task policies", f"{len(p.get('task_policies') or {})} task(s)"),
                    ("Healing setting", f"{status}: {detail}")])
             declarations_summary(p)
+            check_declarations_summary(p)
             with st.expander(f"Details · healing setting: {status}"):
                 policies, capabilities, raw = st.tabs(["Task policies", "Capabilities", "Raw registration"])
                 with policies:
@@ -688,6 +690,80 @@ def declarations_summary(p: dict[str, Any]) -> None:
                        icon=":material/schedule:")
         else:
             st.caption(f":material/verified: {line}")
+
+
+def check_declarations_summary(p: dict[str, Any]) -> None:
+    """SPEC L9a on the Pipelines page: each declared check task, what it covers, who declared it and until when."""
+    for d in p.get("check_declarations") or []:
+        who = d.get("reconfirmed_by") or d["declared_by"]
+        when = _day(d.get("reconfirmed_at") or d["declared_at"])
+        line = (f"**{d['task_id']}**: declared check task covering {', '.join(d['covered_task_ids'])}, by {who} on "
+                f"{when}, valid until {_day(d['expires_at'])}. {CHECK_CAVEAT_TEXT}.")
+        if d["valid"]:
+            st.caption(f":material/rule: {line}")
+        else:
+            st.caption(f":material/block: {line} **No longer counts:** {d['reason']}.")
+
+
+def declared_checks_panel(result: dict[str, Any]) -> None:
+    rows = declared_check_rows(result)
+    if not rows:
+        return
+    ui.section("Declared check tasks", "rule", "owner-declared checks of the data the fix re-ran")
+    st.dataframe(rows, width="stretch", hide_index=True)
+    st.caption(check_caveat_line())
+
+
+CHECK_DECLARATION_HELP = (
+    "Declare a **check task** only if all three are true: it **checks the data written by the tasks it covers**, "
+    "it **writes nothing** to any target, and it **fails when the check fails**. The covered tasks must be upstream "
+    "of it in the DAG. After a fix re-runs a covered task, the agent then counts the fix as verified only if this "
+    "check ran again and passed; if it fails, the fix did not work. A passing check does not prove the data is "
+    "correct. A declaration never makes anything run and never changes a plan.")
+
+
+def check_declarations_card(api: TriageApi, current: dict[str, Any]) -> None:
+    """SPEC L9a: declare, re-confirm or revoke a check task (HUMAN ENGINEER or ADMIN; the server records who and
+    when)."""
+    pipeline_id = current["pipeline_id"]
+    with ui.card("check-declarations"):
+        ui.section("Declared check tasks", "rule", "only tasks whose policy says they write nothing")
+        st.markdown(CHECK_DECLARATION_HELP)
+        policies = current.get("task_policies") or {}
+        candidates = sorted(t for t, p in policies.items() if p.get("write_mode") == "none")
+        if not candidates:
+            st.caption("No task's policy says it writes nothing (write mode none), so none can be a check task.")
+            return
+        existing = {d["task_id"]: d for d in current.get("check_declarations") or []}
+        task = st.selectbox("Check task", candidates, key=f"check-task-{pipeline_id}")
+        base = f"/pipelines/{pipeline_id}/tasks/{task}/check-declaration"
+        if task in existing:
+            check_declarations_summary({"check_declarations": [existing[task]]})
+        with st.form(f"check-declare-{pipeline_id}-{task}", border=False):
+            covered = st.multiselect("Tasks it checks (must be upstream of it)",
+                                     sorted(t for t in policies if t != task))
+            checks = st.checkbox("It checks the data these tasks write")
+            nothing = st.checkbox("It writes nothing to any target")
+            fails = st.checkbox("It fails when the check fails")
+            if st.form_submit_button("Declare" if task not in existing else "Declare again", type="primary"):
+                if not covered:
+                    st.error("Choose at least one task it checks.")
+                elif not (checks and nothing and fails):
+                    st.error("All three statements must be true. If you don't know, don't declare.")
+                elif call(api.post, base, {"covered_task_ids": covered, "checks_covered_data": True,
+                                            "writes_nothing": True, "fails_when_check_fails": True}):
+                    st.success(f"Declared {task} as a check task. No plan was changed.")
+        if task in existing and existing[task].get("revoked_at") is None:
+            a, b = st.columns(2)
+            if a.button("Re-confirm", key=f"check-reconfirm-{pipeline_id}-{task}", icon=":material/autorenew:"):
+                if call(api.post, base + "/reconfirm", {}):
+                    st.success("Re-confirmed.")
+            reason = b.text_input("Reason to revoke", key=f"check-revoke-reason-{pipeline_id}-{task}")
+            if b.button("Revoke", key=f"check-revoke-{pipeline_id}-{task}", icon=":material/cancel:"):
+                if not reason.strip():
+                    st.error("Give a reason.")
+                elif call(api.post, base + "/revoke", {"reason": reason}):
+                    st.success("Revoked. Verification no longer uses it.")
 
 
 DECLARATION_HELP = (
@@ -822,6 +898,7 @@ def page_register(api: TriageApi) -> None:
     if current:
         with form_col:
             declarations_card(api, current)
+            check_declarations_card(api, current)
 
 
 def _failure_template(pipeline_id: str) -> str:
@@ -946,6 +1023,7 @@ def remediation_panel(api: TriageApi, view: dict[str, Any], may_approve: bool, a
                 st.markdown(f"- {p['description']}")
             st.info(f"**Not reversible.** {plan['rollback_description']}", icon=":material/undo:")
         if plan.get("verification_result"):
+            declared_checks_panel(plan["verification_result"])
             with st.expander("Verification result"):
                 st.json(plan["verification_result"])
 
