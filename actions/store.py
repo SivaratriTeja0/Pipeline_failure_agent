@@ -21,6 +21,7 @@ from core.models.events import PipelineFailureEvent
 from core.models.evidence import EvidenceItem
 from core.models.pipeline import PipelineRegistration, strictest_registration
 from core.models.remediation import ApprovalRecord, RemediationPlan, compute_plan_hash
+from core.safety.check_declaration import CheckTaskDeclaration
 from core.safety.declaration import IdempotencyDeclaration
 from core.taxonomy.categories import FailureCategory
 
@@ -131,6 +132,16 @@ class HealingStore(ABC):
     @abstractmethod
     def declarations_for(self, pipeline_id: str) -> list[IdempotencyDeclaration]: ...
 
+    # ---------------------------------------------------------------- declared check tasks (SPEC L9a)
+    @abstractmethod
+    def get_check_declaration(self, pipeline_id: str, task_id: str) -> CheckTaskDeclaration | None: ...
+
+    @abstractmethod
+    def save_check_declaration(self, declaration: CheckTaskDeclaration) -> None: ...
+
+    @abstractmethod
+    def check_declarations_for(self, pipeline_id: str) -> list[CheckTaskDeclaration]: ...
+
     # ---------------------------------------------------------------- pipeline registrations (current)
     @abstractmethod
     def save_registration(self, registration: PipelineRegistration) -> None:
@@ -193,6 +204,7 @@ class InMemoryHealingStore(HealingStore):
         self._idempotency_keys: set[str] = set()
         self._halted = False
         self._declarations: dict[tuple[str, str], IdempotencyDeclaration] = {}
+        self._check_declarations: dict[tuple[str, str], CheckTaskDeclaration] = {}
         self._registrations: dict[str, PipelineRegistration] = {}
 
     def save_registration(self, registration: PipelineRegistration) -> None:
@@ -323,6 +335,19 @@ class InMemoryHealingStore(HealingStore):
     def declarations_for(self, pipeline_id: str) -> list[IdempotencyDeclaration]:
         with self._lock:
             return sorted((d for (p, _), d in self._declarations.items() if p == pipeline_id), key=lambda d: d.task_id)
+
+    def get_check_declaration(self, pipeline_id: str, task_id: str) -> CheckTaskDeclaration | None:
+        with self._lock:
+            return self._check_declarations.get((pipeline_id, task_id))
+
+    def save_check_declaration(self, declaration: CheckTaskDeclaration) -> None:
+        with self._lock:
+            self._check_declarations[(declaration.pipeline_id, declaration.task_id)] = declaration
+
+    def check_declarations_for(self, pipeline_id: str) -> list[CheckTaskDeclaration]:
+        with self._lock:
+            return sorted((d for (p, _), d in self._check_declarations.items() if p == pipeline_id),
+                          key=lambda d: d.task_id)
 
     def is_halted(self) -> bool:
         with self._lock:

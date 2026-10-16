@@ -203,6 +203,17 @@ class IdempotencyDeclarationRow(Base):
     data: Mapped[dict] = mapped_column(JSON)
 
 
+class CheckTaskDeclarationRow(Base):
+    """The current declared check task of one task (SPEC L9a). Its history is in the hash-chained audit log; this
+    row is the state verification reads when it is used."""
+
+    __tablename__ = "check_task_declarations"
+
+    pipeline_id: Mapped[str] = mapped_column(String(250), primary_key=True)
+    task_id: Mapped[str] = mapped_column(String(250), primary_key=True)
+    data: Mapped[dict] = mapped_column(JSON)
+
+
 class SolutionCardRow(Base):
     """Solution cards (Phase 7, X3), one per investigation cycle. Read models only."""
 

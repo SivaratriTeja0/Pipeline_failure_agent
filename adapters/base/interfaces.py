@@ -47,6 +47,11 @@ class PipelineAdapter(ABC):
         """Observed run state for deterministic action selection. None = not supported."""
         return None
 
+    def task_graph(self, pipeline_id: str) -> dict[str, list[str]] | None:
+        """Each task's direct upstream task ids, from the platform's own pipeline graph (read-only). Used to check
+        a declared check task (SPEC L9a). None = not supported or unreadable."""
+        return None
+
     def next_scheduled_run(self, pipeline_id: str) -> datetime | None:
         """When the platform will next start a scheduled run of the pipeline, if it says (read-only).
         None = unscheduled, paused, unreadable, or not supported. Shown on manual-fix cards as an alternative to a

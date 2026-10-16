@@ -199,6 +199,18 @@ class AirflowAdapter(PipelineAdapter):
 
     # ------------------------------------------------------------------ run snapshot (selector input)
 
+    def task_graph(self, pipeline_id: str) -> dict[str, list[str]] | None:
+        """Each task's direct upstream task ids, from the DAG's own graph (GET tasks). None if unreadable."""
+        try:
+            tasks = self._client.get_tasks(pipeline_id)
+        except AdapterError:
+            return None
+        graph: dict[str, list[str]] = {t.task_id: [] for t in tasks}
+        for t in tasks:
+            for child in t.downstream_task_ids:
+                graph.setdefault(child, []).append(t.task_id)
+        return {task: sorted(parents) for task, parents in graph.items()}
+
     def get_run_snapshot(self, pipeline_id: str, execution_id: str) -> RunSnapshot:
         """Raises AdapterError if anything cannot be read; callers must treat that as unreadable."""
         run = self._client.get_dag_run(pipeline_id, execution_id)

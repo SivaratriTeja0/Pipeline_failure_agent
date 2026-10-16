@@ -31,6 +31,7 @@ from core.models.evidence import EvidenceItem
 from core.models.guided import AirflowConnectionView, SolutionCard
 from core.models.pipeline import PipelineRegistration
 from core.models.remediation import ApprovalRecord, RemediationPlan, compute_plan_hash
+from core.safety.check_declaration import CheckTaskDeclaration
 from core.safety.declaration import IdempotencyDeclaration
 from core.models.report import UniversalTriageReport
 from core.remediation.audit import AuditStore
@@ -40,6 +41,7 @@ from database.models import (
     ApprovalRow,
     AuditRow,
     Base,
+    CheckTaskDeclarationRow,
     CredentialRow,
     EvidenceRow,
     ExecutionRow,
@@ -347,6 +349,28 @@ class SqlHealingStore(HealingStore):
             rows = s.scalars(select(IdempotencyDeclarationRow).where(IdempotencyDeclarationRow.pipeline_id == pipeline_id)
                              .order_by(IdempotencyDeclarationRow.task_id))
             return [IdempotencyDeclaration.model_validate(r.data) for r in rows]
+
+    # declared check tasks (SPEC L9a)
+    def get_check_declaration(self, pipeline_id: str, task_id: str) -> CheckTaskDeclaration | None:
+        with self._db.session() as s:
+            row = s.get(CheckTaskDeclarationRow, (pipeline_id, task_id))
+            return None if row is None else CheckTaskDeclaration.model_validate(row.data)
+
+    def save_check_declaration(self, declaration: CheckTaskDeclaration) -> None:
+        data = declaration.model_dump(mode="json")
+        with self._db.session() as s:
+            row = s.get(CheckTaskDeclarationRow, (declaration.pipeline_id, declaration.task_id))
+            if row is None:
+                s.add(CheckTaskDeclarationRow(pipeline_id=declaration.pipeline_id, task_id=declaration.task_id,
+                                              data=data))
+            else:
+                row.data = data
+
+    def check_declarations_for(self, pipeline_id: str) -> list[CheckTaskDeclaration]:
+        with self._db.session() as s:
+            rows = s.scalars(select(CheckTaskDeclarationRow).where(CheckTaskDeclarationRow.pipeline_id == pipeline_id)
+                             .order_by(CheckTaskDeclarationRow.task_id))
+            return [CheckTaskDeclaration.model_validate(r.data) for r in rows]
 
 
 # ----------------------------------------------------------------------------- audit

@@ -64,6 +64,7 @@ from core.remediation.audit import verify_audit_chain
 from core.remediation.outcome import ended_by_dry_run_only
 from core.remediation.progress import build_progress
 from core.remediation.solution_card import primary_action_for
+from core.safety.check_declaration import CheckTaskDeclaration, check_declaration_view
 from core.safety.declaration import DeclarationError, IdempotencyDeclaration, declaration_view
 from evaluation.feedback import feedback_accuracy, similar_incidents
 from security.auth import AuthProviderUnavailableError, LoginError, PasswordPolicyError, TokenAuthProvider
@@ -148,6 +149,18 @@ class FeedbackRequest(BaseModel):
     feedback_status: str = Field(pattern="^(CONFIRMED|INCORRECT|PARTIALLY_CORRECT)$")
     actual_root_cause: str | None = Field(default=None, max_length=2000)
     human_note: str | None = Field(default=None, max_length=2000)
+
+
+class CheckDeclarationRequest(BaseModel):
+    """SPEC L9a: every statement must be an explicit JSON true. Identity and time are never taken from the body:
+    unknown fields (declared_by, declared_at, ...) are ignored and logged."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    covered_task_ids: list[str] = Field(min_length=1, max_length=50)
+    checks_covered_data: StrictBool
+    writes_nothing: StrictBool
+    fails_when_check_fails: StrictBool
 
 
 class ReasonRequest(BaseModel):
@@ -491,9 +504,10 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
 
     @app.post("/pipelines/register", status_code=201)
     def register_pipeline(raw: dict[str, Any] = Body(...), principal: Principal = engineer) -> dict[str, Any]:
-        # SPEC F1: declarations are shown on GET /pipelines/{id} but can never be set or changed here; the view
-        # a client sends back is dropped, never stored.
+        # SPEC F1 and L9a: declarations are shown on GET /pipelines/{id} but can never be set or changed here; the
+        # view a client sends back is dropped, never stored.
         raw.pop("idempotency_declarations", None)
+        raw.pop("check_declarations", None)
         try:
             body = PipelineRegistration.model_validate(raw)
         except ValidationError as exc:
@@ -538,7 +552,10 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         now, ttl = c.clock(), c.settings.idempotency_declaration_days
         views = {d.task_id: declaration_view(d, reg.policy_for(d.task_id), now=now, ttl_days=ttl)
                  for d in c.store.declarations_for(reg.pipeline_id)}
-        return {**reg.model_dump(mode="json"), "idempotency_declarations": views}
+        checks = [check_declaration_view(d, reg.task_policies.get(d.task_id), now=now,
+                                         ttl_days=c.settings.check_declaration_days)
+                  for d in c.store.check_declarations_for(reg.pipeline_id)]
+        return {**reg.model_dump(mode="json"), "idempotency_declarations": views, "check_declarations": checks}
 
     @app.get("/pipelines")
     def list_pipelines(principal: Principal = reader) -> list[dict[str, Any]]:
@@ -552,6 +569,45 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         return {"pipeline_id": reg.pipeline_id, "task_id": declaration.task_id,
                 **declaration_view(declaration, reg.policy_for(declaration.task_id), now=c.clock(),
                                    ttl_days=c.settings.idempotency_declaration_days)}
+
+    def check_response(reg: PipelineRegistration, declaration: CheckTaskDeclaration) -> dict[str, Any]:
+        return {"pipeline_id": reg.pipeline_id,
+                **check_declaration_view(declaration, reg.task_policies.get(declaration.task_id), now=c.clock(),
+                                         ttl_days=c.settings.check_declaration_days)}
+
+    @app.post("/pipelines/{pipeline_id}/tasks/{task_id}/check-declaration", status_code=201)
+    def declare_check_task(pipeline_id: str, task_id: str, raw: dict[str, Any] = Body(...),
+                           principal: Principal = human_engineer) -> dict[str, Any]:
+        reg = registration(pipeline_id)
+        ignored = sorted(set(raw) - set(CheckDeclarationRequest.model_fields))
+        if ignored:  # identity or time in a body is never used (SPEC L9a, as F1 and L5)
+            _log.warning("check_declaration_body_fields_ignored",
+                         extra={"fields": ignored, "principal": principal.principal_id})
+        try:
+            body = CheckDeclarationRequest.model_validate(raw)
+        except ValidationError as exc:
+            raise RequestValidationError(exc.errors()) from exc
+        with c.lock:
+            declaration = orchestrator_for(reg).declare_check_task(
+                pipeline_id, task_id, reg, principal, covered_task_ids=body.covered_task_ids,
+                checks_covered_data=body.checks_covered_data, writes_nothing=body.writes_nothing,
+                fails_when_check_fails=body.fails_when_check_fails)
+        return check_response(reg, declaration)
+
+    @app.post("/pipelines/{pipeline_id}/tasks/{task_id}/check-declaration/reconfirm")
+    def reconfirm_check_task(pipeline_id: str, task_id: str, principal: Principal = human_engineer) -> dict[str, Any]:
+        reg = registration(pipeline_id)
+        with c.lock:
+            declaration = orchestrator_for(reg).reconfirm_check_task(pipeline_id, task_id, reg, principal)
+        return check_response(reg, declaration)
+
+    @app.post("/pipelines/{pipeline_id}/tasks/{task_id}/check-declaration/revoke")
+    def revoke_check_task(pipeline_id: str, task_id: str, body: ReasonRequest,
+                          principal: Principal = human_engineer) -> dict[str, Any]:
+        reg = registration(pipeline_id)
+        with c.lock:
+            declaration = orchestrator_for(reg).revoke_check_task(pipeline_id, task_id, principal, body.reason)
+        return check_response(reg, declaration)
 
     @app.post("/pipelines/{pipeline_id}/tasks/{task_id}/idempotency-declaration", status_code=201)
     def declare_idempotency(pipeline_id: str, task_id: str, raw: dict[str, Any] = Body(...),

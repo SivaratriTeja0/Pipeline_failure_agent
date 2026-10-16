@@ -77,6 +77,7 @@ from core.models.pipeline import (
     registration_narrowed,
     registration_stale,
 )
+from core.models.policy import TaskExecutionPolicy
 from core.models.reads import ReadRequest, ReadStatus
 from core.models.report import UniversalTriageReport
 from core.taxonomy.categories import FailureCategory
@@ -85,6 +86,7 @@ from core.remediation.conditions import current_conditions, describe_changes
 from core.remediation.fix_confirmation import FixCheck, FixVerdict, assess_fix
 from core.remediation.outcome import ended_by_dry_run_only
 from core.remediation.selector import FAILED, action_signature
+from core.safety.check_declaration import CheckTaskDeclaration, check_task_refusal, graph_refusal
 from core.safety.declaration import (
     DECLARATION_CONDITION_PREFIX,
     DeclarationError,
@@ -714,6 +716,93 @@ class HealingOrchestrator:
         self.store.save_declaration(updated)
         self._record_declaration(AuditEventType.IDEMPOTENCY_REVOKED, updated, principal, reason=reason.strip()[:500])
         self._void_plans_using(pipeline_id, task_id, principal, "revoked")
+        return updated
+
+    # ------------------------------------------------------------------ declared check tasks (SPEC L9a)
+
+    def _declared_checks(self, pipeline_id: str) -> list[tuple[CheckTaskDeclaration, TaskExecutionPolicy | None]]:
+        """For verification: each check-task declaration with the check task's CURRENT policy, as they stand now."""
+        registration = self.store.current_registration(pipeline_id)
+        return [(d, registration.task_policies.get(d.task_id) if registration is not None else None)
+                for d in self.store.check_declarations_for(pipeline_id)]
+
+    def _require_check_declarer(self, principal: Principal | None) -> Principal:
+        if (principal is None or principal.principal_type is not PrincipalType.HUMAN
+                or not (principal.has_role(Role.ENGINEER) or principal.has_role(Role.ADMIN))):
+            raise ForbiddenError("only a HUMAN ENGINEER or ADMIN can declare, re-confirm or revoke a check task")
+        return principal
+
+    def _check_refusal(self, pipeline_id: str, task_id: str, covered: list[str],
+                       registration: PipelineRegistration) -> str | None:
+        refusal = check_task_refusal(registration.task_policies.get(task_id))
+        if refusal is not None:
+            return refusal
+        return graph_refusal(task_id, covered, self._adapter.task_graph(pipeline_id))  # GET only
+
+    def _record_check(self, event_type: AuditEventType, declaration: CheckTaskDeclaration, principal: Principal,
+                      **extra: object) -> None:
+        self.audit.record(
+            incident_id=f"pipeline:{declaration.pipeline_id}", actor=principal.audit_actor, event_type=event_type,
+            payload={"task_id": declaration.task_id, "covered_task_ids": list(declaration.covered_task_ids),
+                     "principal": principal.principal_id, "policy_digest": declaration.policy_digest,
+                     "declared_by": declaration.declared_by, "declared_at": declaration.declared_at.isoformat(),
+                     "valid_from": declaration.valid_from.isoformat(),
+                     "expires_at": declaration.expires_at(self.settings.check_declaration_days).isoformat(),
+                     **extra})
+
+    def declare_check_task(self, pipeline_id: str, task_id: str, registration: PipelineRegistration,
+                           principal: Principal | None, *, covered_task_ids: list[str], checks_covered_data: bool,
+                           writes_nothing: bool, fails_when_check_fails: bool) -> CheckTaskDeclaration:
+        """SPEC L9a: declarer and time come from the authenticated principal and the server clock only. A check-task
+        declaration never touches a plan: it is not in any plan or hash and voids nothing."""
+        principal = self._require_check_declarer(principal)
+        covered = list(dict.fromkeys(covered_task_ids))
+        try:
+            declaration = CheckTaskDeclaration(
+                pipeline_id=pipeline_id, task_id=task_id, covered_task_ids=covered,
+                declared_by=principal.principal_id, declared_at=self._clock(),
+                policy_digest=policy_digest(registration.policy_for(task_id)),
+                checks_covered_data=checks_covered_data, writes_nothing=writes_nothing,
+                fails_when_check_fails=fails_when_check_fails)
+        except ValueError as exc:
+            raise DeclarationError(str(exc)) from exc
+        refusal = self._check_refusal(pipeline_id, task_id, covered, registration)
+        if refusal is not None:
+            raise DeclarationError(refusal)
+        self.store.save_check_declaration(declaration)
+        self._record_check(AuditEventType.CHECK_TASK_DECLARED, declaration, principal)
+        return declaration
+
+    def reconfirm_check_task(self, pipeline_id: str, task_id: str, registration: PipelineRegistration,
+                             principal: Principal | None) -> CheckTaskDeclaration:
+        principal = self._require_check_declarer(principal)
+        current = self.store.get_check_declaration(pipeline_id, task_id)
+        if current is None or current.revoked_at is not None:
+            raise DeclarationError(f"task {task_id} has no active check-task declaration to re-confirm; declare it "
+                                   "instead")
+        if current.policy_digest != policy_digest(registration.policy_for(task_id)):
+            raise DeclarationError("the check task's safety-relevant policy fields changed since it was declared; "
+                                   "declare it again instead")
+        refusal = self._check_refusal(pipeline_id, task_id, current.covered_task_ids, registration)
+        if refusal is not None:
+            raise DeclarationError(refusal)
+        updated = current.model_copy(update={"reconfirmed_at": self._clock(), "reconfirmed_by": principal.principal_id})
+        self.store.save_check_declaration(updated)
+        self._record_check(AuditEventType.CHECK_TASK_RECONFIRMED, updated, principal)
+        return updated
+
+    def revoke_check_task(self, pipeline_id: str, task_id: str, principal: Principal | None,
+                          reason: str) -> CheckTaskDeclaration:
+        principal = self._require_check_declarer(principal)
+        if not reason or not reason.strip():
+            raise DeclarationError("a reason is required to revoke a check-task declaration")
+        current = self.store.get_check_declaration(pipeline_id, task_id)
+        if current is None or current.revoked_at is not None:
+            raise DeclarationError(f"task {task_id} has no active check-task declaration to revoke")
+        updated = current.model_copy(update={"revoked_at": self._clock(), "revoked_by": principal.principal_id,
+                                             "revoke_reason": reason.strip()[:500]})
+        self.store.save_check_declaration(updated)
+        self._record_check(AuditEventType.CHECK_TASK_REVOKED, updated, principal, reason=reason.strip()[:500])
         return updated
 
     def registration_changed(self, old: PipelineRegistration | None, new: PipelineRegistration,

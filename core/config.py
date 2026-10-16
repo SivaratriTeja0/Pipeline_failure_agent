@@ -81,6 +81,7 @@ class Settings(BaseModel):
     max_healing_cycles: int = Field(default=2, ge=1)
     approval_ttl_minutes: int = Field(default=60, ge=1)
     idempotency_declaration_days: int = Field(default=90, ge=1)  # SPEC F1: owner declarations expire after this
+    check_declaration_days: int = Field(default=90, ge=1)  # SPEC L9a: declared check tasks expire after this
     session_ttl_minutes: int = Field(default=480, ge=1)  # password sign-in sessions
     high_risk_approvals: int = Field(default=2, ge=2)
     max_tasks_cleared: int = Field(default=25, ge=1)
@@ -132,6 +133,7 @@ class Settings(BaseModel):
             approval_ttl_minutes=_int(e.get("APPROVAL_TTL_MINUTES"), 60, "APPROVAL_TTL_MINUTES"),
             idempotency_declaration_days=_int(e.get("IDEMPOTENCY_DECLARATION_DAYS"), 90,
                                               "IDEMPOTENCY_DECLARATION_DAYS"),
+            check_declaration_days=_int(e.get("CHECK_DECLARATION_DAYS"), 90, "CHECK_DECLARATION_DAYS"),
             session_ttl_minutes=_int(e.get("SESSION_TTL_MINUTES"), 480, "SESSION_TTL_MINUTES"),
             high_risk_approvals=_int(e.get("HIGH_RISK_APPROVALS"), 2, "HIGH_RISK_APPROVALS"),
             max_tasks_cleared=_int(e.get("MAX_TASKS_CLEARED"), 25, "MAX_TASKS_CLEARED"),
