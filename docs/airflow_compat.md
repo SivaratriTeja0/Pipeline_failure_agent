@@ -130,7 +130,9 @@ The dummy marker appeared in no response the read account could get.
 
 - **3.1, the failing line from the DAG code: go.** No permission change is needed. Airflow serves only the file that defines the DAG; code in a helper module it imports is never shown, and the card says so.
 - **3.2, pools: skipped.** They are readable, but pool numbers describe the pool now, not at the moment of the failure, and a full pool makes tasks wait rather than fail. They would look relevant without proving anything. The task settings that matter (pool, retries, timeout) are already read.
-- **3.3, connection and variable existence checks: dropped.** The read account stays Viewer. Reading variables, even one by name, returns its value on both versions, so a name-only check would still send secrets to the agent. The card instead quotes the connection or variable name from the log line and links to Airflow's Connections or Variables page, where the person's own login decides what they can see.
+- **3.3, connection and variable existence checks: dropped.** The read account stays Viewer. Reading variables, even one by name, returns its value on both versions, so a name-only check would still send secrets to the agent. The card instead quotes the connection or variable name from the log line and links to Airflow's Connections or Variables page, where the person's own login decides what they can see. Stage 4 of the V2-A prompt, which depended on widening the read account, is dropped from the plan.
+
+**V2-A part 2 status (2026-10-19):** done. 3.1 (SPEC Part H, I24) and 3.4 (SPEC L9a, I23) are built and were checked on real Airflow 2.10.5 and 3.3.2 (the two sections below); 3.2 is skipped and 3.3 dropped, as above; the read account is unchanged (Viewer).
 
 ## Declared check tasks on real Airflow (2026-10-16)
 
