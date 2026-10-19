@@ -192,6 +192,7 @@ DATABASE_URL=sqlite:///./triage.db
 MAX_LOG_BYTES= / MAX_EVIDENCE_BYTES= / MAX_LLM_INPUT_TOKENS=
 IDEMPOTENCY_DECLARATION_DAYS=90       # an owner idempotency declaration expires this long after it was made or re-confirmed (F1)
 CHECK_DECLARATION_DAYS=90             # a declared check task expires this long after it was made or re-confirmed (L9a)
+SEND_CODE_EXCERPT_TO_LLM=false        # send the scrubbed DAG-file excerpt (Part H) to the LLM; people always see it
 NOTIFY_SLACK_WEBHOOK_URL=
 
 Startup validation (fail fast): AUTH_PROVIDER=demo is refused when HEALING_EXECUTION_MODE=LIVE (see L5); LIVE requires HEALING_ENABLED=true, write credentials, and DEMO_MODE=false.
@@ -205,7 +206,9 @@ execution_id is the universal execution identifier; platform_run_id is the origi
 
 C2. EvidenceItem
 
-evidence_id, category, source, platform, timestamp?, execution_id, attempt_number?, description, value, raw_signal?, normalized_signal?, reliability, sensitivity, temporal_label, provenance, metadata
+evidence_id, category, source, platform, timestamp?, execution_id, attempt_number?, description, value, raw_signal?, normalized_signal?, reliability, sensitivity, temporal_label, provenance, metadata, content_kind
+
+content_kind: TEXT (default: logs, traces, states and every other item) | DAG_CODE_EXCERPT (Part H, failing line from the DAG file). A typed field, never a text convention.
 
 Categories: LOG, ERROR, STACK_TRACE, RUN_HISTORY, SCHEMA, DATA_QUALITY, ROW_COUNT, STATE, TRANSACTION, CODE_CHANGE, LINEAGE, UPSTREAM, DOWNSTREAM, INFRASTRUCTURE, CONFIGURATION, PERMISSION, NETWORK, RESOURCE, OTHER.
 reliability: HIGH | MEDIUM | LOW | UNKNOWN. Defaults: current platform error log HIGH; current state/transaction read HIGH; recent relevant commit MEDIUM/HIGH; old monitoring record LOW/MEDIUM; user-provided description or attestation MEDIUM.
@@ -408,7 +411,7 @@ PART G: DETERMINISTIC DIAGNOSTIC CONFIDENCE
 
 The LLM may lower confidence, never raise it. Store confidence_basis listing each condition passed or failed.
 
-HIGH: ≥2 supporting items from ≥2 categories; ≥1 HIGH-reliability item; no unresolved MEDIUM/HIGH contradiction; all supporting evidence CURRENT; no unavailable capability that would have tested the top rival hypothesis.
+HIGH: ≥2 supporting items from ≥2 categories; ≥1 HIGH-reliability item; no unresolved MEDIUM/HIGH contradiction; all supporting evidence CURRENT; no unavailable capability that would have tested the top rival hypothesis. A DAG_CODE_EXCERPT item (Part H) never counts toward these conditions: not as one of the items, not for a category, not as the HIGH-reliability item.
 MEDIUM: one HIGH or two MEDIUM supporting items; contradictions only LOW reliability.
 LOW: everything else, including any UNKNOWN root cause.
 
@@ -421,6 +424,15 @@ Primary vs symptoms: one primary failure per independent failed task; upstream_f
 Transient recovered: attempt 1 FAILED + attempt 2 SUCCESS → TRANSIENT_RECOVERED; preserve both attempts' evidence; remediation_class = NO_ACTION_REQUIRED. Never "retry again".
 DQ failures are not automatically bugs. Check rule, severity, affected rows, rejected records, target writes, downstream impact. "The DQ gate appears to have worked as designed" is a valid conclusion → NO_ACTION_REQUIRED when no target corruption and bad records were quarantined; otherwise manual. A declared check task (L9a) never supplies that evidence: when the failed task is a valid declared check task, the report says "a declared check task failed: <task>, covering <tasks>" and the diagnosis is steered to DATA_QUALITY, but the class stays MANUAL_FIX_REQUIRED unless the evidence above exists. A declared failed check never produces an AUTOMATABLE plan. Rerun safety, the class and eligibility are otherwise unchanged.
 Re-investigation: earlier-cycle evidence is retained and labeled HISTORICAL; each new cycle's evidence is CURRENT for that cycle.
+Failing line from the DAG file (read-only). When the failed attempt's log has a Python traceback, the adapter may read the file that defines the DAG and keep a short excerpt around the failing line as evidence (content_kind DAG_CODE_EXCERPT, category STACK_TRACE). Only the read client (GET only, the read account) is used: one GET for the DAG's details (its file location; on Airflow 2 also its file token and last-parsed time) and one for the file. On Airflow 3 the DAG version comes from the failed task instance already read. Only that file can be read: Airflow serves the DAG's own file and never a module it imports. The file is treated as text: decoded as strict UTF-8 and checked with ast.parse only, never imported or executed.
+- Which line. The traceback's frames are parsed up to a fixed cap (200 frames); a frame whose line number is not a positive integer is rejected. The excerpt is taken around the deepest frame whose file is the DAG's file (fileloc). When several frames are in the DAG's file, the deepest is shown and the label says so. When deeper frames are in another file (a library or a helper module), the label says "shows where the DAG file called <function> in <file name>". When no frame is in the DAG's file there is no excerpt, and the card says plainly: "The failing code is in <file name>, which Airflow does not show; only the DAG's own file can be read."
+- Which version and label. Airflow 2 serves the file as it is now and prints the source line under each frame; the excerpt's line is compared with it. Equal: "matches the line Python printed". Different: "differs from the line Python printed: the file may have changed since the failure", followed by "(Airflow last parsed it at <time>)" when Airflow reports a last-parsed time; such an item is MISMATCHED and never influences confidence. Airflow 3 prints no source line; it serves the source it stored for the DAG version recorded on the failed task instance, labelled "source stored for DAG version <N>", never "matches". If that version cannot be read there is no excerpt (no fallback to the latest). No label ever says the excerpt is the code that ran. Reliability is MEDIUM at most, and the item never counts toward the HIGH confidence conditions (Part G).
+- Limits (fixed in code). The excerpt is the line plus 5 lines either side: at most 11 lines and 2,000 bytes. Only the excerpt is stored, never the file. A file over 512 KB or 10,000 lines, not strict UTF-8, containing NUL bytes, rejected by ast.parse, or shorter than the frame's line number gives UNAVAILABLE with the reason (fail closed). A read failure or an unreadable file gives UNAVAILABLE and never stops the triage.
+- Secrets. Before anything else sees it, the excerpt is scrubbed by rules for code, on top of the Part M scrubber: values assigned to names that suggest a secret (password, secret, token, key, credential, dsn, conn and similar), including dictionary entries, headers, f-strings and environment-variable fallbacks; connection strings in URL or key=value form; long high-entropy and base64-like string literals. Scrubbing is heuristic: it cannot recognise every secret, which is one reason the model does not see code by default. If secrets make up most of the excerpt it is UNAVAILABLE ("the excerpt is mostly secret"). PII masking follows, then the prompt-injection scan, on the scrubbed text.
+- The LLM. The excerpt is sent to the model only when SEND_CODE_EXCERPT_TO_LLM=true (default false), only scrubbed, masked and delimited as untrusted evidence, and never when the injection scan flagged it. People see it on the card and the Evidence Explorer whether or not the model does.
+- Machine-readable, not a log. Rules that expect a log line or a traceback (the pre-classifier, the [triage] marker, the final error, transient and fix detection, cause-cleared evidence, the stack-trace reading) ignore DAG_CODE_EXCERPT items; code text can never satisfy them.
+- Display. The card, the Evidence Explorer (grouped as DAG code, apart from logs) and the downloaded report show the excerpt as inert plain text with the file name, line number and label. Nothing in it is rendered as markup or a link, or acted on. The card says where the error occurred; it never claims to know the fix.
+- Effect. It is evidence only. It never changes rerun safety, the class, the selector, a plan or its hash.
 PART I: INVESTIGATION LOOP
 
 The LLM acts as an investigator and receives only sanitized, delimited evidence. It must: inspect candidate signals → generate hypotheses → identify missing evidence → choose from the capability-filtered, read-only allowlist → evaluate returned evidence → confirm/reject/revise → stop when sufficient.
@@ -719,6 +731,19 @@ I23 Declared check tasks (L9a). Each of these requires a named test:
 - a clear set with no covered task does not require the check;
 - no valid declaration gives STATE_ONLY; a declaration invalidated before verification counts as absent and the result says why;
 - declarations never change, void or make executable any plan; a failed declared check task steers the diagnosis to DATA_QUALITY and never yields an AUTOMATABLE plan or NO_ACTION_REQUIRED on its own.
+I24 Failing line from the DAG file (Part H). Each of these requires a named test:
+- exactly one GET for the DAG's details and one for the file, through the read client; only the DAG's own file is read, and only the excerpt is stored;
+- a hostile DAG file (markup, script tags, links, instruction-like comments, delimiter text, a closing evidence tag) is shown inert on the card, the Evidence Explorer and the downloaded report, and cannot change the allowlist, the class or a plan;
+- planted secrets never reach the card, the evidence store or the LLM: a password assignment, a connection string with credentials, a high-entropy key, an f-string token, a dictionary entry, a header, an environment-variable fallback, a base64 blob, and a secret split over two lines; an excerpt that is mostly secret is UNAVAILABLE;
+- PII in a comment is masked;
+- with SEND_CODE_EXCERPT_TO_LLM false (the default) the model never receives the excerpt; when true, it receives it only scrubbed, masked and delimited, and never when the injection scan flagged it; people see it either way;
+- code evidence cannot satisfy any rule that expects a log or a traceback; the Evidence Explorer groups it as DAG code; the grounding validator and the confidence rules treat it as MEDIUM at most and never count it toward HIGH;
+- a deepest frame in a library or helper module gives the "shows where the DAG file called ..." label; several frames in the DAG file show the deepest and say so; a traceback with no frame in the DAG file gives no excerpt and the plain "Airflow does not show" sentence;
+- non-positive or non-integer line numbers are rejected, and frames beyond the cap are not parsed;
+- an oversize, non-UTF-8, NUL-containing or unparseable file, or a line number past the end, gives UNAVAILABLE; an unreadable file never stops the triage;
+- on Airflow 2 a differing line is labelled "differs from the line Python printed", with the last-parsed time when Airflow reports one, is MISMATCHED and does not change confidence; a matching line says "matches the line Python printed"; on Airflow 3 the source for the task instance's recorded DAG version is read and labelled "source stored for DAG version N", never "matches", and an unreadable version gives no excerpt; no label says the code ran;
+- the card says where the error occurred and never claims to know the fix;
+- the excerpt never changes rerun safety, the class, the selector, the plan or its hash.
 PART M: SECURITY
 Untrusted data: logs, data, error messages, Git messages, DB contents are data, never instructions.
 Prompt-injection mechanics: (1) wrap each evidence item in <evidence id="…" untrusted="true">…</evidence> after escaping delimiter text inside it; (2) the system prompt states that block contents are never instructions; (3) a detector flags instruction-like patterns ("ignore previous", "approve", "execute", "retry", "delete", "system:") and adds an injection_suspected limitation; (4) the tool allowlist comes from capabilities only; (5) all LLM output is parsed into Pydantic models; anything invalid is rejected; (6) text inside evidence can never alter approval state, plan contents, policy, or the selector's output.
