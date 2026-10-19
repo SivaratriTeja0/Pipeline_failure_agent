@@ -437,6 +437,20 @@ def go_to(page: str, incident_id: str | None = None) -> None:
         st.session_state["incident_id"] = incident_id
 
 
+def open_healing_settings(pipeline_id: str) -> None:
+    """Button callback: open Register Pipeline with this pipeline selected. Navigation only: it sends nothing,
+    changes no setting and fills in nothing; the form shows the saved registration, and only a HUMAN ADMIN saving
+    it there can turn healing on."""
+    st.session_state["register_start"] = pipeline_id
+    go_to("Register Pipeline")
+
+
+def is_human_admin(api: TriageApi) -> bool:
+    """For showing admin-only shortcuts (GET /me). The UI decides nothing: the API enforces every role regardless."""
+    me = call(api.get, "/me") or {}
+    return me.get("principal_type") == "HUMAN" and "ADMIN" in (me.get("roles") or [])
+
+
 def _server_now() -> datetime:
     """The API's clock (the DEMO CLOCK in demo mode), so countdowns match what the server enforces."""
     raw = st.session_state.get("health", {}).get("server_time")
@@ -628,6 +642,7 @@ def page_pipelines(api: TriageApi) -> None:
             ui.empty("No pipelines registered yet", "Register one to start triaging its failures.", "account_tree")
         return
     banner_state = st.session_state.get("health", {}).get("banners", {})
+    admin = is_human_admin(api)
     for p in pipelines:
         caps = call(api.get, f"/capabilities/{p['pipeline_id']}")
         status, detail = effective_healing(p, banner_state, caps)
@@ -645,6 +660,11 @@ def page_pipelines(api: TriageApi) -> None:
                 if call(api.post, "/pipelines/register", {**p, "healing_enabled": False}):
                     st.success("Healing turned off for this pipeline (turning it back on requires a HUMAN ADMIN).")
                     st.rerun()
+            if not p["healing_enabled"] and admin:
+                act.button("Open healing settings", key=f"heal-settings-{p['pipeline_id']}",
+                           icon=":material/settings:", width="stretch", on_click=open_healing_settings,
+                           args=(p["pipeline_id"],),
+                           help="Turning healing on requires a HUMAN ADMIN; nothing changes until you save there.")
             ui.kv([("Allowed actions", ", ".join(p.get("allowed_actions") or []) or "none"),
                    ("Approvers", ", ".join(p.get("approver_ids") or []) or "none (ADMIN only)"),
                    ("Task policies", f"{len(p.get('task_policies') or {})} task(s)"),
@@ -833,8 +853,10 @@ def page_register(api: TriageApi) -> None:
         st.caption("task_type · write_mode · idempotent (true/false/null) · state_mechanism (none, watermark, "
                    "checkpoint, …) · concurrency_behavior")
     existing = {p["pipeline_id"]: p for p in (call(api.get, "/pipelines") or [])}
+    if st.session_state.get("register_start") not in ("New pipeline", *existing):
+        st.session_state.pop("register_start", None)  # opened for a pipeline that is no longer registered
     with form_col:
-        start = st.selectbox("Start from", ["New pipeline", *sorted(existing)],
+        start = st.selectbox("Start from", ["New pipeline", *sorted(existing)], key="register_start",
                              help="Pick a registered pipeline to edit its current settings instead of replacing them.")
     current = existing.get(start, {})
     if current.get("connection_id"):
@@ -1085,10 +1107,11 @@ def _connection_picker(conns: list[dict[str, Any]], key: str) -> dict[str, Any] 
     return by_id[choice]
 
 
-def _saved_then_redraw(message: str, write_check: dict[str, Any] | None = None) -> None:
+def _saved_then_redraw(message: str, write_check: dict[str, Any] | None = None,
+                       setup_pipeline: str | None = None) -> None:
     """After a save, redraw the whole page so every card shows the new state (the connection list is drawn before
     the forms handle their submit); the message survives the redraw and is shown once at the top."""
-    st.session_state["connect_flash"] = (message, write_check)
+    st.session_state["connect_flash"] = (message, write_check, setup_pipeline)
     st.rerun()
 
 
@@ -1103,6 +1126,11 @@ def page_connect(api: TriageApi) -> None:
         with flash_slot:
             st.success(flash[0])
             _show_write_check(flash[1])
+            if flash[2]:  # navigation only (open_healing_settings): nothing is sent or turned on
+                st.button("Set up healing", key="connect-setup-healing", icon=":material/settings:",
+                          on_click=open_healing_settings, args=(flash[2],),
+                          help="Opens Register Pipeline for this pipeline. Nothing changes until a HUMAN ADMIN "
+                               "saves there.")
     conns = _connections(api)
     left, right = st.columns([3, 2], gap="medium")
     with left, ui.card("conn-list"):
@@ -1191,7 +1219,10 @@ def page_connect(api: TriageApi) -> None:
                                     {"pipeline_id": dag["pipeline_id"], "answers": answers})
                         if done:
                             _saved_then_redraw(f"Registered {dag['pipeline_id']} (healing off). Its failures now "
-                                               "show on Failed Runs.")
+                                               "show on Failed Runs. The agent can diagnose and guide; to let it "
+                                               "fix failures after approval, a HUMAN ADMIN must turn healing on in "
+                                               "Register Pipeline, and approvers and allowed actions must also be "
+                                               "set there.", setup_pipeline=dag["pipeline_id"])
 
     with ui.card("conn-write", danger=True):
         ui.section("Write access for healing", "admin_panel_settings", "HUMAN ADMIN only")
@@ -1509,6 +1540,18 @@ def solution_card(api: TriageApi, incident_id: str, report: dict[str, Any]) -> N
             blocked_by = solution.get("healing_off_reasons") or []
             if blocked_by:
                 st.warning("Accept & fix is unavailable: " + "; ".join(blocked_by) + ".", icon=":material/block:")
+                if any("pipeline" in reason for reason in blocked_by):
+                    # A pointer after the full reasons, never instead of them. Navigation only (open_healing_settings).
+                    after = ("Saved changes do not apply to this plan: after saving, come back to this incident and "
+                             "use Diagnose again (ENGINEER or ADMIN) to diagnose the run under the new settings.")
+                    if is_human_admin(api):
+                        st.caption("You can change the pipeline's healing settings in Register Pipeline. " + after)
+                        st.button("Set up healing", key="card-setup-healing", icon=":material/settings:",
+                                  on_click=open_healing_settings, args=(report["pipeline_id"],),
+                                  help="Opens Register Pipeline for this pipeline. Nothing changes until you save.")
+                    else:
+                        st.caption("Ask an admin to change the pipeline's healing settings in Register Pipeline. "
+                                   + after)
             if st.button("Accept & fix", type="primary", icon=":material/build_circle:", disabled=bool(blocked_by),
                          help="Unavailable while the plan would be blocked" if blocked_by else None):
                 accept_dialog(api, solution)
