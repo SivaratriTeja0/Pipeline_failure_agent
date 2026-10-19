@@ -121,6 +121,22 @@ which A-09 makes invalid by design; it now mutates `dry_run` (same guarantee), a
 expansion flag can be set. The A-03 expiry fault injection was retargeted to the conditional save the expiry path
 uses after A-04.
 
+### Collected-count check (V2-A part 2, 2026-10-19)
+
+On the final tree for V2-A part 2 (`dca4cce`), `pytest --collect-only` collects **2,043** tests. Each store's full run
+accounts for every collected test (passed + skipped + failed = collected), so nothing was silently deselected:
+
+| Store | Collected | Passed | Skipped | Failed | Total |
+|---|---|---|---|---|---|
+| Memory | 2,043 | 2,036 | 7 | 0 | 2,043 |
+| SQLite | 2,043 | 2,036 | 7 | 0 | 2,043 |
+| PostgreSQL (throwaway `postgres:16`, 127.0.0.1) | 2,043 | 2,043 | 0 | 0 | 2,043 |
+
+The 7 skips are the PostgreSQL-only tests (`test_concurrent_double_submit.py`, `test_database_portability.py`); with
+PostgreSQL they run and pass, which is why that store has 7 more passes and no skips. The PostgreSQL run took 47
+minutes because the machine entered standby four times; each pause was reported as `TEST PAUSED` and every affected
+test passed (the per-test timeout counts running time only).
+
 ### Commits (oldest first)
 
 | Commit | Finding(s) |
