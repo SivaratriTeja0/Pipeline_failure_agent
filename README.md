@@ -1129,7 +1129,7 @@ pytest tests/remediation/test_invariants.py   # one named test per healing invar
 pytest tests/eval                             # every Part R scenario, the evaluation metrics, all demos
 ```
 
-On a laptop, keep the machine awake for the whole suite run: standby or sleep pauses the tests (the per-test timeout counts running time only), and a test whose wall-clock time passed its timeout while the machine slept is reported as `TEST PAUSED`, not as a hang.
+On a laptop, keep the machine awake for the whole suite run: standby or sleep pauses the tests (the per-test timeout counts running time only), and a test that passed its timeout only because the machine slept is reported as `TEST PAUSED`, not as a hang (the note never changes a test's result or the exit code).
 
 ## Adding a new platform
 

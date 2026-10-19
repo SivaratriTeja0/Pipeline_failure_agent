@@ -92,10 +92,13 @@ def pytest_sessionfinish(session, exitstatus) -> None:
 # instead of hanging. A test stuck in C code that cannot be interrupted ends the process 30 seconds later. A
 # watchdog thread is used rather than faulthandler's single timer, which pytest's faulthandler_timeout also uses.
 #
-# The timeout counts running time: Windows (and other systems) do not count time in standby or sleep toward a wait,
-# so a machine that sleeps mid-test pauses the test instead of timing it out. The watchdog therefore waits in short
-# ticks and samples the wall clock; a jump between ticks is time the machine was paused. A test whose wall-clock time
-# passes the timeout while its running time does not gets a "TEST PAUSED" note, so a standby never looks like a hang.
+# The timeout counts running time: Windows does not count time in standby or sleep toward a wait, so a machine that
+# sleeps mid-test pauses the test instead of timing it out (seen 2026-10-16 and 2026-10-19, Kernel-Power 506/507).
+# After each test the elapsed time is read from a clock that keeps counting through standby and cannot be set:
+# QueryPerformanceCounter (time.perf_counter) on Windows, CLOCK_BOOTTIME on Linux. A test whose elapsed time passed
+# the timeout while the watchdog, which waited for the timeout in running time, never fired gets a "TEST PAUSED"
+# note. The wall clock is not used, so an NTP or manual clock change cannot produce the note. The note changes no
+# outcome: a failing test still fails and the exit code is pytest's own.
 
 import _thread  # noqa: E402
 import faulthandler  # noqa: E402
@@ -104,9 +107,16 @@ import threading  # noqa: E402
 import time  # noqa: E402
 
 _HARD_EXIT_GRACE = float(os.environ.get("TEST_TIMEOUT_GRACE") or 30.0)
-_TICK = float(os.environ.get("TEST_TIMEOUT_TICK") or 1.0)
-_PAUSE_SLACK = 2.0  # a gap between ticks longer than the tick plus this is counted as paused
-_wall_clock = time.time  # module attribute so a test can fake a standby (tests/unit/test_per_test_timeout.py)
+_PAUSE_SLACK = 5.0  # elapsed must pass the timeout by this much, so a watchdog about to fire is never reported
+
+
+def _standby_counting_clock() -> float:
+    if hasattr(time, "CLOCK_BOOTTIME"):  # Linux: CLOCK_MONOTONIC stops during suspend, CLOCK_BOOTTIME does not
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    return time.perf_counter()  # Windows: QueryPerformanceCounter keeps counting through standby
+
+
+_elapsed_clock = _standby_counting_clock  # module attribute so a test can fake a standby (test_per_test_timeout.py)
 
 
 def _write_to_terminal(config, text: str) -> None:
@@ -137,18 +147,11 @@ def pytest_runtest_protocol(item, nextitem):
         yield
         return
     finished = threading.Event()
-    clock = {"start": _wall_clock(), "paused": 0.0, "fired": False}
+    clock = {"start": _elapsed_clock(), "fired": False}
 
     def watchdog() -> None:
-        running, last = 0.0, clock["start"]
-        while running < limit:
-            if finished.wait(min(_TICK, limit - running)):
-                return
-            running += min(_TICK, limit - running)
-            now = _wall_clock()
-            if now - last > _TICK + _PAUSE_SLACK:
-                clock["paused"] += now - last - _TICK
-            last = now
+        if finished.wait(limit):
+            return
         clock["fired"] = True
         capture = item.config.pluginmanager.getplugin("capturemanager")
         if capture is not None:  # write to the real terminal: captured output would be lost on a hard exit
@@ -169,10 +172,10 @@ def pytest_runtest_protocol(item, nextitem):
         yield
     finally:
         finished.set()
-        guard.join(timeout=_TICK + 1.0)
-        wall = _wall_clock() - clock["start"]
-        if wall > limit and not clock["fired"]:
+        guard.join(timeout=1.0)
+        elapsed = _elapsed_clock() - clock["start"]
+        if elapsed > limit + _PAUSE_SLACK and not clock["fired"]:
             _write_to_terminal(item.config, (
-                f"\n+++ TEST PAUSED: {item.nodeid} took {wall:.0f}s of wall-clock time, past the {limit:.0f}s "
-                f"timeout, but ran for less ({clock['paused']:.0f}s were seen as a clock jump); the machine was "
-                f"probably in standby or sleep, not hung. Keep the machine awake for long runs.\n"))
+                f"\n+++ TEST PAUSED: {item.nodeid} took {elapsed:.0f}s, past the {limit:.0f}s timeout, but the "
+                f"timeout (which counts running time only) did not fire; the machine was probably in standby or "
+                f"sleep, not hung. Keep the machine awake for long runs. The test's own result is unchanged.\n"))
