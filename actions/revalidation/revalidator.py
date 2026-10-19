@@ -20,6 +20,7 @@ from core.models.base import utcnow
 from core.models.enums import (
     ApprovalDecision,
     ConcurrencyStatus,
+    ContentKind,
     EvidenceCategory,
     PrincipalType,
     RerunSafety,
@@ -197,7 +198,8 @@ class LiveStateRevalidator:
             items = logs.evidence if logs.status is ReadStatus.AVAILABLE else []
             labelled = apply_freshness(
                 [e for e in items if e.category in (EvidenceCategory.LOG, EvidenceCategory.STACK_TRACE)
-                 and e.metadata.get("task_id") in (None, task)] + concurrency_items,
+                 and e.content_kind is ContentKind.TEXT and e.metadata.get("task_id") in (None, task)]
+                + concurrency_items,
                 FreshnessContext(pipeline_id=target.dag_id, execution_id=target.dag_run_id,
                                  attempt_number=ref.try_number, investigation_cycle=plan.investigation_cycle, now=now))
             dq_signal = any(e.normalized_signal == NormalizedSignal.DQ_GATE_FAILURE.value for e in labelled)

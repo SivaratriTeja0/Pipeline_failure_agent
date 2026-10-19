@@ -16,7 +16,7 @@ import re
 from pydantic import BaseModel
 
 from core.evidence.normalizer import NormalizedSignal as NS
-from core.models.enums import EvidenceCategory, TemporalLabel
+from core.models.enums import ContentKind, EvidenceCategory, TemporalLabel
 from core.models.report import UniversalTriageReport
 from core.taxonomy.categories import FailureCategory as FC
 from core.taxonomy.preclassifier import CANDIDATES
@@ -237,6 +237,7 @@ def primary_signal(report: UniversalTriageReport) -> SignalLine | None:
     """The recognised log line of the failed attempt: one the root cause cites first, then one the primary failure
     cites, then any current log item of this execution. Evidence from other runs is never used."""
     items = [e for e in report.evidence if e.normalized_signal and e.raw_signal and e.category in _LOG_CATEGORIES
+             and e.content_kind is ContentKind.TEXT
              and e.execution_id == report.execution_id and e.temporal_label is TemporalLabel.CURRENT
              and e.normalized_signal != NS.UNRECOGNIZED.value]
     rank = {i: n for n, i in enumerate([*report.root_cause.evidence_ids, *report.primary_failure.evidence_ids])}
@@ -247,7 +248,7 @@ def primary_signal(report: UniversalTriageReport) -> SignalLine | None:
                           evidence_id=first.evidence_id)
     # No recognised signal: the last line of the failed attempt's stack trace is the exception itself.
     for e in report.evidence:
-        if (e.category is EvidenceCategory.STACK_TRACE and isinstance(e.value, str)
+        if (e.category is EvidenceCategory.STACK_TRACE and e.content_kind is ContentKind.TEXT and isinstance(e.value, str)
                 and e.execution_id == report.execution_id and e.temporal_label is TemporalLabel.CURRENT):
             raised = [ln.strip() for ln in e.value.splitlines() if _EXCEPTION_LINE.match(ln.strip())]
             if raised:

@@ -43,6 +43,14 @@ __all__ = [
 ]
 
 
+class ContentKind(str, Enum):
+    """What an evidence item's text is (SPEC C2). A typed field, never a text convention: rules that expect a log line
+    or a traceback ignore DAG_CODE_EXCERPT items (Part H)."""
+
+    TEXT = "TEXT"
+    DAG_CODE_EXCERPT = "DAG_CODE_EXCERPT"
+
+
 class EvidenceCategory(str, Enum):
     LOG = "LOG"
     ERROR = "ERROR"

@@ -8,6 +8,7 @@ from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from core.models.base import StrictModel
 from core.models.enums import (
+    ContentKind,
     EvidenceCategory,
     Reliability,
     Sensitivity,
@@ -56,11 +57,22 @@ class EvidenceItem(StrictModel):
     temporal_label: TemporalLabel = TemporalLabel.CURRENT
     provenance: Provenance
     metadata: dict[str, Any] = Field(default_factory=dict)
+    content_kind: ContentKind = ContentKind.TEXT
 
     @field_validator("value", "metadata", mode="after")
     @classmethod
     def _read_only(cls, value: Any) -> Any:
         return freeze(value)
+
+    @model_validator(mode="after")
+    def _code_excerpt_shape(self) -> "EvidenceItem":
+        """SPEC Part H: a DAG-file excerpt is a STACK_TRACE item of MEDIUM reliability at most."""
+        if self.content_kind is ContentKind.DAG_CODE_EXCERPT:
+            if self.category is not EvidenceCategory.STACK_TRACE:
+                raise ValueError("a DAG_CODE_EXCERPT item must have category STACK_TRACE")
+            if self.reliability is Reliability.HIGH:
+                raise ValueError("a DAG_CODE_EXCERPT item is MEDIUM reliability at most")
+        return self
 
     def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> "EvidenceItem":
         """A changed item is a new, validated and frozen item (pydantic's model_copy skips validation)."""

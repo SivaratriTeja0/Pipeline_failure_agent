@@ -12,7 +12,7 @@ Contradictions with UNKNOWN reliability are treated as non-LOW (conservative).
 
 from pydantic import BaseModel
 
-from core.models.enums import ConfidenceLevel, Reliability, TemporalLabel
+from core.models.enums import ConfidenceLevel, ContentKind, Reliability, TemporalLabel
 from core.models.evidence import EvidenceItem
 from core.models.reasoning import BasisCondition
 from core.reasoning.levels import apply_llm_ceiling, reliability_at_least_medium
@@ -34,12 +34,17 @@ def compute_diagnostic_confidence(
     rival_test_capability_unavailable: bool,
     llm_suggested: ConfidenceLevel | None = None,
 ) -> ConfidenceResult:
-    support = [e for e in supporting if e.temporal_label in _USABLE_SUPPORT]
+    # SPEC Part G / H: a DAG-file excerpt never counts toward HIGH (not as an item, a category or the HIGH-reliability
+    # item), and a MISMATCHED one never influences confidence at all. A usable one may count toward MEDIUM.
+    code = [e for e in supporting if e.content_kind is ContentKind.DAG_CODE_EXCERPT]
+    text = [e for e in supporting if e.content_kind is ContentKind.TEXT]
+    support = [e for e in text if e.temporal_label in _USABLE_SUPPORT]
     contra = [e for e in contradicting if e.temporal_label is not TemporalLabel.MISMATCHED]
-    excluded = [e.evidence_id for e in supporting if e.temporal_label not in _USABLE_SUPPORT]
+    excluded = [e.evidence_id for e in text if e.temporal_label not in _USABLE_SUPPORT]
+    usable_code = [e for e in code if e.temporal_label in _USABLE_SUPPORT]
 
     high_items = [e for e in support if e.reliability is Reliability.HIGH]
-    medium_plus = [e for e in support if reliability_at_least_medium(e.reliability)]
+    medium_plus = [e for e in support + usable_code if reliability_at_least_medium(e.reliability)]
     categories = {e.category for e in support}
     strong_contra = [e for e in contra if e.reliability is not Reliability.LOW]
 
@@ -69,6 +74,9 @@ def compute_diagnostic_confidence(
             passed=not rival_test_capability_unavailable,
         ),
     ]
+    if code:
+        basis.append(BasisCondition(name="dag_code_excerpts_not_counted_toward_high", passed=True,
+                                    detail=", ".join(e.evidence_id for e in code)))
     passed = {b.name: b.passed for b in basis}
 
     if not root_cause_known:

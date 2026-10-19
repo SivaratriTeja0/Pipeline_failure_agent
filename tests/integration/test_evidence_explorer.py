@@ -59,6 +59,9 @@ def test_grouping_follows_category_signal_metadata_and_plan_fields():
     items = items_by_id(view)
     plan = card_of(api, incident_id)["plan"]["plan"]
     for eid, item in items.items():
+        if item["content_kind"] == "DAG_CODE_EXCERPT":  # SPEC Part H: DAG code is grouped apart from logs
+            assert [g["key"] for g in view["groups"] if eid in g["evidence_ids"]] == ["dag_code"], eid
+            continue
         if item["category"] in ("LOG", "ERROR", "STACK_TRACE") or item["normalized_signal"]:
             assert eid in group(view, "what_failed")["evidence_ids"], eid
         if item["category"] in ("UPSTREAM", "DOWNSTREAM", "LINEAGE"):

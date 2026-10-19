@@ -11,7 +11,7 @@ from enum import Enum
 
 from core.canonical import canonical_hash
 from core.models.audit import AuditEvent
-from core.models.enums import AuditEventType
+from core.models.enums import AuditEventType, ContentKind
 from core.models.evidence import EvidenceItem
 
 EVIDENCE_DIGESTS = "evidence_digests"
@@ -24,7 +24,12 @@ class IntegrityStatus(str, Enum):
 
 
 def evidence_digest(item: EvidenceItem) -> str:
-    return canonical_hash(item.model_dump(mode="json"))
+    """A TEXT item is digested without ``content_kind`` (added with SPEC Part H), so evidence stored before the field
+    existed still verifies; a DAG_CODE_EXCERPT item's digest covers it."""
+    data = item.model_dump(mode="json")
+    if item.content_kind is ContentKind.TEXT:
+        data.pop("content_kind")
+    return canonical_hash(data)
 
 
 def recorded_digests(events: Iterable[AuditEvent]) -> dict[str, str]:

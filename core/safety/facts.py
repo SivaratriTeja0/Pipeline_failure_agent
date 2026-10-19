@@ -16,6 +16,7 @@ from core.evidence.conventions import (
 )
 from core.models.enums import (
     ConcurrencyStatus,
+    ContentKind,
     DQGateFinding,
     EvidenceCategory,
     FailureStage,
@@ -74,7 +75,8 @@ def extract_safety_facts(
     # conservative one (never simply the first or last seen).
     seen: dict[str, dict[str, str]] = {"target_write": {}, "failure_stage": {}}  # key -> value -> evidence id
     for item in current:
-        if item.category is not EvidenceCategory.LOG or item.reliability is not Reliability.HIGH:
+        if (item.category is not EvidenceCategory.LOG or item.reliability is not Reliability.HIGH
+                or item.content_kind is not ContentKind.TEXT):
             continue
         if failed_attempt is not None and item.attempt_number not in (None, failed_attempt):
             continue

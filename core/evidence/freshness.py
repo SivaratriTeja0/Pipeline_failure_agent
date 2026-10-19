@@ -11,7 +11,7 @@ from enum import Enum
 
 from pydantic import BaseModel, Field
 
-from core.models.enums import TemporalLabel
+from core.models.enums import ContentKind, TemporalLabel
 from core.models.evidence import EvidenceItem
 
 
@@ -88,7 +88,10 @@ def apply_freshness(items: list[EvidenceItem], ctx: FreshnessContext) -> list[Ev
         assessment = assess_freshness(item, ctx)
         metadata = dict(item.metadata)
         metadata["freshness_issues"] = [i.value for i in assessment.issues]
-        out.append(item.model_copy(update={"temporal_label": assessment.label, "metadata": metadata}))
+        label = assessment.label
+        if item.content_kind is ContentKind.DAG_CODE_EXCERPT and item.temporal_label is TemporalLabel.MISMATCHED:
+            label = TemporalLabel.MISMATCHED  # Part H: a line that differs from the printed one stays MISMATCHED
+        out.append(item.model_copy(update={"temporal_label": label, "metadata": metadata}))
     return out
 
 

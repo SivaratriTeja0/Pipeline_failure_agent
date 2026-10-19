@@ -24,8 +24,9 @@ from core.evidence.conventions import (
     cause_cleared_basis,
 )
 from core.evidence.integrity import IntegrityStatus
+from core.evidence.dag_code import DAG_CODE, DagCodeInfo
 from core.models.enums import EvidenceCategory as EC
-from core.models.enums import ExecutionStatus, IncidentState, TemporalLabel
+from core.models.enums import ContentKind, ExecutionStatus, IncidentState, TemporalLabel
 from core.models.evidence import EvidenceItem
 from core.models.guided import SolutionCard
 from core.models.reasoning import Claim
@@ -35,6 +36,7 @@ from core.remediation.progress import STATE_ONLY_CAVEAT
 
 GROUPS: list[tuple[str, str]] = [
     ("what_failed", "What failed?"),
+    ("dag_code", "Where in the DAG file did it fail?"),
     ("did_it_write", "Did it write anything before failing?"),
     ("cause_cleared", "Has the cause cleared?"),
     ("rerun_safe", "Is a re-run safe now?"),
@@ -84,6 +86,7 @@ class ItemView(BaseModel):
     excluded_reason: str | None = None
     integrity: str
     flagged: bool = False
+    content_kind: str = "TEXT"                     # DAG_CODE_EXCERPT: shown as code, apart from logs (Part H)
     value: Any = None                              # raw, as data; rendered inertly
     provenance: dict[str, Any] = Field(default_factory=dict)
 
@@ -127,6 +130,9 @@ def group_ids(evidence: list[EvidenceItem], plans: Iterable[RemediationPlan]) ->
     cleared = _cleared_ids(plans)
     out: dict[str, list[str]] = {key: [] for key, _ in GROUPS}
     for e in evidence:
+        if e.content_kind is ContentKind.DAG_CODE_EXCERPT:  # SPEC Part H: DAG code, grouped apart from logs
+            out["dag_code"].append(e.evidence_id)
+            continue
         meta = e.metadata
         marker = isinstance(meta.get(TRIAGE_MARKERS), dict)
         rules = {
@@ -224,6 +230,8 @@ def build_evidence_view(*, report: UniversalTriageReport, evidence: list[Evidenc
                           if basis == BASIS_INFERRED else "DIRECT: seen on the failed task or its exact dependency")
         if e.metadata.get("user_provided"):
             labels.append("user-provided (MEDIUM reliability, not proof)")
+        if e.content_kind is ContentKind.DAG_CODE_EXCERPT and isinstance(e.metadata.get(DAG_CODE), dict):
+            labels.append(f"DAG code: {DagCodeInfo.model_validate(e.metadata[DAG_CODE]).label}")
         excluded = _excluded_reason(e, report)
         if excluded:
             labels.append(f"excluded from confidence ({e.temporal_label.value})")
@@ -243,7 +251,7 @@ def build_evidence_view(*, report: UniversalTriageReport, evidence: list[Evidenc
             attempt_number=e.attempt_number, reliability=e.reliability.value, temporal_label=e.temporal_label.value,
             normalized_signal=e.normalized_signal, is_marker=marker, basis=basis, labels=labels,
             cited_as_support=cited.get(e.evidence_id, []), excluded_reason=excluded, integrity=status.value,
-            flagged=flagged, value=e.value, provenance=provenance))
+            flagged=flagged, content_kind=e.content_kind.value, value=e.value, provenance=provenance))
     for capability, status in sorted(report.capability_status.items()):
         if status != "AVAILABLE":
             couldnt.append(CouldNotCheck(kind="capability", what=f"capability {capability}",
