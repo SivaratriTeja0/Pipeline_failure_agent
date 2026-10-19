@@ -186,5 +186,10 @@ def test_incident_markdown_marks_plan_not_executed_and_omits_raw_evidence_values
     assert md.startswith("# Incident report: sales_etl")
     assert "**NOT EXECUTED**" in md and "scripted mock output" in md and "State-only verification" in md
     assert "| Remediation class | AUTOMATABLE |" in md and "INCIDENT_CREATED" in md
-    raw_values = [str(e["value"]) for e in report["evidence"] if len(str(e["value"])) > 40]
+    # SPEC Part H: the scrubbed DAG-file excerpt is the one value the report shows, and only inside its fence.
+    raw_values = [str(e["value"]) for e in report["evidence"]
+                  if len(str(e["value"])) > 40 and e.get("content_kind") != "DAG_CODE_EXCERPT"]
     assert raw_values and not any(v in md for v in raw_values)
+    (code,) = [e["value"] for e in report["evidence"] if e.get("content_kind") == "DAG_CODE_EXCERPT"]
+    section = md[md.index("## Where the error occurred"):md.index("## Rerun safety")]
+    assert code.rstrip("\n") in section and "````text" in section

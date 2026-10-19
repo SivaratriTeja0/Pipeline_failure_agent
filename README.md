@@ -179,6 +179,23 @@ sensor reads as late upstream data (`UPSTREAM_DEPENDENCY` / `late_arrival`), not
 heartbeats are not read: neither Airflow 2's nor Airflow 3's REST API reports a heartbeat per task instance, only
 scheduler, triggerer and job heartbeats, which describe the system now rather than the failed task then.
 
+**Failing line from the DAG file** (`core/evidence/dag_code.py`, SPEC Part H). When the failed attempt's log has a
+Python traceback, the agent reads the file that defines the DAG (one GET for the DAG's details, one for the file, read
+account only) and keeps the failing line with 5 lines either side. Only that file can be read: Airflow never serves a
+module it imports, and when the failing code is in one the card says so plainly. The file is treated as text (strict
+UTF-8, `ast.parse` only, never imported or run); oversize or unparseable files give UNAVAILABLE.
+
+| Airflow | What is read | Label |
+|---|---|---|
+| 2.x | The file as it is now | "matches the line Python printed", or "differs from the line Python printed: the file may have changed since the failure" (then MISMATCHED, never used for confidence) |
+| 3.x | The source Airflow stored for the DAG version the failed task instance records | "source stored for DAG version N", with the warning that Airflow can replace it without a new version; always MISMATCHED (Airflow 3 prints no source line to compare, and a live check showed the stored source replaced) |
+
+The excerpt is evidence of type `DAG_CODE_EXCERPT`: MEDIUM at most, never counted toward HIGH confidence, never read as a
+log line or traceback, and never part of a plan or its hash. Secrets are scrubbed by code-aware rules (heuristic, so the
+model does not see code by default), then PII is masked and the injection scan runs. People see it on the card, the
+Evidence Explorer and the downloaded report as inert plain text; the model sees it only with
+`SEND_CODE_EXCERPT_TO_LLM=true`, and never when it was flagged. The card says where the error occurred, never what the fix is.
+
 ## Failure taxonomy
 
 There are 14 top-level categories:
@@ -1027,6 +1044,8 @@ All variables are listed in `.env.example` with safe defaults.
 | `MAX_HEALING_CYCLES` | `2` | Healing executions per incident before escalating |
 | `APPROVAL_TTL_MINUTES` | `60` | Approval validity, checked at execution time |
 | `IDEMPOTENCY_DECLARATION_DAYS` | `90` | An owner idempotency declaration expires this long after it was made or re-confirmed (SPEC F1) |
+| `CHECK_DECLARATION_DAYS` | `90` | A declared check task expires this long after it was made or re-confirmed (SPEC L9a) |
+| `SEND_CODE_EXCERPT_TO_LLM` | `false` | Send the scrubbed DAG-file excerpt to the model (SPEC Part H); people always see it |
 | `SESSION_TTL_MINUTES` | `480` | UI password sign-in session lifetime (token auth only) |
 | `LOGIN_ATTEMPTS_PER_MINUTE` | `10` | Password sign-in attempts per client per minute; more get HTTP 429 |
 | `HIGH_RISK_APPROVALS` | `2` | Distinct approvers for HIGH risk |

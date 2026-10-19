@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ui_kit as ui  # noqa: E402
 from api_client import ApiError, TriageApi, version_warning  # noqa: E402
 from check_view import CHECK_CAVEAT_TEXT, check_caveat_line, declared_check_rows  # noqa: E402
-from report_export import incident_markdown  # noqa: E402
+from report_export import failing_code_line, incident_markdown  # noqa: E402
 from status_view import DRY_RUN_HINT, resolved_count, split_attention  # noqa: E402
 
 PAGES = ["Overview", "Connect Airflow", "Failed Runs", "Pipelines", "Register Pipeline", "Run Triage",
@@ -1406,6 +1406,18 @@ def airflow_links(solution: dict[str, Any]) -> None:
                                         use_container_width=True)
 
 
+def failing_code_section(failing: dict[str, Any] | None) -> None:
+    """SPEC Part H: where the error occurred in the DAG file. The label (file and function names come from the log) is
+    plain text and the excerpt is a code block: nothing from the DAG file is ever rendered as Markdown or HTML."""
+    if not failing:
+        return
+    ui.section(failing["title"], "location_on", "read from Airflow, read-only")
+    st.text(failing_code_line(failing))
+    if failing.get("code"):
+        st.code(failing["code"], language=None)
+    st.text(failing["note"])
+
+
 def solution_card(api: TriageApi, incident_id: str) -> None:
     try:
         solution = api.get(f"/incidents/{incident_id}/solution")
@@ -1427,6 +1439,7 @@ def solution_card(api: TriageApi, incident_id: str) -> None:
         ui.section("What broke and why", "help")
         st.markdown(html.escape(card["plain_cause"]["text"]) + ui.cites(card["plain_cause"]["evidence_ids"]),
                     unsafe_allow_html=True)
+        failing_code_section(card.get("failing_code"))
         ui.section("How to fix it", "format_list_numbered")
         for n, step in enumerate(card["steps"], start=1):
             st.markdown(f"**{n}.** {html.escape(step['text'])}" + ui.cites(step["evidence_ids"]),
@@ -1713,6 +1726,14 @@ def page_evidence(api: TriageApi) -> None:
         st.json({"value": item["value"]}, expanded=False)
         with st.expander("Provenance (adapter, capability, tool, source)"):
             st.json(item["provenance"])
+    code_items = [i for i in items.values() if i.get("content_kind") == "DAG_CODE_EXCERPT"]
+    if code_items:
+        with ui.card("evidence-dag-code"):
+            ui.section("DAG code", "code", "the failing line from the DAG file, as plain code")
+            for code_item in code_items:
+                st.text("\n".join(code_item["labels"]) or code_item["description"])
+                if code_item.get("value"):
+                    st.code(code_item["value"], language=None)
 
 
 def page_audit(api: TriageApi) -> None:

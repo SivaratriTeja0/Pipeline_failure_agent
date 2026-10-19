@@ -1,12 +1,60 @@
 """Printable incident report (Markdown) for postmortems, built from the API's report JSON.
 
 Evidence is listed by id, category, reliability and description only; raw log values stay in the
-system. Every plan is marked NOT EXECUTED unless a LIVE dispatch was confirmed (spec Part P).
+system. The one exception is the scrubbed DAG-file excerpt (SPEC Part H), fenced as plain text. Every plan is marked NOT EXECUTED unless a LIVE dispatch was confirmed (spec Part P).
 """
 
+import re
 from typing import Any
 
 STATE_ONLY_CAVEAT = "State-only verification: a task reaching success does not prove the data is correct."
+
+
+# ----------------------------------------------------------------------------- the failing line (SPEC Part H)
+# Everything from the DAG file or the log is untrusted: the app shows it with st.text / st.code, and the report puts it
+# inside a fence it cannot close.
+
+FAILING_CODE_TITLE = "Where the error occurred"
+
+
+def failing_code_line(failing: dict[str, Any]) -> str:
+    """One plain-text line: where, which lines are shown, and the code-written label."""
+    where = f"line {failing['line']} of {failing['file_name']}" if failing.get("line") else failing["file_name"]
+    code = failing.get("code") or ""
+    shown = ""
+    if code and failing.get("first_line"):
+        last = failing["first_line"] + len(code.splitlines()) - 1
+        shown = f" (lines {failing['first_line']}-{last} shown)"
+    return f"{where}{shown}: {failing['label']}"
+
+
+def fence_for(text: str) -> str:
+    """A backtick fence longer than any run of backticks in ``text`` (at least four), so the text cannot close it."""
+    longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
+    return "`" * max(4, longest + 1)
+
+
+def failing_code_markdown(failing: dict[str, Any] | None) -> list[str]:
+    """The report section: fixed text outside, everything untrusted inside one fenced ``text`` block."""
+    if not failing:
+        return []
+    body = failing_code_line(failing) + ("\n\n" + failing["code"].rstrip("\n") if failing.get("code") else "")
+    fence = fence_for(body)
+    return [f"## {FAILING_CODE_TITLE}", "", "Read from Airflow with the read-only account. It shows where the error "
+            "occurred in the DAG file, not why it happened.", "", f"{fence}text", body, fence, ""]
+
+
+def failing_code_from_report(report: dict[str, Any]) -> dict[str, Any] | None:
+    """The failed task's DAG-file reading (SPEC Part H), from the report's evidence: the typed content_kind and the
+    adapter-set dag_code metadata, never a text convention."""
+    for e in report.get("evidence") or []:
+        info = (e.get("metadata") or {}).get("dag_code")
+        if e.get("content_kind") == "DAG_CODE_EXCERPT" and isinstance(info, dict) \
+                and (e.get("metadata") or {}).get("task_id") in (None, report.get("task_id")):
+            return {"file_name": info.get("dag_file") or "the DAG file", "line": info.get("line"),
+                    "first_line": info.get("first_line"), "label": info.get("label") or "",
+                    "code": e.get("value") if isinstance(e.get("value"), str) else None}
+    return None
 
 
 def _cell(value: Any) -> str:
@@ -56,6 +104,7 @@ def incident_markdown(report: dict[str, Any], audit: list[dict[str, Any]] | None
         lines += ["**Downstream symptoms**", ""] + [f"- {s['text']}" for s in r["downstream_symptoms"]] + [""]
     lines += ["### Root-cause confidence basis", ""] + _basis(r.get("confidence_basis") or [])
     lines += ["### Remediation confidence basis", ""] + _basis(r.get("remediation_confidence_basis") or [])
+    lines += failing_code_markdown(failing_code_from_report(r))
     lines += ["## Rerun safety", "", r.get("rerun_safety_reason") or "-", ""]
     lines += _table(["rule", "matched", "outcome", "detail"],
                     [[t["rule"], "yes" if t["matched"] else "no", t.get("outcome"), t.get("detail")]
