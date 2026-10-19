@@ -1418,7 +1418,41 @@ def failing_code_section(failing: dict[str, Any] | None) -> None:
     st.text(failing["note"])
 
 
-def solution_card(api: TriageApi, incident_id: str) -> None:
+RETRIAGE_STATES = {"BLOCKED", "REJECTED", "EXPIRED", "CANCELLED"}  # no active plan: re-triage allowed (SPEC Part N)
+
+
+def may_diagnose(api: TriageApi) -> bool:
+    """Diagnose (POST /triage) needs ENGINEER or ADMIN; shown only to them. The API enforces it regardless."""
+    roles = (call(api.get, "/me") or {}).get("roles") or []
+    return bool({"ENGINEER", "ADMIN"} & set(roles))
+
+
+def _diagnose_again(api: TriageApi, report: dict[str, Any]) -> None:
+    """The same read-only request as Failed Runs' "Diagnose <task> again", for this incident's own run and task."""
+    result = call(api.post, "/triage", {"pipeline_id": report["pipeline_id"],
+                                        "airflow_ref": {"dag_run_id": report["platform_run_id"],
+                                                        "task_id": report["task_id"]}})
+    if result and result.get("retriage_refused"):
+        st.session_state["diagnose_again_refused"] = f"Diagnose again was refused: {result['reason']}."
+    elif result:
+        go_to("Incident Details", result["incident_id"])
+
+
+def diagnose_again_section(api: TriageApi, solution: dict[str, Any], report: dict[str, Any]) -> None:
+    reasons = solution.get("healing_off_reasons") or []
+    if reasons:
+        st.warning("This plan cannot run: " + "; ".join(reasons) + ".", icon=":material/block:")
+    if refused := st.session_state.pop("diagnose_again_refused", None):
+        st.warning(refused, icon=":material/block:")
+    if report.get("platform") != "airflow" or not report.get("platform_run_id") or not report.get("task_id"):
+        return
+    if may_diagnose(api):
+        st.button("Diagnose again", icon=":material/restart_alt:", on_click=_diagnose_again, args=(api, report),
+                  help="Reads the failed run again and opens a new incident under the current settings; this one "
+                       "is marked superseded. Nothing is approved, cleared or changed.")
+
+
+def solution_card(api: TriageApi, incident_id: str, report: dict[str, Any]) -> None:
     try:
         solution = api.get(f"/incidents/{incident_id}/solution")
     except ApiError as exc:
@@ -1465,6 +1499,8 @@ def solution_card(api: TriageApi, incident_id: str) -> None:
                        + " ".join(card.get("limitations", [])))
 
         action = card.get("primary_action")
+        if solution.get("incident_state") in RETRIAGE_STATES:
+            diagnose_again_section(api, solution, report)
         if action is None:
             return
         label = action["label"]
@@ -1547,7 +1583,7 @@ def page_incident(api: TriageApi) -> None:
         ["Solution", "Summary", "Evidence trail", "Rerun safety", f"Remediation ({len(remediation.get('plans', []))})",
          "Review & actions"])
     with solution_tab:
-        solution_card(api, incident_id)
+        solution_card(api, incident_id, report)
     with summary, ui.card("incident-diagnosis"):
         st.subheader(f"Remediation class: {report['remediation_class']}")
         ui.kv([("Root cause", report["root_cause"]["text"]),
