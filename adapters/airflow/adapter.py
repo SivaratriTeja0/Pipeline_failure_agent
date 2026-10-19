@@ -40,12 +40,22 @@ from core.evidence.conventions import (
     TRIAGE_MARKERS,
     parse_marker_values,
 )
+from core.evidence.dag_code import (
+    DAG_CODE,
+    DagCode,
+    DagCodeInfo,
+    DagCodeStatus,
+    LineMatch,
+    build_excerpt,
+    locate,
+    parse_tracebacks,
+)
 from core.evidence.duration import read_duration
 from core.evidence.log_extraction import extract_log_excerpt
 from core.evidence.upstream import UPSTREAM_RUNS_READ, same_date_run
 from core.evidence.normalizer import normalize
 from core.models.base import PIPELINE_ID_RE, RUN_ID_RE, TASK_ID_RE, utcnow
-from core.models.enums import EvidenceCategory, ReadCapability, Reliability
+from core.models.enums import ContentKind, EvidenceCategory, ReadCapability, Reliability, TemporalLabel
 from core.models.events import PipelineFailureEvent
 from core.models.evidence import EvidenceItem
 from core.models.pipeline import DeclaredDependency
@@ -97,6 +107,12 @@ def _ti_summary(ti: AirflowTaskInstance) -> dict[str, Any]:
         "hostname": ti.hostname,
         "operator": ti.operator,
     }
+
+
+def _no_dag_file(reason: str) -> DagCode:
+    """No excerpt, because the DAG's file location could not be learned (SPEC Part H: UNAVAILABLE, never guessed)."""
+    return DagCode(info=DagCodeInfo(status=DagCodeStatus.UNAVAILABLE, dag_file="the DAG file", reason=reason,
+                                    label=f"No excerpt: {reason}."))
 
 
 def failures_after(failures: list[AirflowTaskInstance], successes: list[AirflowTaskInstance]) -> bool:
@@ -379,6 +395,7 @@ class AirflowAdapter(PipelineAdapter):
 
         def run() -> list[EvidenceItem]:
             out: list[EvidenceItem] = []
+            code_read = False
             targets = self._instances_for_task(req)[:_MAX_LOGS_PER_READ]
             for ti in targets:
                 try_number = req.attempt_number if (req.attempt_number and req.task_id) else ti.try_number
@@ -409,9 +426,56 @@ class AirflowAdapter(PipelineAdapter):
                         description=f"Stack trace from {ti.task_id}, try {try_number}",
                         value=excerpt.stack_trace, reliability=Reliability.HIGH,
                         signal_text=excerpt.stack_trace, **common))
+                if req.include_dag_code and not code_read and req.task_id == ti.task_id:
+                    code_read = True  # one DAG file read per request, for the failed attempt only
+                    code = self._dag_code_item(req, ti, try_number, log.text, key, source)
+                    if code is not None:
+                        out.append(code)
             return out
 
         return self._guard(tool, run)
+
+    def _dag_code_item(self, req: ReadRequest, ti: AirflowTaskInstance, try_number: int, log_text: str, key: str,
+                       log_source: str) -> EvidenceItem | None:
+        """SPEC Part H: the failing line from the DAG file, from the full log of the failed attempt. One GET for the
+        DAG's details (file location; v1 also file token and last-parsed time) and, only when a traceback frame is in
+        the DAG's file, one GET for the file. Never raises: a failed read is an UNAVAILABLE item."""
+        if not parse_tracebacks(log_text):
+            return None
+        major = 3 if self._client.api_version == "v2" else 2
+        version = ti.dag_version.version_number if ti.dag_version is not None else None
+        try:
+            details = self._client.get_dag_details(req.pipeline_id)
+        except (AdapterError, ValueError) as exc:
+            code = _no_dag_file(f"the DAG's details could not be read ({type(exc).__name__})")
+        else:
+            loc = locate(log_text, details.fileloc) if details.fileloc else None
+            if loc is None:
+                code = _no_dag_file("Airflow did not report the DAG's file location")
+            else:
+                raw: bytes | None = None
+                read_error: str | None = None
+                if loc.frame is not None and (major == 2 or version is not None):
+                    try:
+                        raw = self._client.get_dag_source(req.pipeline_id, file_token=details.file_token,
+                                                          version_number=version)
+                    except (AdapterError, ValueError) as exc:
+                        read_error = f"the DAG file could not be read ({type(exc).__name__})"
+                code = build_excerpt(loc, raw, airflow_major=major, version_number=version,
+                                     last_parsed_at=details.last_parsed_time, read_error=read_error)
+        info = code.info
+        # SPEC Part H: a differing or uncompared Airflow 2 line, and every Airflow 3 excerpt (its stored source can be
+        # replaced without a new version), never influence confidence.
+        mismatched = info.match in (LineMatch.DIFFERS, LineMatch.NOT_COMPARED, LineMatch.STORED_VERSION)
+        where = f"line {info.line} of {info.dag_file}" if info.line else info.dag_file
+        return self._ev(
+            req, category=EvidenceCategory.STACK_TRACE, key=key + ":dag_code", capability=RC.RUN_LOGS,
+            tool="get_run_output", source=f"airflow:dag_source:{req.pipeline_id}", timestamp=ti.end_date,
+            attempt_number=try_number, description=f"Failing line from the DAG file: {where} ({info.status.value})",
+            value=code.text, reliability=Reliability.MEDIUM, content_kind=ContentKind.DAG_CODE_EXCERPT,
+            temporal_label=TemporalLabel.MISMATCHED if mismatched else TemporalLabel.CURRENT,
+            metadata={"task_id": ti.task_id, "map_index": ti.map_index, "log_source": log_source,
+                      DAG_CODE: info.model_dump(mode="json")})
 
     def get_run_history(self, req: ReadRequest) -> ReadResult:
         tool = "get_run_history"

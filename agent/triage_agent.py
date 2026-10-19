@@ -13,7 +13,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from adapters.base.interfaces import AdapterError, PipelineAdapter
-from agent.evidence_pipeline import EvidencePipeline, SanitizeReport
+from agent.evidence_pipeline import EvidencePipeline, SanitizeReport, model_evidence
 from agent.investigation import InvestigationLoop, InvestigationOutcome
 from agent.llm_provider import MOCK_LABEL, LLMProvider
 from agent.remediation import write_rationale
@@ -31,6 +31,7 @@ from core.models.enums import (
     ClaimKind,
     ConcurrencyStatus,
     ConfidenceLevel,
+    ContentKind,
     EvidenceCategory,
     HypothesisStatus,
     IncidentState,
@@ -190,7 +191,8 @@ def final_error_line(event: PipelineFailureEvent, evidence: list[EvidenceItem]) 
     reset, say) never decide the steer."""
     if event.error_message and event.error_message.strip():
         return event.error_message.strip()
-    logs = [e for e in evidence if e.category is EvidenceCategory.LOG and e.metadata.get("task_id") == event.task_id
+    logs = [e for e in evidence if e.category is EvidenceCategory.LOG and e.content_kind is ContentKind.TEXT
+            and e.metadata.get("task_id") == event.task_id
             and (event.attempt_number is None or e.attempt_number in (None, event.attempt_number))]
     for item in reversed(logs):
         text = item.value.get("excerpt") if isinstance(item.value, dict) else None
@@ -201,7 +203,8 @@ def final_error_line(event: PipelineFailureEvent, evidence: list[EvidenceItem]) 
 
 
 def _signals(event: PipelineFailureEvent, evidence: list[EvidenceItem]) -> list[PreClassifiedSignal]:
-    texts = [event.error_message or ""] + [e.raw_signal for e in evidence if e.raw_signal]
+    texts = [event.error_message or ""] + [e.raw_signal for e in evidence
+                                           if e.raw_signal and e.content_kind is ContentKind.TEXT]
     merged: dict[NormalizedSignal, PreClassifiedSignal] = {}
     for text in texts:
         if not text:
@@ -316,7 +319,10 @@ class TriageAgent:
         for tool in INITIAL_TOOLS:
             if tool not in allowlist:
                 continue
-            result = invoker.invoke(tool, incident)
+            # SPEC Part H: only this read of the failed attempt also reads the failing line from the DAG file.
+            request = (incident.model_copy(update={"include_dag_code": True})
+                       if tool == "get_run_output" and event.task_id else incident)
+            result = invoker.invoke(tool, request)
             capability_status[tool] = result.status.value
             if result.status is ReadStatus.ERROR:
                 limitations.append(f"{tool} failed: {result.detail}")
@@ -366,7 +372,8 @@ class TriageAgent:
             limitations.append(declared_check_line(declared_check))
 
         # ---------------------------------------------------------- LLM investigation
-        loop = InvestigationLoop(self._provider, invoker, pipeline)
+        loop = InvestigationLoop(self._provider, invoker, pipeline,
+                                 send_code_excerpt=self._settings.send_code_excerpt_to_llm)
         outcome = loop.run(incident=incident, evidence=evidence, signals=signals, freshness=freshness,
                            context_extra=context_extra,
                            untrusted_text={"event.error_message": error_text} if error_text else None)
@@ -399,7 +406,7 @@ class TriageAgent:
         dq = assess_data_quality(evidence)
         conclusion = outcome.conclusion
         log_ids = [e.evidence_id for e in evidence if e.category in (EvidenceCategory.LOG, EvidenceCategory.STACK_TRACE)
-                   and e.temporal_label is not TemporalLabel.MISMATCHED]
+                   and e.content_kind is ContentKind.TEXT and e.temporal_label is not TemporalLabel.MISMATCHED]
         state_ids = [e.evidence_id for e in evidence if e.category is EvidenceCategory.STATE
                      and e.temporal_label is TemporalLabel.CURRENT]
 
@@ -504,7 +511,7 @@ class TriageAgent:
                       "matched_rules": [t.rule for t in rerun.rule_trace if t.matched]})
 
         # ---------------------------------------------------------- cause cleared + selection + L4
-        candidates = [e for e in evidence if e.metadata.get(CAUSE_CLEARED_CANDIDATE)]
+        candidates = [e for e in evidence if e.metadata.get(CAUSE_CLEARED_CANDIDATE) and e.content_kind is ContentKind.TEXT]
         cleared = check_cause_cleared(category, candidates, event.failure_time)
         # An attestation lets a manual-category failure be considered for a rerun; it is never itself proof.
         fix_attested = bool(cleared.attestation_ids)
@@ -573,8 +580,11 @@ class TriageAgent:
         # ---------------------------------------------------------- plan (rationale-only LLM)
         plan: RemediationPlan | None = None
         if classification.remediation_class is RemediationClass.AUTOMATABLE and selection is not None:
-            supporting = [i for i in root_claim.evidence_ids if i in by_id]
-            planned = write_rationale(self._provider, selection=selection, evidence=evidence,
+            # SPEC Part H: a DAG-file excerpt never reaches a plan (or its hash), even when the model cited it.
+            supporting = [i for i in root_claim.evidence_ids if i in by_id and by_id[i].content_kind is ContentKind.TEXT]
+            planned = write_rationale(self._provider, selection=selection,
+                                      evidence=model_evidence(evidence,
+                                                              send_code_excerpt=self._settings.send_code_excerpt_to_llm),
                                       supporting_evidence_ids=supporting,
                                       cause_cleared_evidence_ids=cleared.accepted_ids, conditions=rerun.conditions)
             if planned.rejected_reason:

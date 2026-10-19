@@ -1,0 +1,399 @@
+{
+  "check": "SPEC Part H (I24): the failing line from the DAG file, on a local throwaway Airflow (read account, GET only)",
+  "date": "2026-10-19",
+  "cases": {
+    "triage_code_own": "the failing line is in the DAG's own file",
+    "triage_code_helper": "the failing line is in a helper module the DAG imports (Airflow does not serve it)",
+    "triage_code_changed": "the DAG's failing line was edited after the failure, then Airflow re-parsed the file"
+  },
+  "finding": "On 3.3.2 editing a function body kept DAG version 1 and replaced its stored source: the version-pinned source showed the edited line. SPEC Part H was amended (commit d4a1697): Airflow 3 excerpts are always MISMATCHED and carry a warning.",
+  "note": "The label in these runs predates that amendment on 3.3.2; the code now adds the warning and marks the item MISMATCHED.",
+  "runs": {
+    "2.10.5": {
+      "airflow_version": "2.10.5",
+      "api_version": "v1",
+      "started_at": "2026-10-19T06:29:47+00:00",
+      "dags": {
+        "triage_code_own": {
+          "read_status": "AVAILABLE",
+          "items": 1,
+          "info": {
+            "status": "EXCERPT",
+            "dag_file": "zz_dagcode_own.py",
+            "label": "matches the line Python printed",
+            "line": 18,
+            "first_line": 13,
+            "match": "MATCHES",
+            "reason": null,
+            "failing_file": null,
+            "dag_frames": 1,
+            "version_number": null,
+            "last_parsed_at": "2026-10-19T06:31:27.213398Z",
+            "secrets_redacted": 0
+          },
+          "excerpt": "\n\ndef own_load():\n    rows = 3\n    batch = \"orders\"\n    raise RuntimeError(\"[triage-live] the failing line is in the DAG file itself\")\n\n\nwith DAG(dag_id=\"triage_code_own\", start_date=datetime(2026, 1, 1), schedule=\"@once\", catchup=False,\n         default_args={\"retries\": 0}, tags=[\"triage-live-test\"]):\n    PythonOperator(task_id=\"load\", python_callable=own_load)\n",
+          "requests": [
+            "GET /api/v1/dags/triage_code_own/dagRuns/scheduled__2026-01-01T00:00:00+00:00/taskInstances?limit=100&offset=0",
+            "GET /api/v1/dags/triage_code_own/dagRuns/scheduled__2026-01-01T00:00:00+00:00/taskInstances/load/logs/1?full_content=true",
+            "GET /api/v1/dags/triage_code_own/details",
+            "GET /api/v1/dagSources/<file token: REDACTED>"
+          ],
+          "temporal_label": "CURRENT"
+        },
+        "triage_code_helper": {
+          "read_status": "AVAILABLE",
+          "items": 1,
+          "info": {
+            "status": "NOT_IN_DAG_FILE",
+            "dag_file": "zz_dagcode_own.py",
+            "label": "The failing code is in zz_dagcode_helper.py, which Airflow does not show; only the DAG's own file can be read.",
+            "line": null,
+            "first_line": null,
+            "match": null,
+            "reason": null,
+            "failing_file": "zz_dagcode_helper.py",
+            "dag_frames": 0,
+            "version_number": null,
+            "last_parsed_at": null,
+            "secrets_redacted": 0
+          },
+          "excerpt": null,
+          "requests": [
+            "GET /api/v1/dags/triage_code_helper/dagRuns/scheduled__2026-01-01T00:00:00+00:00/taskInstances?limit=100&offset=0",
+            "GET /api/v1/dags/triage_code_helper/dagRuns/scheduled__2026-01-01T00:00:00+00:00/taskInstances/load/logs/1?full_content=true",
+            "GET /api/v1/dags/triage_code_helper/details"
+          ],
+          "temporal_label": "CURRENT"
+        },
+        "triage_code_changed": {
+          "read_status": "AVAILABLE",
+          "items": 1,
+          "info": {
+            "status": "EXCERPT",
+            "dag_file": "zz_dagcode_changed.py",
+            "label": "differs from the line Python printed: the file may have changed since the failure (Airflow last parsed it at 2026-10-19 06:31 UTC)",
+            "line": 14,
+            "first_line": 9,
+            "match": "DIFFERS",
+            "reason": null,
+            "failing_file": null,
+            "dag_frames": 1,
+            "version_number": null,
+            "last_parsed_at": "2026-10-19T06:31:26.064125Z",
+            "secrets_redacted": 0
+          },
+          "excerpt": "except ImportError:  # Airflow 2.x\n    from airflow.operators.python import PythonOperator\n\n\ndef changed_load():\n    raise RuntimeError(\"[triage-live] edited after the failure\")\n\n\nwith DAG(dag_id=\"triage_code_changed\", start_date=datetime(2026, 1, 1), schedule=\"@once\", catchup=False,\n         default_args={\"retries\": 0}, tags=[\"triage-live-test\"]):\n    PythonOperator(task_id=\"load\", python_callable=changed_load)\n",
+          "requests": [
+            "GET /api/v1/dags/triage_code_changed/dagRuns/scheduled__2026-01-01T00:00:00+00:00/taskInstances?limit=100&offset=0",
+            "GET /api/v1/dags/triage_code_changed/dagRuns/scheduled__2026-01-01T00:00:00+00:00/taskInstances/load/logs/1?full_content=true",
+            "GET /api/v1/dags/triage_code_changed/details",
+            "GET /api/v1/dagSources/Ii9vcHQvYWlyZmxvdy9kYWdzL3p6X2RhZ2NvZGVfY2hhbmdlZC5weSI.zvpvqzkxXQVe2n1IzWCzPeBRTBE"
+          ],
+          "temporal_label": "MISMATCHED",
+          "excerpt_shows": "edited line"
+        }
+      },
+      "checks": [
+        {
+          "check": "triage_code_own: only GET requests",
+          "ok": true,
+          "detail": [
+            "GET"
+          ]
+        },
+        {
+          "check": "triage_code_own: one DAG-code item",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "check": "triage_code_own: one GET for the DAG's details",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "check": "triage_code_own: exactly one GET for the file",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "check": "triage_code_own: the excerpt is at the failing line",
+          "ok": true,
+          "detail": [
+            "EXCERPT",
+            18,
+            null
+          ]
+        },
+        {
+          "check": "triage_code_own: matches the line Python printed",
+          "ok": true,
+          "detail": "matches the line Python printed"
+        },
+        {
+          "check": "triage_code_helper: only GET requests",
+          "ok": true,
+          "detail": [
+            "GET"
+          ]
+        },
+        {
+          "check": "triage_code_helper: one DAG-code item",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "check": "triage_code_helper: one GET for the DAG's details",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "check": "triage_code_helper: no excerpt, the helper file named",
+          "ok": true,
+          "detail": "The failing code is in zz_dagcode_helper.py, which Airflow does not show; only the DAG's own file can be read."
+        },
+        {
+          "check": "triage_code_helper: the file was not read",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "check": "triage_code_changed: only GET requests",
+          "ok": true,
+          "detail": [
+            "GET"
+          ]
+        },
+        {
+          "check": "triage_code_changed: one DAG-code item",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "check": "triage_code_changed: one GET for the DAG's details",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "check": "triage_code_changed: exactly one GET for the file",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "check": "triage_code_changed: the excerpt is at the failing line",
+          "ok": true,
+          "detail": [
+            "EXCERPT",
+            14,
+            null
+          ]
+        },
+        {
+          "check": "triage_code_changed: differs, with the last-parsed time",
+          "ok": true,
+          "detail": "differs from the line Python printed: the file may have changed since the failure (Airflow last parsed it at 2026-10-19 06:31 UTC)"
+        }
+      ],
+      "failed_at": "2026-10-19T06:30:21.484437+00:00",
+      "edited_at": "2026-10-19T06:30:48+00:00",
+      "ok": true,
+      "finished_at": "2026-10-19T06:31:37+00:00"
+    },
+    "3.3.2": {
+      "airflow_version": "3.3.2",
+      "api_version": "v2",
+      "started_at": "2026-10-19T06:31:58+00:00",
+      "dags": {
+        "triage_code_own": {
+          "read_status": "AVAILABLE",
+          "items": 1,
+          "info": {
+            "status": "EXCERPT",
+            "dag_file": "zz_dagcode_own.py",
+            "label": "source stored for DAG version 1",
+            "line": 18,
+            "first_line": 13,
+            "match": "STORED_VERSION",
+            "reason": null,
+            "failing_file": null,
+            "dag_frames": 1,
+            "version_number": 1,
+            "last_parsed_at": null,
+            "secrets_redacted": 0
+          },
+          "excerpt": "\n\ndef own_load():\n    rows = 3\n    batch = \"orders\"\n    raise RuntimeError(\"[triage-live] the failing line is in the DAG file itself\")\n\n\nwith DAG(dag_id=\"triage_code_own\", start_date=datetime(2026, 1, 1), schedule=\"@once\", catchup=False,\n         default_args={\"retries\": 0}, tags=[\"triage-live-test\"]):\n    PythonOperator(task_id=\"load\", python_callable=own_load)\n",
+          "requests": [
+            "GET /api/v2/dags/triage_code_own/dagRuns/scheduled__2026-01-01T00:00:00+00:00/taskInstances?limit=100&offset=0",
+            "GET /api/v2/dags/triage_code_own/dagRuns/scheduled__2026-01-01T00:00:00+00:00/taskInstances/load/logs/1?full_content=true",
+            "GET /api/v2/dags/triage_code_own/details",
+            "GET /api/v2/dagSources/triage_code_own?version_number=1"
+          ],
+          "temporal_label": "CURRENT"
+        },
+        "triage_code_helper": {
+          "read_status": "AVAILABLE",
+          "items": 1,
+          "info": {
+            "status": "NOT_IN_DAG_FILE",
+            "dag_file": "zz_dagcode_own.py",
+            "label": "The failing code is in zz_dagcode_helper.py, which Airflow does not show; only the DAG's own file can be read.",
+            "line": null,
+            "first_line": null,
+            "match": null,
+            "reason": null,
+            "failing_file": "zz_dagcode_helper.py",
+            "dag_frames": 0,
+            "version_number": null,
+            "last_parsed_at": null,
+            "secrets_redacted": 0
+          },
+          "excerpt": null,
+          "requests": [
+            "GET /api/v2/dags/triage_code_helper/dagRuns/scheduled__2026-01-01T00:00:00+00:00/taskInstances?limit=100&offset=0",
+            "GET /api/v2/dags/triage_code_helper/dagRuns/scheduled__2026-01-01T00:00:00+00:00/taskInstances/load/logs/1?full_content=true",
+            "GET /api/v2/dags/triage_code_helper/details"
+          ],
+          "temporal_label": "CURRENT"
+        },
+        "triage_code_changed": {
+          "read_status": "AVAILABLE",
+          "items": 1,
+          "info": {
+            "status": "EXCERPT",
+            "dag_file": "zz_dagcode_changed.py",
+            "label": "source stored for DAG version 1",
+            "line": 14,
+            "first_line": 9,
+            "match": "STORED_VERSION",
+            "reason": null,
+            "failing_file": null,
+            "dag_frames": 1,
+            "version_number": 1,
+            "last_parsed_at": null,
+            "secrets_redacted": 0
+          },
+          "excerpt": "except ImportError:  # Airflow 2.x\n    from airflow.operators.python import PythonOperator\n\n\ndef changed_load():\n    raise RuntimeError(\"[triage-live] edited after the failure\")\n\n\nwith DAG(dag_id=\"triage_code_changed\", start_date=datetime(2026, 1, 1), schedule=\"@once\", catchup=False,\n         default_args={\"retries\": 0}, tags=[\"triage-live-test\"]):\n    PythonOperator(task_id=\"load\", python_callable=changed_load)\n",
+          "requests": [
+            "GET /api/v2/dags/triage_code_changed/dagRuns/scheduled__2026-01-01T00:00:00+00:00/taskInstances?limit=100&offset=0",
+            "GET /api/v2/dags/triage_code_changed/dagRuns/scheduled__2026-01-01T00:00:00+00:00/taskInstances/load/logs/1?full_content=true",
+            "GET /api/v2/dags/triage_code_changed/details",
+            "GET /api/v2/dagSources/triage_code_changed?version_number=1"
+          ],
+          "temporal_label": "CURRENT",
+          "excerpt_shows": "edited line"
+        }
+      },
+      "checks": [
+        {
+          "check": "triage_code_own: only GET requests",
+          "ok": true,
+          "detail": [
+            "GET"
+          ]
+        },
+        {
+          "check": "triage_code_own: one DAG-code item",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "check": "triage_code_own: one GET for the DAG's details",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "check": "triage_code_own: exactly one GET for the file",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "check": "triage_code_own: the excerpt is at the failing line",
+          "ok": true,
+          "detail": [
+            "EXCERPT",
+            18,
+            null
+          ]
+        },
+        {
+          "check": "triage_code_own: labelled with the stored DAG version, never 'matches'",
+          "ok": true,
+          "detail": "source stored for DAG version 1"
+        },
+        {
+          "check": "triage_code_helper: only GET requests",
+          "ok": true,
+          "detail": [
+            "GET"
+          ]
+        },
+        {
+          "check": "triage_code_helper: one DAG-code item",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "check": "triage_code_helper: one GET for the DAG's details",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "check": "triage_code_helper: no excerpt, the helper file named",
+          "ok": true,
+          "detail": "The failing code is in zz_dagcode_helper.py, which Airflow does not show; only the DAG's own file can be read."
+        },
+        {
+          "check": "triage_code_helper: the file was not read",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "check": "triage_code_changed: only GET requests",
+          "ok": true,
+          "detail": [
+            "GET"
+          ]
+        },
+        {
+          "check": "triage_code_changed: one DAG-code item",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "check": "triage_code_changed: one GET for the DAG's details",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "check": "triage_code_changed: exactly one GET for the file",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "check": "triage_code_changed: the excerpt is at the failing line",
+          "ok": true,
+          "detail": [
+            "EXCERPT",
+            14,
+            null
+          ]
+        },
+        {
+          "check": "triage_code_changed: labelled with the stored DAG version, never 'matches'",
+          "ok": true,
+          "detail": "source stored for DAG version 1"
+        }
+      ],
+      "changed_dag_versions": {
+        "failed_ti_version": 1,
+        "versions": [
+          1
+        ]
+      },
+      "failed_at": "2026-10-19T06:32:17.641329+00:00",
+      "edited_at": "2026-10-19T06:32:19+00:00",
+      "ok": true,
+      "finished_at": "2026-10-19T06:32:30+00:00"
+    }
+  }
+}

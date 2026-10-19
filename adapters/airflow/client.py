@@ -13,6 +13,8 @@ Uses AIRFLOW_READ_* credentials only. Three independent guards keep it read-only
 Every path parameter is validated against a strict pattern and URL-encoded.
 """
 
+import json
+import re
 from datetime import datetime
 from typing import Any, TypeVar
 from urllib.parse import quote
@@ -45,6 +47,11 @@ _PAGE_SIZE = 100
 _MAX_PAGES = 50
 
 M = TypeVar("M", bound=BaseModel)
+
+
+# v1 file tokens are URL-safe signed values; the DAG file itself is capped at 512 KB after decoding (Part H).
+_FILE_TOKEN_RE = re.compile(r"[A-Za-z0-9_\-.=]{1,2048}")
+_MAX_SOURCE_RESPONSE_BYTES = 2 * 1024 * 1024
 
 
 class AirflowUnavailableError(AdapterError):
@@ -140,6 +147,7 @@ class AirflowReadClient:
                 f"only for {sorted(SUPPORTED_API_VERSIONS)} (v1: Airflow 2.x, v2: Airflow 3.x)"
             )
         self._config = config
+        self.api_version = config.api_version
         self._prefix = f"/api/{config.api_version}"
         if http is None:
             auth: httpx.Auth | None = None
@@ -205,6 +213,31 @@ class AirflowReadClient:
 
     def get_dag_details(self, dag_id: str) -> AirflowDagDetail:
         return self._get_model(AirflowDagDetail, f"/dags/{_seg(dag_id, PIPELINE_ID_RE, 'dag_id')}/details")
+
+    def get_dag_source(self, dag_id: str, *, file_token: str | None = None,
+                       version_number: int | None = None) -> bytes:
+        """The DAG's own file as Airflow serves it (SPEC Part H): v1 by its file token (the file now), v2 by DAG id
+        and version number (the source stored for that version). Returns the content as UTF-8 bytes; the response is
+        decoded strictly and refused when it is larger than a fixed cap. GET only, like every read here."""
+        if self._config.api_version == "v2":
+            if version_number is None or isinstance(version_number, bool) or version_number < 1:
+                raise ValueError("a DAG version number is required on Airflow 3")
+            path, params = f"/dagSources/{_seg(dag_id, PIPELINE_ID_RE, 'dag_id')}", {"version_number": int(version_number)}
+        else:
+            if not file_token or not _FILE_TOKEN_RE.fullmatch(file_token):
+                raise ValueError("invalid file_token")
+            path, params = f"/dagSources/{file_token}", None
+        raw = self._get(path, params).content
+        if len(raw) > _MAX_SOURCE_RESPONSE_BYTES:
+            raise AirflowResponseError(f"DAG source response for {path} is larger than the cap")
+        try:
+            payload = json.loads(raw.decode("utf-8", errors="strict"))
+            content = payload.get("content") if isinstance(payload, dict) else None
+            if not isinstance(content, str):
+                raise ValueError("no content")
+            return content.encode("utf-8", errors="strict")
+        except (UnicodeError, ValueError) as exc:
+            raise AirflowResponseError(f"DAG source response for {path} is not UTF-8 JSON with content") from exc
 
     def get_tasks(self, dag_id: str) -> list[AirflowTask]:
         return self._get_model(AirflowTaskCollection, f"/dags/{_seg(dag_id, PIPELINE_ID_RE, 'dag_id')}/tasks").tasks

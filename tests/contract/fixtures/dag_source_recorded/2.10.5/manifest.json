@@ -1,0 +1,20 @@
+{
+  "provenance": "RECORDED FROM A LIVE AIRFLOW 2.10.5 (local Docker, 2026-10-19) by a local SPEC Part H check script (not committed); the v1 file token is replaced by a placeholder; Authorization headers were never recorded",
+  "airflow_version": "2.10.5",
+  "api_version": "v1",
+  "dag_id": "triage_code_own",
+  "files": {
+    "dag_details.json": {
+      "path": "/api/v1/dags/triage_code_own/details",
+      "query": ""
+    },
+    "task_instance.json": {
+      "path": "/api/v1/dags/triage_code_own/dagRuns/scheduled__2026-01-01T00%3A00%3A00%2B00%3A00/taskInstances/load",
+      "query": ""
+    },
+    "dag_source.json": {
+      "path": "/api/v1/dagSources/REDACTED-signed-with-the-instance-secret-key",
+      "query": ""
+    }
+  }
+}

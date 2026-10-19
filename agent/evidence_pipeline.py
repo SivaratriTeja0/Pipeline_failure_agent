@@ -8,12 +8,21 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from core.evidence.freshness import FreshnessContext, apply_freshness
+from core.models.enums import ContentKind
 from core.models.evidence import EvidenceItem
 from security.pii import PIIMasker
 from security.prompt_injection import detect_injection, wrap_evidence
 from security.secrets import scrub_secrets
 
 PER_ITEM_CHARS = 6000
+INJECTION_SUSPECTED = "injection_suspected"  # metadata flag set on a flagged DAG-file excerpt (SPEC Part H)
+
+
+def model_evidence(items: list[EvidenceItem], *, send_code_excerpt: bool) -> list[EvidenceItem]:
+    """What the model may see (SPEC Part H): every TEXT item; a DAG-file excerpt only when SEND_CODE_EXCERPT_TO_LLM
+    is on, only with an excerpt, and never when the injection scan flagged it. People see every item regardless."""
+    return [e for e in items if e.content_kind is ContentKind.TEXT or (
+        send_code_excerpt and e.value and not e.metadata.get(INJECTION_SUSPECTED))]
 
 
 def _flatten(value: Any) -> str:
@@ -74,6 +83,8 @@ class EvidencePipeline:
                 for pattern in scan.matches:
                     if pattern not in self.report.injection_patterns:
                         self.report.injection_patterns.append(pattern)
+                if cleaned.content_kind is ContentKind.DAG_CODE_EXCERPT:  # Part H: withheld from the model
+                    cleaned = cleaned.model_copy(update={"metadata": {**cleaned.metadata, INJECTION_SUSPECTED: True}})
             out.append(cleaned)
         return out
 

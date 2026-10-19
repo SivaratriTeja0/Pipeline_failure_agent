@@ -5,7 +5,7 @@ from typing import Any
 
 from core.canonical import canonical_hash
 from core.evidence.normalizer import normalize
-from core.models.enums import EvidenceCategory, Reliability, Sensitivity
+from core.models.enums import ContentKind, EvidenceCategory, Reliability, Sensitivity, TemporalLabel
 from core.models.evidence import EvidenceItem, Provenance
 from core.models.reads import ReadRequest
 
@@ -37,6 +37,8 @@ def build_evidence(
     sensitivity: Sensitivity = Sensitivity.INTERNAL,
     demo_label: str | None = None,
     metadata: dict[str, Any] | None = None,
+    temporal_label: TemporalLabel = TemporalLabel.CURRENT,
+    content_kind: ContentKind = ContentKind.TEXT,
 ) -> EvidenceItem:
     meta: dict[str, Any] = {"pipeline_id": req.pipeline_id, **(metadata or {})}
     if demo_label:
@@ -71,4 +73,6 @@ def build_evidence(
             investigation_cycle=req.investigation_cycle,
         ),
         metadata=meta,
+        temporal_label=temporal_label,
+        content_kind=content_kind,
     )

@@ -88,6 +88,21 @@ class PrimaryAction(StrictModel):
     endpoint: str
 
 
+class FailingCode(StrictModel):
+    """SPEC Part H: where the error occurred in the DAG file. Written by code from the adapter's reading, never by the
+    LLM; ``code`` is untrusted text and is only ever shown as inert plain text."""
+
+    title: str = "Where the error occurred"
+    status: str                       # EXCERPT | NOT_IN_DAG_FILE | UNAVAILABLE
+    file_name: str
+    line: int | None = None
+    first_line: int | None = None
+    label: str
+    note: str
+    code: str | None = None
+    evidence_id: str
+
+
 class SolutionCard(StrictModel):
     incident_id: str
     investigation_cycle: int
@@ -107,6 +122,7 @@ class SolutionCard(StrictModel):
     remediation_class: RemediationClass
     verification_caveat: str
     primary_action: PrimaryAction | None = None
+    failing_code: FailingCode | None = None
     llm_written: list[str] = Field(default_factory=list, description="fields whose text came from the LLM")
     limitations: list[str] = Field(default_factory=list)
     created_at: datetime

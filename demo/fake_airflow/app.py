@@ -16,6 +16,7 @@ from typing import Any
 from fastapi import Body, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 
+from demo.fake_airflow.dag_sources import LAST_PARSED_TIME, file_token
 from demo.fake_airflow.state import FAKE_LABEL, FakeAirflowState, RecordedRequest, load_scenario
 
 API = "/api/v1"
@@ -87,7 +88,16 @@ def create_app(state: FakeAirflowState) -> FastAPI:
     @app.get(f"{API}/dags/{{dag_id}}/details")
     def get_dag_details(dag_id: str) -> dict[str, Any]:
         dag = _dag_or_404(dag_id)
-        return {k: v for k, v in dag.items() if k != "tasks"}
+        return {"file_token": file_token(dag_id), "last_parsed_time": LAST_PARSED_TIME,
+                **{k: v for k, v in dag.items() if k != "tasks"}}
+
+    @app.get(f"{API}/dagSources/{{token}}")
+    def get_dag_source(token: str) -> dict[str, Any]:
+        """The DAG's own file (Airflow 2: by file token). Only DAGs with a demo file have one."""
+        dag_id = next((d["dag_id"] for d in state.dags if file_token(d["dag_id"]) == token), None)
+        if dag_id is None or dag_id not in state.dag_sources:
+            raise HTTPException(status_code=404, detail="DAG source not found")
+        return {"content": state.dag_sources[dag_id]}
 
     @app.get(f"{API}/dags/{{dag_id}}/tasks")
     def get_tasks(dag_id: str) -> dict[str, Any]:

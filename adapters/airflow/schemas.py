@@ -45,6 +45,8 @@ class AirflowDag(_AirflowModel):
     next_dagrun_run_after: datetime | None = None
     is_active: bool | None = None
     fileloc: str | None = None
+    file_token: str | None = None  # v1: the signed token GET /dagSources/{file_token} takes
+    last_parsed_time: datetime | None = None
     owners: list[str] = Field(default_factory=list)
     max_active_runs: int | None = None
     max_active_tasks: int | None = None
@@ -100,6 +102,12 @@ class AirflowDagRunCollection(_AirflowModel):
     total_entries: int
 
 
+class AirflowDagVersion(_AirflowModel):
+    """Airflow 3: the DAG version a task instance ran with."""
+
+    version_number: int | None = None
+
+
 class AirflowTaskInstance(_AirflowModel):
     task_id: str
     dag_id: str
@@ -115,6 +123,7 @@ class AirflowTaskInstance(_AirflowModel):
     pool: str | None = None
     queue: str | None = None
     operator: str | None = None
+    dag_version: AirflowDagVersion | None = None  # Airflow 3 only
 
 
 class AirflowTaskInstanceCollection(_AirflowModel):

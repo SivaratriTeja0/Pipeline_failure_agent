@@ -203,7 +203,7 @@ class HealingOrchestrator:
     def _solution_card(self, result: TriageResult) -> SolutionCard:
         """LLM prose (untrusted) + deterministic facts -> Solution card. Audited; never executes anything."""
         report, plan = result.report, result.plan
-        draft = write_solution(self._provider, report, plan)
+        draft = write_solution(self._provider, report, plan, send_code_excerpt=self.settings.send_code_excerpt_to_llm)
         next_run = (self._adapter.next_scheduled_run(report.pipeline_id)
                     if fix_type_for(report) is FixType.GUIDED_MANUAL else None)
         build = build_solution_card(report=report, plan=plan, draft=draft.draft,

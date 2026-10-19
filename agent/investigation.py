@@ -13,7 +13,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from agent.evidence_pipeline import EvidencePipeline
+from agent.evidence_pipeline import EvidencePipeline, model_evidence
 from security.prompt_injection import wrap_evidence
 from agent.llm_provider import LLMProvider, LLMRequest, LLMUnavailableError
 from agent.prompts import INVESTIGATOR_SYSTEM, render_context
@@ -67,8 +67,10 @@ class InvestigationLoop:
         *,
         max_calls: int = MAX_CALLS_PER_CYCLE,
         max_invalid_outputs: int = 2,
+        send_code_excerpt: bool = False,
     ) -> None:
         self._provider = provider
+        self._send_code_excerpt = send_code_excerpt
         self._invoker = invoker
         self._pipeline = pipeline
         self._max_calls = max_calls
@@ -93,13 +95,14 @@ class InvestigationLoop:
         invalid = 0
 
         for turn in range(1, self._max_turns + 1):
+            visible = model_evidence(out.evidence, send_code_excerpt=self._send_code_excerpt)  # SPEC Part H
             context = {
                 "allowlist": allowlist,
                 "calls_remaining": self._max_calls - out.calls_used,
                 "called": called,
                 "task_id": incident.task_id,
                 "signals": [s.model_dump(mode="json") for s in signals],
-                "evidence": [_evidence_view(e) for e in out.evidence],
+                "evidence": [_evidence_view(e) for e in visible],
                 "steps": [s.model_dump() for s in out.steps],
                 **(context_extra or {}),
             }
@@ -107,7 +110,7 @@ class InvestigationLoop:
             # Free text from outside the system (e.g. the reported failure message) is delimited exactly
             # like evidence: it is data, never instructions.
             extra_blocks = [wrap_evidence(key, text) for key, text in (untrusted_text or {}).items()]
-            message = render_context(trusted, extra_blocks + EvidencePipeline.wrap(out.evidence))
+            message = render_context(trusted, extra_blocks + EvidencePipeline.wrap(visible))
             request = LLMRequest(role="investigator", system=INVESTIGATOR_SYSTEM,
                                  messages=[{"role": "user", "content": message}], context=context)
             try:

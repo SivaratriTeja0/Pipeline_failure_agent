@@ -20,6 +20,7 @@ from pydantic import BaseModel
 
 from core.models.enums import (
     ClaimKind,
+    ContentKind,
     EvidenceCategory,
     ExecutionMode,
     IncidentState,
@@ -30,6 +31,7 @@ from core.models.enums import (
 )
 from core.models.guided import (
     DraftClaim,
+    FailingCode,
     FixType,
     PrimaryAction,
     SolutionCard,
@@ -40,6 +42,7 @@ from core.models.reasoning import Claim
 from core.models.remediation import RemediationPlan
 from core.models.report import UniversalTriageReport
 from core.evidence.conventions import BASIS_INFERRED, TRIAGE_MARKERS, cause_cleared_basis
+from core.evidence.dag_code import DAG_CODE, DagCodeInfo
 from core.remediation.guidance import RETRY_WATCH, fill, guidance_for, primary_signal
 from core.remediation.progress import STATE_ONLY_CAVEAT
 from core.taxonomy.categories import FailureCategory
@@ -249,6 +252,24 @@ def test_run_step(next_run_at: datetime | None) -> str:
     return f"{TEST_RUN_STEP} Or wait until the next scheduled run at {when}, then click Re-check."
 
 
+FAILING_CODE_NOTE = ("Read from Airflow with the read-only account. It shows where the error occurred in the DAG "
+                     "file, not why it happened.")
+
+
+def failing_code_for(report: UniversalTriageReport) -> FailingCode | None:
+    """SPEC Part H: the card's "Where the error occurred" section, from the failed task's DAG-file reading only. The
+    excerpt (already scrubbed and masked) is carried as text for inert display; nothing here interprets it."""
+    item = next((e for e in report.evidence if e.content_kind is ContentKind.DAG_CODE_EXCERPT
+                 and e.metadata.get("task_id") in (None, report.task_id)
+                 and e.execution_id == report.execution_id), None)
+    if item is None or not isinstance(item.metadata.get(DAG_CODE), dict):
+        return None
+    info = DagCodeInfo.model_validate(item.metadata[DAG_CODE])
+    return FailingCode(status=info.status.value, file_name=info.dag_file, line=info.line, first_line=info.first_line,
+                       label=info.label, note=FAILING_CODE_NOTE,
+                       code=item.value if isinstance(item.value, str) else None, evidence_id=item.evidence_id)
+
+
 def _cited(draft: DraftClaim, known: set[str]) -> list[str]:
     return [i for i in dict.fromkeys(draft.evidence_ids) if i in known]
 
@@ -259,7 +280,8 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
     fix_type = fix_type_for(report)
     known = {e.evidence_id for e in report.evidence}
     root_ids = [i for i in report.root_cause.evidence_ids if i in known]
-    log_ids = [e.evidence_id for e in report.evidence if e.category in (EvidenceCategory.LOG, EvidenceCategory.STACK_TRACE)]
+    log_ids = [e.evidence_id for e in report.evidence if e.category in (EvidenceCategory.LOG, EvidenceCategory.STACK_TRACE)
+               and e.content_kind is ContentKind.TEXT]
     anchor_ids = root_ids or [i for i in report.primary_failure.evidence_ids if i in known] or log_ids[:1]
     llm_written: list[str] = []
     limitations: list[str] = []
@@ -404,5 +426,5 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
         remediation_confidence=report.remediation_confidence, rerun_safety=report.rerun_safety,
         remediation_class=report.remediation_class, verification_caveat=STATE_ONLY_CAVEAT,
         primary_action=primary_action_for(fix_type, report.incident_state, report.incident_id, plan),
-        llm_written=llm_written, limitations=limitations, created_at=now)
+        failing_code=failing_code_for(report), llm_written=llm_written, limitations=limitations, created_at=now)
     return CardBuild(card=card, suppressed_reason=suppressed)

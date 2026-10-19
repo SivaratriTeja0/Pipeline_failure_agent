@@ -1,0 +1,6 @@
+{
+  "content": "\"\"\"Temporary DAGs for the Part H live check (removed after the run).\"\"\"\n\nfrom datetime import datetime\n\nfrom airflow import DAG\n\ntry:  # Airflow 3\n    from airflow.providers.standard.operators.python import PythonOperator\nexcept ImportError:  # Airflow 2.x\n    from airflow.operators.python import PythonOperator\n\nfrom zz_dagcode_helper import helper_load\n\n\ndef own_load():\n    rows = 3\n    batch = \"orders\"\n    raise RuntimeError(\"[triage-live] the failing line is in the DAG file itself\")\n\n\nwith DAG(dag_id=\"triage_code_own\", start_date=datetime(2026, 1, 1), schedule=\"@once\", catchup=False,\n         default_args={\"retries\": 0}, tags=[\"triage-live-test\"]):\n    PythonOperator(task_id=\"load\", python_callable=own_load)\n\nwith DAG(dag_id=\"triage_code_helper\", start_date=datetime(2026, 1, 1), schedule=\"@once\", catchup=False,\n         default_args={\"retries\": 0}, tags=[\"triage-live-test\"]):\n    PythonOperator(task_id=\"load\", python_callable=helper_load)\n",
+  "dag_display_name": "triage_code_own",
+  "dag_id": "triage_code_own",
+  "version_number": 1
+}

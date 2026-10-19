@@ -8,7 +8,7 @@ strict validation and the card falls back to deterministic text. The card itself
 
 from pydantic import BaseModel
 
-from agent.evidence_pipeline import EvidencePipeline
+from agent.evidence_pipeline import EvidencePipeline, model_evidence
 from agent.llm_provider import LLMProvider, LLMRequest, LLMUnavailableError
 from agent.prompts import SOLUTION_SYSTEM, render_context
 from agent.schemas import LLMOutputError, parse_llm_json
@@ -24,7 +24,9 @@ class DraftResult(BaseModel):
     rejected_reason: str | None = None
 
 
-def write_solution(provider: LLMProvider, report: UniversalTriageReport, plan: RemediationPlan | None) -> DraftResult:
+def write_solution(provider: LLMProvider, report: UniversalTriageReport, plan: RemediationPlan | None, *,
+                   send_code_excerpt: bool = False) -> DraftResult:
+    visible = model_evidence(report.evidence, send_code_excerpt=send_code_excerpt)  # SPEC Part H
     context = {
         "fix_type": fix_type_for(report).value,
         "pipeline_id": report.pipeline_id, "task_id": report.task_id, "execution_id": report.execution_id,
@@ -35,12 +37,12 @@ def write_solution(provider: LLMProvider, report: UniversalTriageReport, plan: R
         "plan": None if plan is None else {
             "action_type": plan.action_type.value if plan.action_type else None,
             "task_instances_to_clear": [t.task_id for t in plan.task_instances_to_clear]},
-        "evidence_ids": [e.evidence_id for e in report.evidence],
+        "evidence_ids": [e.evidence_id for e in visible],
         # a person fixed the cause and fresh evidence confirmed it; the plan re-runs the original failed run
         "fix_attested": any(e.metadata.get(FIX_ATTESTATION) is True for e in report.evidence),
     }
     request = LLMRequest(role="solution", system=SOLUTION_SYSTEM,
-                         messages=[{"role": "user", "content": render_context(context, EvidencePipeline.wrap(report.evidence))}],
+                         messages=[{"role": "user", "content": render_context(context, EvidencePipeline.wrap(visible))}],
                          context=context)
     try:
         response = provider.generate(request)

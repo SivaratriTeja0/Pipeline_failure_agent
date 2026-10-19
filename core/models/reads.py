@@ -26,6 +26,9 @@ class ReadRequest(StrictModel):
     limit: int = Field(default=5, ge=1, le=25)
     # Phase 2.6: the task's declared upstream dependencies, from the registration (never from LLM text).
     declared_upstream: list[DeclaredDependency] = Field(default_factory=list)
+    # SPEC Part H: also read the failing line from the DAG file. Set only by the agent's initial collection for the
+    # failed attempt (never from LLM text), so the file is read once per triage.
+    include_dag_code: bool = False
 
 
 class ReadResult(StrictModel):

@@ -144,6 +144,29 @@ SPEC L9a was validated end to end on both versions: the real agent, LIVE against
 
 On both versions exactly three real clears were sent and the audit chain verified. What real Airflow showed, now mirrored by the fake: an instance that never ran (upstream_failed, or skipped by its trigger rule) has try number 0 and a start time equal to its end time; a skip by trigger rule does not raise the try number, so the agent recognises "skipped" before asking whether the check ran again.
 
+## The failing line from the DAG file on real Airflow (2026-10-19)
+
+SPEC Part H was checked on both versions with the agent's own read client and adapter, as `triage_reader`, GET only.
+Three temporary DAG files (never committed) failed once each. Results:
+[`demo/live_test/results/dag_code_2026-10-19.json`](../demo/live_test/results/dag_code_2026-10-19.json); the recorded
+responses are contract fixtures in `tests/contract/fixtures/dag_source_recorded/`.
+
+| Case | 2.10.5 | 3.3.2 |
+|---|---|---|
+| Failing line in the DAG's own file | excerpt at the line, "matches the line Python printed" | excerpt at the line, from the source stored for DAG version 1 |
+| Failing line in a helper module | no excerpt; "The failing code is in zz_dagcode_helper.py, which Airflow does not show"; the file is not read | same |
+| Failing line edited after the failure | "differs from the line Python printed … (Airflow last parsed it at …)", MISMATCHED | **the edited line**: still version 1, whose stored source Airflow replaced |
+| Requests per triage | 1 GET for the DAG details, 1 GET `/dagSources/<file token>` | 1 GET for the DAG details, 1 GET `/dagSources/<dag_id>?version_number=N` |
+
+Response shapes: v1 returns `{"content"}`; v2 returns `{"content", "dag_id", "version_number", "dag_display_name"}`. The
+task instance records `dag_version.version_number` only on Airflow 3.
+
+**What changed because of it:** on 3.3.2, editing a function body did not create a new DAG version, and Airflow replaced
+the source it stores for the existing one. Airflow 3 also prints no source line to compare with, so nothing confirms
+that the stored source is the code that failed. SPEC Part H was amended: an Airflow 3 excerpt is labelled "source stored
+for DAG version N; Airflow can replace it when the file changes without a new version, so it may differ from the code
+that failed" and is always MISMATCHED (shown to people, never used for confidence).
+
 ## Fake Airflow vs real Airflow
 
 Comparing the FAKE AIRFLOW (DEMO) responses with the recorded 2.10.5 responses:

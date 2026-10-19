@@ -17,6 +17,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from demo.fake_airflow.dag_sources import default_source
+
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 FAKE_LABEL = "FAKE AIRFLOW (DEMO)"
 
@@ -48,6 +50,8 @@ class FakeAirflowState(BaseModel):
     # task_id -> the state that task reaches after a "success" clear instead of success (failed, skipped,
     # running): lets a declared check task fail, be skipped or hang while the tasks it covers succeed (SPEC L9a)
     clear_task_outcomes: dict[str, str] = Field(default_factory=dict)
+    # dag_id -> the DAG file served by GET /dagSources/{file_token} (SPEC Part H); a DAG without one answers 404
+    dag_sources: dict[str, str] = Field(default_factory=dict)
     scheduler_delay: int = 1
     post_failure_pool_success: bool = False
     sim_time: str = "2026-10-09T00:45:00+00:00"
@@ -194,4 +198,9 @@ def load_scenario(name: str, *, down: bool = False) -> FakeAirflowState:
     if not path.is_file():
         raise FileNotFoundError(f"unknown fake Airflow scenario {name!r}; available: {available_scenarios()}")
     data = json.loads(path.read_text(encoding="utf-8"))
-    return FakeAirflowState(**data, down=down)
+    state = FakeAirflowState(**data, down=down)
+    for dag in state.dags:
+        source = default_source(dag["dag_id"])
+        if source is not None and dag["dag_id"] not in state.dag_sources:
+            state.dag_sources[dag["dag_id"]] = source
+    return state
