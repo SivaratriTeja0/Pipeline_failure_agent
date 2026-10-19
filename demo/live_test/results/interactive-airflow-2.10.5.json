@@ -1,0 +1,353 @@
+{
+  "airflow_version": "2.10.5",
+  "api_version": "v1",
+  "started_at": "2026-10-16T05:27:40+00:00",
+  "finished_at": "2026-10-16T09:52:53+00:00",
+  "passed": false,
+  "checks": [
+    {
+      "check": "triage_live_test failed as designed (extract success, load failed, publish upstream_failed)",
+      "ok": true,
+      "detail": [
+        "success",
+        "failed",
+        "upstream_failed"
+      ]
+    },
+    {
+      "check": "triage_live_declared failed as designed (extract success, load failed, publish upstream_failed)",
+      "ok": true,
+      "detail": [
+        "success",
+        "failed",
+        "upstream_failed"
+      ]
+    },
+    {
+      "check": "triage_live_downstream failed as designed (wait_for_upstream failed, report upstream_failed)",
+      "ok": true,
+      "detail": [
+        "failed",
+        "upstream_failed"
+      ]
+    },
+    {
+      "check": "the sensor waited its full 60 s timeout before failing",
+      "ok": true,
+      "detail": 60.268021
+    },
+    {
+      "check": "the upstream succeeded after the sensor gave up (DIRECT cause-cleared evidence for scenario 2)",
+      "ok": true,
+      "detail": {
+        "sensor_failed_at": "2026-10-16T05:29:06.421501+00:00",
+        "upstream_succeeded_at": "2026-10-16T05:32:14.887602+00:00"
+      }
+    },
+    {
+      "check": "the probe started after both loads failed (INFERRED cause-cleared evidence for scenarios 1 and 3)",
+      "ok": true,
+      "detail": {
+        "loads_failed_at": [
+          "2026-10-16T05:29:30.610276+00:00",
+          "2026-10-16T05:29:21.190480+00:00"
+        ],
+        "probe_started_at": "2026-10-16T05:29:38.696816+00:00"
+      }
+    },
+    {
+      "check": "interactive: hero: the failed run now succeeded in Airflow",
+      "ok": true,
+      "detail": "success"
+    },
+    {
+      "check": "interactive: sensor: the failed run now succeeded in Airflow",
+      "ok": false,
+      "detail": "failed"
+    },
+    {
+      "check": "interactive: declared: the failed run now succeeded in Airflow",
+      "ok": false,
+      "detail": "failed"
+    },
+    {
+      "check": "interactive: exactly three real clears (clearTaskInstances, dry_run=false), one per scenario",
+      "ok": false,
+      "detail": [
+        "POST /api/v1/dags/triage_live_test/clearTaskInstances"
+      ]
+    },
+    {
+      "check": "interactive: hero: one clear of load, publish in run scheduled__2026-01-01T00:00:00+00:00",
+      "ok": true,
+      "detail": [
+        {
+          "dry_run": false,
+          "dag_run_id": "scheduled__2026-01-01T00:00:00+00:00",
+          "task_ids": [
+            "load",
+            "publish"
+          ],
+          "only_failed": true,
+          "only_running": false,
+          "include_upstream": false,
+          "include_downstream": false,
+          "include_future": false,
+          "include_past": false,
+          "reset_dag_runs": true
+        }
+      ]
+    },
+    {
+      "check": "interactive: sensor: one clear of wait_for_upstream, report in run scheduled__2026-01-01T00:00:00+00:00",
+      "ok": false,
+      "detail": []
+    },
+    {
+      "check": "interactive: declared: one clear of load, publish in run scheduled__2026-01-01T00:00:00+00:00",
+      "ok": false,
+      "detail": []
+    },
+    {
+      "check": "interactive: the task instances that changed are exactly the three approved sets",
+      "ok": false,
+      "detail": {
+        "changed": [
+          "triage_live_test/scheduled__2026-01-01T00:00:00+00:00/load",
+          "triage_live_test/scheduled__2026-01-01T00:00:00+00:00/publish"
+        ],
+        "expected": [
+          "triage_live_declared/scheduled__2026-01-01T00:00:00+00:00/load",
+          "triage_live_declared/scheduled__2026-01-01T00:00:00+00:00/publish",
+          "triage_live_downstream/scheduled__2026-01-01T00:00:00+00:00/report",
+          "triage_live_downstream/scheduled__2026-01-01T00:00:00+00:00/wait_for_upstream",
+          "triage_live_test/scheduled__2026-01-01T00:00:00+00:00/load",
+          "triage_live_test/scheduled__2026-01-01T00:00:00+00:00/publish"
+        ]
+      }
+    },
+    {
+      "check": "interactive: the read user sent only GET",
+      "ok": true,
+      "detail": [
+        "GET"
+      ]
+    },
+    {
+      "check": "interactive: the write user sent only clearTaskInstances",
+      "ok": true,
+      "detail": [
+        "POST /api/v1/dags/triage_live_test/clearTaskInstances"
+      ]
+    },
+    {
+      "check": "teardown removed every live-test container",
+      "ok": true,
+      "detail": []
+    }
+  ],
+  "steps": [
+    {
+      "at": "2026-10-16T05:27:46+00:00",
+      "step": "airflow started",
+      "image": "apache/airflow:2.10.5"
+    },
+    {
+      "at": "2026-10-16T05:28:41+00:00",
+      "step": "least-privilege users created",
+      "reader": "triage_reader",
+      "writer": "triage_writer"
+    },
+    {
+      "at": "2026-10-16T05:32:19+00:00",
+      "step": "rehearsal DAG runs settled",
+      "runs": {
+        "triage_live_test": {
+          "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+          "state": "failed",
+          "tis": {
+            "extract": "success",
+            "load": "failed",
+            "publish": "upstream_failed"
+          }
+        },
+        "triage_live_probe": {
+          "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+          "state": "success",
+          "tis": {
+            "wait_for_load_failure": "success",
+            "connectivity_probe": "success"
+          }
+        },
+        "triage_live_declared": {
+          "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+          "state": "failed",
+          "tis": {
+            "extract": "success",
+            "load": "failed",
+            "publish": "upstream_failed"
+          }
+        },
+        "triage_live_upstream": {
+          "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+          "state": "success",
+          "tis": {
+            "export": "success"
+          }
+        },
+        "triage_live_downstream": {
+          "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+          "state": "failed",
+          "tis": {
+            "wait_for_upstream": "failed",
+            "report": "upstream_failed"
+          }
+        }
+      }
+    },
+    {
+      "at": "2026-10-16T05:35:03+00:00",
+      "step": "recording proxy started (the agent's only allowed Airflow host)"
+    },
+    {
+      "at": "2026-10-16T05:35:40+00:00",
+      "step": "LIVE agent started; presenter principal created (password chosen at the prompt, not stored)",
+      "max_healing_cycles": "3"
+    },
+    {
+      "at": "2026-10-16T05:35:44+00:00",
+      "step": "agent UI started",
+      "url": "http://127.0.0.1:8502"
+    }
+  ],
+  "data": {
+    "airflow_reported_version": "2.10.5",
+    "scenario_runs": {
+      "triage_live_test": {
+        "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+        "state": "failed",
+        "tis": {
+          "extract": {
+            "state": "success",
+            "try_number": 1,
+            "start_date": "2026-10-16T05:29:24.537406+00:00",
+            "end_date": "2026-10-16T05:29:24.661761+00:00",
+            "map_index": -1,
+            "duration": 0.124355
+          },
+          "load": {
+            "state": "failed",
+            "try_number": 1,
+            "start_date": "2026-10-16T05:29:30.460990+00:00",
+            "end_date": "2026-10-16T05:29:30.610276+00:00",
+            "map_index": -1,
+            "duration": 0.149286
+          },
+          "publish": {
+            "state": "upstream_failed",
+            "try_number": 0,
+            "start_date": "2026-10-16T05:29:30.667280+00:00",
+            "end_date": "2026-10-16T05:29:30.667280+00:00",
+            "map_index": -1,
+            "duration": 0.0
+          }
+        }
+      },
+      "triage_live_probe": {
+        "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+        "state": "success",
+        "tis": {
+          "wait_for_load_failure": {
+            "state": "success",
+            "try_number": 1,
+            "start_date": "2026-10-16T05:29:35.561434+00:00",
+            "end_date": "2026-10-16T05:29:35.691595+00:00",
+            "map_index": -1,
+            "duration": 0.130161
+          },
+          "connectivity_probe": {
+            "state": "success",
+            "try_number": 1,
+            "start_date": "2026-10-16T05:29:38.696816+00:00",
+            "end_date": "2026-10-16T05:29:38.815569+00:00",
+            "map_index": -1,
+            "duration": 0.118753
+          }
+        }
+      },
+      "triage_live_declared": {
+        "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+        "state": "failed",
+        "tis": {
+          "extract": {
+            "state": "success",
+            "try_number": 1,
+            "start_date": "2026-10-16T05:29:17.830225+00:00",
+            "end_date": "2026-10-16T05:29:17.954134+00:00",
+            "map_index": -1,
+            "duration": 0.123909
+          },
+          "load": {
+            "state": "failed",
+            "try_number": 1,
+            "start_date": "2026-10-16T05:29:21.079255+00:00",
+            "end_date": "2026-10-16T05:29:21.190480+00:00",
+            "map_index": -1,
+            "duration": 0.111225
+          },
+          "publish": {
+            "state": "upstream_failed",
+            "try_number": 0,
+            "start_date": "2026-10-16T05:29:21.246034+00:00",
+            "end_date": "2026-10-16T05:29:21.246034+00:00",
+            "map_index": -1,
+            "duration": 0.0
+          }
+        }
+      },
+      "triage_live_upstream": {
+        "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+        "state": "success",
+        "tis": {
+          "export": {
+            "state": "success",
+            "try_number": 2,
+            "start_date": "2026-10-16T05:32:14.764667+00:00",
+            "end_date": "2026-10-16T05:32:14.887602+00:00",
+            "map_index": -1,
+            "duration": 0.122935
+          }
+        }
+      },
+      "triage_live_downstream": {
+        "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+        "state": "failed",
+        "tis": {
+          "wait_for_upstream": {
+            "state": "failed",
+            "try_number": 1,
+            "start_date": "2026-10-16T05:28:06.153480+00:00",
+            "end_date": "2026-10-16T05:29:06.421501+00:00",
+            "map_index": -1,
+            "duration": 60.268021
+          },
+          "report": {
+            "state": "upstream_failed",
+            "try_number": 0,
+            "start_date": "2026-10-16T05:29:06.497648+00:00",
+            "end_date": "2026-10-16T05:29:06.497648+00:00",
+            "map_index": -1,
+            "duration": 0.0
+          }
+        }
+      }
+    },
+    "interactive": {
+      "requests": 195,
+      "changed": [
+        "triage_live_test/scheduled__2026-01-01T00:00:00+00:00/load",
+        "triage_live_test/scheduled__2026-01-01T00:00:00+00:00/publish"
+      ]
+    }
+  }
+}

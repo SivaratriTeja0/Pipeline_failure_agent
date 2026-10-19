@@ -1,0 +1,713 @@
+{
+  "airflow_version": "2.10.5",
+  "api_version": "v1",
+  "started_at": "2026-10-15T12:31:29+00:00",
+  "finished_at": "2026-10-15T12:37:57+00:00",
+  "passed": true,
+  "checks": [
+    {
+      "check": "triage_live_test failed as designed (extract success, load failed, publish upstream_failed)",
+      "ok": true,
+      "detail": [
+        "success",
+        "failed",
+        "upstream_failed"
+      ]
+    },
+    {
+      "check": "triage_live_declared failed as designed (extract success, load failed, publish upstream_failed)",
+      "ok": true,
+      "detail": [
+        "success",
+        "failed",
+        "upstream_failed"
+      ]
+    },
+    {
+      "check": "triage_live_downstream failed as designed (wait_for_upstream failed, report upstream_failed)",
+      "ok": true,
+      "detail": [
+        "failed",
+        "upstream_failed"
+      ]
+    },
+    {
+      "check": "the sensor waited its full 60 s timeout before failing",
+      "ok": true,
+      "detail": 60.288601
+    },
+    {
+      "check": "the upstream succeeded after the sensor gave up (DIRECT cause-cleared evidence for scenario 2)",
+      "ok": true,
+      "detail": {
+        "sensor_failed_at": "2026-10-15T12:33:01.931382+00:00",
+        "upstream_succeeded_at": "2026-10-15T12:36:13.502049+00:00"
+      }
+    },
+    {
+      "check": "the probe started after both loads failed (INFERRED cause-cleared evidence for scenarios 1 and 3)",
+      "ok": true,
+      "detail": {
+        "loads_failed_at": [
+          "2026-10-15T12:33:45.087540+00:00",
+          "2026-10-15T12:33:30.524294+00:00"
+        ],
+        "probe_started_at": "2026-10-15T12:33:54.571983+00:00"
+      }
+    },
+    {
+      "check": "rehearsal: Connect Airflow: the connection test passed",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "airflow_version": "2.10.5",
+        "scheduler": "healthy",
+        "demo": false
+      }
+    },
+    {
+      "check": "rehearsal: the import screen shows the marker-helper tip",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "check": "rehearsal: write access verified (one dry-run preview by the write user)",
+      "ok": true,
+      "detail": {
+        "status": "verified",
+        "detail": "the write user may clear task instances (dry-run preview; nothing changed)",
+        "dag_id": "triage_live_declared",
+        "dag_run_id": "scheduled__2026-01-01T00:00:00+00:00"
+      }
+    },
+    {
+      "check": "rehearsal: hero: load's real task log has the helper's [triage] line (logged by triage_marker.py)",
+      "ok": true,
+      "detail": [
+        "[2026-10-15T12:33:45.069+0000] {triage_marker.py:32} INFO - [triage] target_write=none_confirmed failure_stage=pre_write"
+      ]
+    },
+    {
+      "check": "rehearsal: hero: llm_mode is MOCK",
+      "ok": true,
+      "detail": "MOCK"
+    },
+    {
+      "check": "rehearsal: hero: AUTOMATABLE, SAFE",
+      "ok": true,
+      "detail": {
+        "remediation_class": "AUTOMATABLE",
+        "rerun_safety": "SAFE"
+      }
+    },
+    {
+      "check": "rehearsal: hero: the headline names load, the cause quotes the connection reset, and the headline, cause and steps (written by code) have no [MOCK] text",
+      "ok": true,
+      "detail": {
+        "headline": "A dropped or refused network connection stopped task load; it has cleared since, so a retry should fix it.",
+        "llm_written": []
+      }
+    },
+    {
+      "check": "rehearsal: hero: every AI-written line on the card is labelled [MOCK] (SPEC B3)",
+      "ok": true,
+      "detail": [
+        "(AI-written) [MOCK] Re-running before the cause is fixed will fail again."
+      ]
+    },
+    {
+      "check": "rehearsal: hero: an Open in Airflow link goes to the failed task log at the web address",
+      "ok": true,
+      "detail": {
+        "task_log": "http://127.0.0.1:8080/dags/triage_live_test/grid?dag_run_id=scheduled__2026-01-01T00%3A00%3A00%2B00%3A00&task_id=load&tab=logs",
+        "dag_run": "http://127.0.0.1:8080/dags/triage_live_test/grid?dag_run_id=scheduled__2026-01-01T00%3A00%3A00%2B00%3A00"
+      }
+    },
+    {
+      "check": "rehearsal: hero: the plan clears exactly load, publish",
+      "ok": true,
+      "detail": [
+        {
+          "task_id": "load",
+          "map_index": null,
+          "try_number": 1,
+          "observed_state": "failed"
+        },
+        {
+          "task_id": "publish",
+          "map_index": null,
+          "try_number": 0,
+          "observed_state": "upstream_failed"
+        }
+      ]
+    },
+    {
+      "check": "rehearsal: hero: nothing blocks approval",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "check": "rehearsal: hero: Healthy (executed, VERIFIED)",
+      "ok": true,
+      "detail": "Healthy"
+    },
+    {
+      "check": "rehearsal: sensor: llm_mode is MOCK",
+      "ok": true,
+      "detail": "MOCK"
+    },
+    {
+      "check": "rehearsal: sensor: UPSTREAM_DEPENDENCY / late_arrival, not network",
+      "ok": true,
+      "detail": [
+        "UPSTREAM_DEPENDENCY",
+        "late_arrival"
+      ]
+    },
+    {
+      "check": "rehearsal: sensor: the evidence says it is a sensor that waited at least 60 s",
+      "ok": true,
+      "detail": "Duration of task wait_for_upstream (ExternalTaskSensor): The task is a sensor (ExternalTaskSensor); it waited 1m 0s before failing. A sensor that times out was waiting for something upstream that did not arrive in time."
+    },
+    {
+      "check": "rehearsal: sensor: the declared upstream is DIRECT cause-cleared evidence of the plan",
+      "ok": true,
+      "detail": [
+        "Declared upstream DAG triage_live_upstream succeeded for the same logical_date 2026-01-01T00:00:00+00:00 (at 2026-10-15T12:36:14.822963+00:00), after this failure"
+      ]
+    },
+    {
+      "check": "rehearsal: sensor: the plan clears exactly wait_for_upstream, report",
+      "ok": true,
+      "detail": [
+        {
+          "task_id": "report",
+          "map_index": null,
+          "try_number": 0,
+          "observed_state": "upstream_failed"
+        },
+        {
+          "task_id": "wait_for_upstream",
+          "map_index": null,
+          "try_number": 1,
+          "observed_state": "failed"
+        }
+      ]
+    },
+    {
+      "check": "rehearsal: sensor: nothing blocks approval",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "check": "rehearsal: sensor: Healthy (executed, VERIFIED)",
+      "ok": true,
+      "detail": "Healthy"
+    },
+    {
+      "check": "rehearsal: declared: llm_mode is MOCK",
+      "ok": true,
+      "detail": "MOCK"
+    },
+    {
+      "check": "rehearsal: declared: BLOCKED, rerun safety UNKNOWN (no marker, no declaration)",
+      "ok": true,
+      "detail": {
+        "remediation_class": "BLOCKED",
+        "rerun_safety": "UNKNOWN"
+      }
+    },
+    {
+      "check": "rehearsal: declared: a step names the helper and the declaration",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "check": "rehearsal: declared: the declaration names the principal and expires 90 days out",
+      "ok": true,
+      "detail": {
+        "declared_by": "live-presenter",
+        "declared_at": "2026-10-15T12:37:24.294585+00:00",
+        "expires_at": "2027-01-13T12:37:24.294585+00:00",
+        "valid": true
+      }
+    },
+    {
+      "check": "rehearsal: declared: llm_mode is MOCK",
+      "ok": true,
+      "detail": "MOCK"
+    },
+    {
+      "check": "rehearsal: declared: re-diagnosed into a new incident: SAFE_WITH_CONDITIONS, MEDIUM, with the declaration condition",
+      "ok": true,
+      "detail": [
+        "Rerun safety rests on an owner declaration, not on evidence: live-presenter declared on 2026-10-15 (valid until 2027-01-13) that re-running task load gives the same final state after a full, partial or no write and has no external side effects that must not repeat. The failed attempt's write state is unknown.",
+        "The cause is inferred to have cleared from other tasks sharing pool 'default_pool'; no later run of load itself was found since the failure (at most 25 later runs of it are read)."
+      ]
+    },
+    {
+      "check": "rehearsal: declared: revoking BLOCKS the pending plan ('idempotency declaration changed')",
+      "ok": true,
+      "detail": "idempotency declaration changed: task load revoked"
+    },
+    {
+      "check": "rehearsal: declared: llm_mode is MOCK",
+      "ok": true,
+      "detail": "MOCK"
+    },
+    {
+      "check": "rehearsal: declared: declared again and re-diagnosed: a new AUTOMATABLE incident",
+      "ok": true,
+      "detail": "AUTOMATABLE"
+    },
+    {
+      "check": "rehearsal: declared: the plan clears exactly load, publish",
+      "ok": true,
+      "detail": [
+        {
+          "task_id": "load",
+          "map_index": null,
+          "try_number": 1,
+          "observed_state": "failed"
+        },
+        {
+          "task_id": "publish",
+          "map_index": null,
+          "try_number": 0,
+          "observed_state": "upstream_failed"
+        }
+      ]
+    },
+    {
+      "check": "rehearsal: declared: nothing blocks approval",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "check": "rehearsal: declared: Healthy (executed, VERIFIED)",
+      "ok": true,
+      "detail": "Healthy"
+    },
+    {
+      "check": "rehearsal: declared: the pipeline audit shows declared, revoked, declared, each by the presenter",
+      "ok": true,
+      "detail": [
+        [
+          "IDEMPOTENCY_DECLARED",
+          "HUMAN:live-presenter"
+        ],
+        [
+          "IDEMPOTENCY_REVOKED",
+          "HUMAN:live-presenter"
+        ],
+        [
+          "IDEMPOTENCY_DECLARED",
+          "HUMAN:live-presenter"
+        ]
+      ]
+    },
+    {
+      "check": "rehearsal: hero: the failed run now succeeded in Airflow",
+      "ok": true,
+      "detail": "success"
+    },
+    {
+      "check": "rehearsal: sensor: the failed run now succeeded in Airflow",
+      "ok": true,
+      "detail": "success"
+    },
+    {
+      "check": "rehearsal: declared: the failed run now succeeded in Airflow",
+      "ok": true,
+      "detail": "success"
+    },
+    {
+      "check": "rehearsal: exactly three real clears (clearTaskInstances, dry_run=false), one per scenario",
+      "ok": true,
+      "detail": [
+        "POST /api/v1/dags/triage_live_test/clearTaskInstances",
+        "POST /api/v1/dags/triage_live_downstream/clearTaskInstances",
+        "POST /api/v1/dags/triage_live_declared/clearTaskInstances"
+      ]
+    },
+    {
+      "check": "rehearsal: hero: one clear of load, publish in run scheduled__2026-01-01T00:00:00+00:00",
+      "ok": true,
+      "detail": [
+        {
+          "dry_run": false,
+          "dag_run_id": "scheduled__2026-01-01T00:00:00+00:00",
+          "task_ids": [
+            "load",
+            "publish"
+          ],
+          "only_failed": true,
+          "only_running": false,
+          "include_upstream": false,
+          "include_downstream": false,
+          "include_future": false,
+          "include_past": false,
+          "reset_dag_runs": true
+        }
+      ]
+    },
+    {
+      "check": "rehearsal: sensor: one clear of wait_for_upstream, report in run scheduled__2026-01-01T00:00:00+00:00",
+      "ok": true,
+      "detail": [
+        {
+          "dry_run": false,
+          "dag_run_id": "scheduled__2026-01-01T00:00:00+00:00",
+          "task_ids": [
+            "report",
+            "wait_for_upstream"
+          ],
+          "only_failed": true,
+          "only_running": false,
+          "include_upstream": false,
+          "include_downstream": false,
+          "include_future": false,
+          "include_past": false,
+          "reset_dag_runs": true
+        }
+      ]
+    },
+    {
+      "check": "rehearsal: declared: one clear of load, publish in run scheduled__2026-01-01T00:00:00+00:00",
+      "ok": true,
+      "detail": [
+        {
+          "dry_run": false,
+          "dag_run_id": "scheduled__2026-01-01T00:00:00+00:00",
+          "task_ids": [
+            "load",
+            "publish"
+          ],
+          "only_failed": true,
+          "only_running": false,
+          "include_upstream": false,
+          "include_downstream": false,
+          "include_future": false,
+          "include_past": false,
+          "reset_dag_runs": true
+        }
+      ]
+    },
+    {
+      "check": "rehearsal: the task instances that changed are exactly the three approved sets",
+      "ok": true,
+      "detail": {
+        "changed": [
+          "triage_live_declared/scheduled__2026-01-01T00:00:00+00:00/load",
+          "triage_live_declared/scheduled__2026-01-01T00:00:00+00:00/publish",
+          "triage_live_downstream/scheduled__2026-01-01T00:00:00+00:00/report",
+          "triage_live_downstream/scheduled__2026-01-01T00:00:00+00:00/wait_for_upstream",
+          "triage_live_test/scheduled__2026-01-01T00:00:00+00:00/load",
+          "triage_live_test/scheduled__2026-01-01T00:00:00+00:00/publish"
+        ],
+        "expected": [
+          "triage_live_declared/scheduled__2026-01-01T00:00:00+00:00/load",
+          "triage_live_declared/scheduled__2026-01-01T00:00:00+00:00/publish",
+          "triage_live_downstream/scheduled__2026-01-01T00:00:00+00:00/report",
+          "triage_live_downstream/scheduled__2026-01-01T00:00:00+00:00/wait_for_upstream",
+          "triage_live_test/scheduled__2026-01-01T00:00:00+00:00/load",
+          "triage_live_test/scheduled__2026-01-01T00:00:00+00:00/publish"
+        ]
+      }
+    },
+    {
+      "check": "rehearsal: the read user sent only GET",
+      "ok": true,
+      "detail": [
+        "GET"
+      ]
+    },
+    {
+      "check": "rehearsal: the write user sent only clearTaskInstances",
+      "ok": true,
+      "detail": [
+        "POST /api/v1/dags/triage_live_declared/clearTaskInstances",
+        "POST /api/v1/dags/triage_live_downstream/clearTaskInstances",
+        "POST /api/v1/dags/triage_live_test/clearTaskInstances"
+      ]
+    },
+    {
+      "check": "rehearsal: audit chain valid",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "check": "teardown removed every live-test container",
+      "ok": true,
+      "detail": []
+    }
+  ],
+  "steps": [
+    {
+      "at": "2026-10-15T12:31:37+00:00",
+      "step": "airflow started",
+      "image": "apache/airflow:2.10.5"
+    },
+    {
+      "at": "2026-10-15T12:32:51+00:00",
+      "step": "least-privilege users created",
+      "reader": "triage_reader",
+      "writer": "triage_writer"
+    },
+    {
+      "at": "2026-10-15T12:36:18+00:00",
+      "step": "rehearsal DAG runs settled",
+      "runs": {
+        "triage_live_test": {
+          "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+          "state": "failed",
+          "tis": {
+            "extract": "success",
+            "load": "failed",
+            "publish": "upstream_failed"
+          }
+        },
+        "triage_live_probe": {
+          "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+          "state": "success",
+          "tis": {
+            "wait_for_load_failure": "success",
+            "connectivity_probe": "success"
+          }
+        },
+        "triage_live_declared": {
+          "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+          "state": "failed",
+          "tis": {
+            "extract": "success",
+            "load": "failed",
+            "publish": "upstream_failed"
+          }
+        },
+        "triage_live_upstream": {
+          "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+          "state": "success",
+          "tis": {
+            "export": "success"
+          }
+        },
+        "triage_live_downstream": {
+          "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+          "state": "failed",
+          "tis": {
+            "wait_for_upstream": "failed",
+            "report": "upstream_failed"
+          }
+        }
+      }
+    },
+    {
+      "at": "2026-10-15T12:36:22+00:00",
+      "step": "recording proxy started (the agent's only allowed Airflow host)"
+    },
+    {
+      "at": "2026-10-15T12:36:27+00:00",
+      "step": "LIVE rehearsal agent started",
+      "max_healing_cycles": "3"
+    },
+    {
+      "at": "2026-10-15T12:36:40+00:00",
+      "step": "rehearsal setup: connected, four DAGs imported and registered, write access saved",
+      "connection": "conn-bda8807d6d6a"
+    },
+    {
+      "at": "2026-10-15T12:36:45+00:00",
+      "step": "rehearsal hero: diagnosed",
+      "incident": "inc-1669a532a98f",
+      "failure_category": "NETWORK_CONNECTIVITY",
+      "failure_subcategory": null,
+      "rerun_safety": "SAFE",
+      "remediation_class": "AUTOMATABLE",
+      "remediation_confidence": "MEDIUM",
+      "incident_state": "AWAITING_APPROVAL",
+      "llm_mode": "MOCK"
+    },
+    {
+      "at": "2026-10-15T12:37:05+00:00",
+      "step": "rehearsal sensor: diagnosed",
+      "incident": "inc-89b1521de3fe",
+      "failure_category": "UPSTREAM_DEPENDENCY",
+      "failure_subcategory": "late_arrival",
+      "rerun_safety": "SAFE",
+      "remediation_class": "AUTOMATABLE",
+      "remediation_confidence": "MEDIUM",
+      "incident_state": "AWAITING_APPROVAL",
+      "llm_mode": "MOCK"
+    },
+    {
+      "at": "2026-10-15T12:37:24+00:00",
+      "step": "rehearsal declared: diagnosed",
+      "incident": "inc-d881dc40f692",
+      "failure_category": "NETWORK_CONNECTIVITY",
+      "failure_subcategory": null,
+      "rerun_safety": "UNKNOWN",
+      "remediation_class": "BLOCKED",
+      "remediation_confidence": "LOW",
+      "incident_state": "BLOCKED",
+      "llm_mode": "MOCK"
+    },
+    {
+      "at": "2026-10-15T12:37:28+00:00",
+      "step": "rehearsal declared: diagnosed",
+      "incident": "inc-cb0cadfad5bf",
+      "failure_category": "NETWORK_CONNECTIVITY",
+      "failure_subcategory": null,
+      "rerun_safety": "SAFE_WITH_CONDITIONS",
+      "remediation_class": "AUTOMATABLE",
+      "remediation_confidence": "MEDIUM",
+      "incident_state": "AWAITING_APPROVAL",
+      "llm_mode": "MOCK"
+    },
+    {
+      "at": "2026-10-15T12:37:32+00:00",
+      "step": "rehearsal declared: diagnosed",
+      "incident": "inc-9cd6b7f092bb",
+      "failure_category": "NETWORK_CONNECTIVITY",
+      "failure_subcategory": null,
+      "rerun_safety": "SAFE_WITH_CONDITIONS",
+      "remediation_class": "AUTOMATABLE",
+      "remediation_confidence": "MEDIUM",
+      "incident_state": "AWAITING_APPROVAL",
+      "llm_mode": "MOCK"
+    }
+  ],
+  "data": {
+    "airflow_reported_version": "2.10.5",
+    "scenario_runs": {
+      "triage_live_test": {
+        "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+        "state": "failed",
+        "tis": {
+          "extract": {
+            "state": "success",
+            "try_number": 1,
+            "start_date": "2026-10-15T12:33:35.749861+00:00",
+            "end_date": "2026-10-15T12:33:35.916651+00:00",
+            "map_index": -1,
+            "duration": 0.16679
+          },
+          "load": {
+            "state": "failed",
+            "try_number": 1,
+            "start_date": "2026-10-15T12:33:44.876860+00:00",
+            "end_date": "2026-10-15T12:33:45.087540+00:00",
+            "map_index": -1,
+            "duration": 0.21068
+          },
+          "publish": {
+            "state": "upstream_failed",
+            "try_number": 0,
+            "start_date": "2026-10-15T12:33:45.147485+00:00",
+            "end_date": "2026-10-15T12:33:45.147485+00:00",
+            "map_index": -1,
+            "duration": 0.0
+          }
+        }
+      },
+      "triage_live_probe": {
+        "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+        "state": "success",
+        "tis": {
+          "wait_for_load_failure": {
+            "state": "success",
+            "try_number": 1,
+            "start_date": "2026-10-15T12:33:49.587357+00:00",
+            "end_date": "2026-10-15T12:33:49.728730+00:00",
+            "map_index": -1,
+            "duration": 0.141373
+          },
+          "connectivity_probe": {
+            "state": "success",
+            "try_number": 1,
+            "start_date": "2026-10-15T12:33:54.571983+00:00",
+            "end_date": "2026-10-15T12:33:54.752273+00:00",
+            "map_index": -1,
+            "duration": 0.18029
+          }
+        }
+      },
+      "triage_live_declared": {
+        "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+        "state": "failed",
+        "tis": {
+          "extract": {
+            "state": "success",
+            "try_number": 1,
+            "start_date": "2026-10-15T12:33:20.768033+00:00",
+            "end_date": "2026-10-15T12:33:20.956118+00:00",
+            "map_index": -1,
+            "duration": 0.188085
+          },
+          "load": {
+            "state": "failed",
+            "try_number": 1,
+            "start_date": "2026-10-15T12:33:30.311023+00:00",
+            "end_date": "2026-10-15T12:33:30.524294+00:00",
+            "map_index": -1,
+            "duration": 0.213271
+          },
+          "publish": {
+            "state": "upstream_failed",
+            "try_number": 0,
+            "start_date": "2026-10-15T12:33:30.584651+00:00",
+            "end_date": "2026-10-15T12:33:30.584651+00:00",
+            "map_index": -1,
+            "duration": 0.0
+          }
+        }
+      },
+      "triage_live_upstream": {
+        "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+        "state": "success",
+        "tis": {
+          "export": {
+            "state": "success",
+            "try_number": 2,
+            "start_date": "2026-10-15T12:36:13.333311+00:00",
+            "end_date": "2026-10-15T12:36:13.502049+00:00",
+            "map_index": -1,
+            "duration": 0.168738
+          }
+        }
+      },
+      "triage_live_downstream": {
+        "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+        "state": "failed",
+        "tis": {
+          "wait_for_upstream": {
+            "state": "failed",
+            "try_number": 1,
+            "start_date": "2026-10-15T12:32:01.642781+00:00",
+            "end_date": "2026-10-15T12:33:01.931382+00:00",
+            "map_index": -1,
+            "duration": 60.288601
+          },
+          "report": {
+            "state": "upstream_failed",
+            "try_number": 0,
+            "start_date": "2026-10-15T12:33:02.049521+00:00",
+            "end_date": "2026-10-15T12:33:02.049521+00:00",
+            "map_index": -1,
+            "duration": 0.0
+          }
+        }
+      }
+    },
+    "rehearsal": {
+      "requests": 218,
+      "changed": [
+        "triage_live_declared/scheduled__2026-01-01T00:00:00+00:00/load",
+        "triage_live_declared/scheduled__2026-01-01T00:00:00+00:00/publish",
+        "triage_live_downstream/scheduled__2026-01-01T00:00:00+00:00/report",
+        "triage_live_downstream/scheduled__2026-01-01T00:00:00+00:00/wait_for_upstream",
+        "triage_live_test/scheduled__2026-01-01T00:00:00+00:00/load",
+        "triage_live_test/scheduled__2026-01-01T00:00:00+00:00/publish"
+      ]
+    }
+  }
+}
