@@ -91,13 +91,34 @@ def pytest_sessionfinish(session, exitstatus) -> None:
 # thread's stack dumped to stderr and a KeyboardInterrupt in the main thread, so the run stops with a traceback
 # instead of hanging. A test stuck in C code that cannot be interrupted ends the process 30 seconds later. A
 # watchdog thread is used rather than faulthandler's single timer, which pytest's faulthandler_timeout also uses.
+#
+# The timeout counts running time: Windows (and other systems) do not count time in standby or sleep toward a wait,
+# so a machine that sleeps mid-test pauses the test instead of timing it out. The watchdog therefore waits in short
+# ticks and samples the wall clock; a jump between ticks is time the machine was paused. A test whose wall-clock time
+# passes the timeout while its running time does not gets a "TEST PAUSED" note, so a standby never looks like a hang.
 
 import _thread  # noqa: E402
 import faulthandler  # noqa: E402
 import sys  # noqa: E402
 import threading  # noqa: E402
+import time  # noqa: E402
 
 _HARD_EXIT_GRACE = float(os.environ.get("TEST_TIMEOUT_GRACE") or 30.0)
+_TICK = float(os.environ.get("TEST_TIMEOUT_TICK") or 1.0)
+_PAUSE_SLACK = 2.0  # a gap between ticks longer than the tick plus this is counted as paused
+_wall_clock = time.time  # module attribute so a test can fake a standby (tests/unit/test_per_test_timeout.py)
+
+
+def _write_to_terminal(config, text: str) -> None:
+    capture = config.pluginmanager.getplugin("capturemanager")
+    if capture is not None:  # write to the real terminal: captured output would be lost
+        capture.suspend_global_capture(in_=True)
+    try:
+        sys.stderr.write(text)
+        sys.stderr.flush()
+    finally:
+        if capture is not None:
+            capture.resume_global_capture()
 
 
 def pytest_addoption(parser) -> None:
@@ -116,10 +137,19 @@ def pytest_runtest_protocol(item, nextitem):
         yield
         return
     finished = threading.Event()
+    clock = {"start": _wall_clock(), "paused": 0.0, "fired": False}
 
     def watchdog() -> None:
-        if finished.wait(limit):
-            return
+        running, last = 0.0, clock["start"]
+        while running < limit:
+            if finished.wait(min(_TICK, limit - running)):
+                return
+            running += min(_TICK, limit - running)
+            now = _wall_clock()
+            if now - last > _TICK + _PAUSE_SLACK:
+                clock["paused"] += now - last - _TICK
+            last = now
+        clock["fired"] = True
         capture = item.config.pluginmanager.getplugin("capturemanager")
         if capture is not None:  # write to the real terminal: captured output would be lost on a hard exit
             capture.suspend_global_capture(in_=True)
@@ -139,3 +169,10 @@ def pytest_runtest_protocol(item, nextitem):
         yield
     finally:
         finished.set()
+        guard.join(timeout=_TICK + 1.0)
+        wall = _wall_clock() - clock["start"]
+        if wall > limit and not clock["fired"]:
+            _write_to_terminal(item.config, (
+                f"\n+++ TEST PAUSED: {item.nodeid} took {wall:.0f}s of wall-clock time, past the {limit:.0f}s "
+                f"timeout, but ran for less ({clock['paused']:.0f}s were seen as a clock jump); the machine was "
+                f"probably in standby or sleep, not hung. Keep the machine awake for long runs.\n"))
