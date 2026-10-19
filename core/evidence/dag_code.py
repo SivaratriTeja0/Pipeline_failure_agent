@@ -236,7 +236,7 @@ def build_excerpt(loc: Location, raw: bytes | None, *, airflow_major: int, versi
         # Airflow 3 can replace a version's stored source when the file changes without a new version (seen live on
         # 3.3.2), and prints no source line to compare with: never presented as the code that failed (MISMATCHED).
         parts = [f"source stored for DAG version {version_number}; Airflow can replace it when the file changes "
-                 "without a new version, so it may differ from the code that failed"]
+                 "without a new version, so it may not be the code that failed"]
     elif loc.frame.printed_line is None:
         match = LineMatch.NOT_COMPARED
         parts = ["Python printed no line to compare with: the file may have changed since the failure"]

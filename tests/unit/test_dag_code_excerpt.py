@@ -184,8 +184,8 @@ def test_I24_airflow_3_is_labelled_with_the_stored_version_and_its_warning_never
     log = trace((DAG, 42, "load", None), ("/usr/lib/python3/psycopg2/extensions.py", 91, "execute", None))
     code = build_excerpt(locate(log, DAG), source(), airflow_major=3, version_number=4)
     assert code.info.match is LineMatch.STORED_VERSION and code.info.version_number == 4
-    assert code.info.label.startswith("source stored for DAG version 4; Airflow can replace it when the file changes without a new version, so it may differ from the code that failed")
-    assert "matches" not in code.info.label
+    assert code.info.label.startswith("source stored for DAG version 4; Airflow can replace it when the file changes without a new version, so it may not be the code that failed")
+    assert "matches" not in code.info.label and "differ" not in code.info.label  # SPEC Part H
 
 
 def test_I24_airflow_3_without_a_version_gives_no_excerpt():

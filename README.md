@@ -188,7 +188,7 @@ UTF-8, `ast.parse` only, never imported or run); oversize or unparseable files g
 | Airflow | What is read | Label |
 |---|---|---|
 | 2.x | The file as it is now | "matches the line Python printed", or "differs from the line Python printed: the file may have changed since the failure" (then MISMATCHED, never used for confidence) |
-| 3.x | The source Airflow stored for the DAG version the failed task instance records | "source stored for DAG version N", with the warning that Airflow can replace it without a new version; always MISMATCHED (Airflow 3 prints no source line to compare, and a live check showed the stored source replaced) |
+| 3.x | The source Airflow stored for the DAG version the failed task instance records | "source stored for DAG version N", with the warning that Airflow can replace it without a new version, so it may not be the code that failed; always MISMATCHED (Airflow 3 prints no source line to compare, and a live check showed the stored source replaced) |
 
 The excerpt is evidence of type `DAG_CODE_EXCERPT`: MEDIUM at most, never counted toward HIGH confidence, never read as a
 log line or traceback, and never part of a plan or its hash. Secrets are scrubbed by code-aware rules (heuristic, so the

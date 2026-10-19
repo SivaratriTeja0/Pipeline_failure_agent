@@ -164,7 +164,7 @@ task instance records `dag_version.version_number` only on Airflow 3.
 **What changed because of it:** on 3.3.2, editing a function body did not create a new DAG version, and Airflow replaced
 the source it stores for the existing one. Airflow 3 also prints no source line to compare with, so nothing confirms
 that the stored source is the code that failed. SPEC Part H was amended: an Airflow 3 excerpt is labelled "source stored
-for DAG version N; Airflow can replace it when the file changes without a new version, so it may differ from the code
+for DAG version N; Airflow can replace it when the file changes without a new version, so it may not be the code
 that failed" and is always MISMATCHED (shown to people, never used for confidence).
 
 ## Fake Airflow vs real Airflow

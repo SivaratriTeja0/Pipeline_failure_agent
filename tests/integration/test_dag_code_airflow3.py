@@ -75,7 +75,8 @@ def test_I24_airflow_3_reads_the_source_stored_for_the_task_instances_dag_versio
     fake = Airflow3(version=4)
     item, info = code_item(adapter(fake).get_run_output(REQ))
     assert info.status is DagCodeStatus.EXCERPT and info.match is LineMatch.STORED_VERSION and info.line == 42
-    assert info.label.startswith("source stored for DAG version 4; Airflow can replace it when the file changes without a new version, so it may differ from the code that failed") and "matches" not in info.label
+    assert "differ" not in info.label
+    assert info.label.startswith("source stored for DAG version 4; Airflow can replace it when the file changes without a new version, so it may not be the code that failed") and "matches" not in info.label
     # Airflow can replace the stored source without a new version: never used for confidence (SPEC Part H)
     assert item.temporal_label.value == "MISMATCHED"
     assert "shows where the DAG file called execute in extensions.py" in info.label
