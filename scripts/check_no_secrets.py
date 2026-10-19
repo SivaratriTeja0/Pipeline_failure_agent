@@ -8,7 +8,9 @@ Findings print the file, line and kind, never the matched value.
 
 Deliberate test data is allowed only when it is obviously fake: the value contains a marker such as
 ``PLANTED``, ``FAKE``, ``example``, ``dummy``, ``not-a-real`` or ``not-a-secret``, the line carries the
-pragma ``check-no-secrets: allow`` with a reason, or ``scripts/secret_scan_allowlist.txt`` accepts that kind of
+pragma ``check-no-secrets: allow`` with a reason in one of the test files named in PRAGMA_FILES (where the number of
+pragmas per file is pinned, so a new one is a finding until reviewed and added), or
+``scripts/secret_scan_allowlist.txt`` accepts that kind of
 finding in that file (for formats without comments, such as JSON fixtures), again with a reason. ``.env.example`` must hold placeholders only: every variable
 whose name looks secret must be empty.
 """
@@ -20,6 +22,21 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 PRAGMA = "check-no-secrets: allow"
+PRAGMA_COMMENT = re.compile(r"#\s*check-no-secrets: allow")
+# The only files where the pragma is honored, each with its exact number of pragma comments (decided 2026-10-19).
+# Any other use, or a different count, is a finding: a new pragma needs review and an entry here.
+PRAGMA_FILES = {
+    "tests/integration/test_airflow_links.py": 2,
+    "tests/integration/test_category_guidance.py": 1,
+    "tests/integration/test_dag_code_evidence.py": 3,
+    "tests/integration/test_guided_fix.py": 3,
+    "tests/security/test_code_secret_scrub.py": 3,
+    "tests/security/test_end_to_end_security.py": 2,
+    "tests/security/test_masking.py": 3,
+    "tests/security/test_webhook.py": 1,
+    "tests/security/test_write_access_check.py": 1,
+    "tests/security/test_write_credential_guards.py": 5,
+}
 FAKE_MARKERS = ("planted", "fake", "example", "dummy", "not-a-real", "not-a-secret", "placeholder", "redacted",
                 "changeme", "xxxx", "<", "${", "env:", "test-only", "demo-only")
 SKIP_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf", ".whl", ".zip", ".gz", ".db", ".sqlite"}
@@ -81,10 +98,22 @@ def scan_text(rel: str, text: str, allowed: set[tuple[str, str]] = frozenset()) 
             line_no = text.count("\n", 0, match.start()) + 1
             line = lines[line_no - 1] if line_no - 1 < len(lines) else ""
             value = match.group(group)
-            if (PRAGMA in line or _looks_fake(value) or _looks_fake(line) or (rel, kind) in allowed
+            if ((PRAGMA in line and rel in PRAGMA_FILES) or _looks_fake(value) or _looks_fake(line)
+                    or (rel, kind) in allowed
                     or (kind == "secret assignment" and IDENTIFIER.fullmatch(value))):
                 continue
             findings.append((rel, line_no, kind))
+    return findings
+
+
+def pragma_count_findings(texts: dict[str, str]) -> list[tuple[str, int, str]]:
+    """A file whose number of pragma comments differs from its pin in PRAGMA_FILES (0 for unnamed files)."""
+    findings = []
+    for rel, text in texts.items():
+        used = sum(1 for line in text.splitlines() if PRAGMA_COMMENT.search(line))
+        pinned = PRAGMA_FILES.get(rel, 0)
+        if used != pinned:
+            findings.append((rel, 0, f"check-no-secrets pragma used {used} time(s), pinned at {pinned}"))
     return findings
 
 
@@ -113,10 +142,12 @@ def main() -> int:
             continue  # the patterns themselves
         scanned += 1
         findings += scan_text(rel, text, allowed)
+        findings += pragma_count_findings({rel: text})
         if rel == ".env.example":
             findings += check_env_example(text)
     for rel, line_no, kind in sorted(set(findings)):
-        print(f"{rel}:{line_no}: possible secret ({kind})")
+        print(f"{rel}:{line_no}: {kind}" if kind.startswith("check-no-secrets pragma")
+              else f"{rel}:{line_no}: possible secret ({kind})")
     print(f"check_no_secrets: {scanned} tracked files scanned, {len(set(findings))} finding(s)")
     return 1 if findings else 0
 

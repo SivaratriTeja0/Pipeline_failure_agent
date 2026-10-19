@@ -16,7 +16,9 @@ from tests.healing_helpers import HERO_RUN, build
 
 UNIQUE = "UNIQUE_SOURCE_MARKER_40"
 FULL_FILE_ONLY = "FULL_FILE_ONLY_MARKER"
-PASSWORD = "Sup3rS3cretPassw0rd!"  # check-no-secrets: allow (planted test secret)
+PASSWORD = "PLANTED-Sup3rS3cretPassw0rd!"  # check-no-secrets: allow (planted test secret)
+CONNECTION_PASSWORD = "PLANTEDHunter2Pass"
+SIGNING_KEY = "PLANTEDq8Zr2LkP0vXy7TbN4mWc9HsJ1d"
 
 
 def with_source(*, near: dict[int, str] | None = None, missing: bool = False):
@@ -159,11 +161,11 @@ def test_I24_a_flagged_excerpt_is_withheld_from_the_model_even_with_the_switch_o
 
 def test_I24_planted_secrets_never_reach_the_card_the_store_or_the_model():
     secrets = {41: f'    DB_PASSWORD = "{PASSWORD}"',  # check-no-secrets: allow (planted test secret)
-               43: '    URI = "postgresql://etl:Hunter2Pass@db.internal:5432/sales"',
-               44: '    SIGNING = "q8Zr2LkP0vXy7TbN4mWc9HsJ1dFa6GeU"'}
+               43: f'    URI = "postgresql://etl:{CONNECTION_PASSWORD}@db.internal:5432/sales"',
+               44: f'    SIGNING = "{SIGNING_KEY}"'}
     h = build(env={"SEND_CODE_EXCERPT_TO_LLM": "true"}, mutate=with_source(near=secrets))
     card = h.orch.cards[h.incident_id].model_dump_json()
-    for value in (PASSWORD, "Hunter2Pass", "q8Zr2LkP0vXy7TbN4mWc9HsJ1dFa6GeU"):
+    for value in (PASSWORD, CONNECTION_PASSWORD, SIGNING_KEY):
         assert value not in card and value not in stored(h) and value not in sent_to_model(h)
 
 
@@ -184,3 +186,19 @@ def test_I24_the_card_says_where_the_error_occurred_and_never_claims_the_fix():
     words = (fc.title + " " + fc.label + " " + fc.note).lower()
     for claim in ("fix", "should", "change this", "replace", "the cause is", "solution"):
         assert claim not in words, claim
+
+
+def test_I24_planted_values_are_marked_and_match_no_provider_key_format():
+    """Every planted value says PLANTED, and none has the shape of a real provider key (scripts/check_no_secrets.py)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "scripts" / "check_no_secrets.py"
+    spec = importlib.util.spec_from_file_location("check_no_secrets", path)
+    scanner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(scanner)
+    provider = [(kind, p) for kind, p, _ in scanner.PATTERNS if kind not in ("secret assignment",
+                                                                            "secret in env assignment")]
+    for value in (PASSWORD, CONNECTION_PASSWORD, SIGNING_KEY):
+        assert "PLANTED" in value, value
+        assert not [kind for kind, p in provider if p.search(value)], value

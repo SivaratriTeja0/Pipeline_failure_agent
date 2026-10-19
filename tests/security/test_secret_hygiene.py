@@ -75,11 +75,50 @@ def test_scanner_flags_real_looking_secrets(kind):
     'db_password = "' + "PLANTED-for-tests" + '"',
     'api_key = "' + "example-key-value" + '"',
     "AIRFLOW_WRITE_PASSWORD=env:AIRFLOW_PW",
-    'password = "' + "Tr0ub4dor3x" + '"  # check-no-secrets: allow (fixture)',
     'ROLE = "PASSWORD_CHANGED"',
 ])
-def test_scanner_accepts_obvious_placeholders_and_marked_test_data(line):
+def test_scanner_accepts_obvious_placeholders(line):
     assert scanner.scan_text("tests/x.py", line + "\n") == []
+
+
+# ---------------------------------------------------------------- the allow pragma (decided 2026-10-19)
+_BARE = 'password = "' + "Tr0ub4dor3x" + '"'
+_PRAGMA = "check-no-" + "secrets: allow"  # assembled, so this file itself carries no pragma
+_MARKED = _BARE + f"  # {_PRAGMA} (fixture)"
+_LISTED = "tests/security/test_webhook.py"
+
+
+def test_the_pragma_is_honored_only_in_the_named_test_files():
+    assert _LISTED in scanner.PRAGMA_FILES
+    assert scanner.scan_text(_LISTED, _MARKED + "\n") == []
+    assert scanner.scan_text("tests/x.py", _MARKED + "\n") != []  # same line, unnamed file: flagged
+    assert scanner.scan_text("src/app.py", _MARKED + "\n") != []
+    assert all(rel.startswith("tests/") for rel in scanner.PRAGMA_FILES)
+
+
+def test_the_same_value_without_the_pragma_is_flagged():
+    assert scanner.scan_text(_LISTED, _BARE + "\n") != []
+
+
+def test_pragma_counts_are_pinned_per_file():
+    assert scanner.PRAGMA_FILES["tests/security/test_code_secret_scrub.py"] == 3
+    assert scanner.PRAGMA_FILES["tests/integration/test_dag_code_evidence.py"] == 3
+    one = f"x = 1  # {_PRAGMA} (a)\n"
+    assert scanner.pragma_count_findings({_LISTED: one * scanner.PRAGMA_FILES[_LISTED]}) == []
+    assert scanner.pragma_count_findings({_LISTED: one * (scanner.PRAGMA_FILES[_LISTED] + 1)})  # one more: finding
+    assert scanner.pragma_count_findings({"tests/x.py": one})  # any use in an unnamed file: finding
+    assert scanner.pragma_count_findings({"tests/x.py": "x = 1\n"}) == []
+
+
+@pytest.mark.skipif(not _git_repo(), reason="not a git checkout")
+def test_every_pinned_count_matches_the_tracked_files():
+    counts = {}
+    out = subprocess.run(["git", "grep", "-c", "-E", r"#\s*check-no-secrets: allow", "--", ".",
+                          ":!scripts/check_no_secrets.py"], cwd=REPO, capture_output=True, text=True).stdout
+    for line in out.splitlines():
+        rel, _, n = line.rpartition(":")
+        counts[rel] = int(n)
+    assert counts == scanner.PRAGMA_FILES
 
 
 def test_scanner_reports_location_and_kind_but_never_the_value(capsys, monkeypatch, tmp_path):
