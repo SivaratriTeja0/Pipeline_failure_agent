@@ -906,7 +906,11 @@ Interactive docs: `http://localhost:8000/docs`.
 
 Run with `streamlit run frontend/streamlit_app.py` (set `TRIAGE_API_URL`). The UI is an HTTP client only; the API enforces every rule.
 
-**Pages:** Overview, Pipelines, Register Pipeline, Run Triage, Incident Details, Approvals Queue, Evidence Explorer, Audit Log, Reports, Evaluation, Settings.
+**Pages:** Overview, Pipelines, Register Pipeline, Run Triage, Incident Details, Approvals Queue, Evidence Explorer, Audit Log, Reports, Diagnosis Quality, Settings.
+
+**Reports** lists one row per incident, newest first (pipeline, task, run, the Solution card's headline, class, rerun safety, state, time), under a one-line summary such as "5 incidents: 1 fixed and verified, 4 need a person". Superseded incidents are hidden unless you ask for them; pick a row to open it in Incident Details; the rows shown download as CSV or Markdown, and the full report rows as JSON.
+
+**Diagnosis Quality** shows how often the agent's diagnoses were right on your own incidents, from engineers' reviews on Incident Details > Review & actions: confirmed, partly right, over-confident (HIGH but wrong) and review coverage, by failure category and separately for MOCK and LIVE model runs. The offline evaluation below is a maintainer's release check and is not in the UI.
 
 **Incident Details** shows:
 - the confidence trio: root-cause confidence, remediation confidence, rerun safety;
@@ -977,6 +981,8 @@ python -m evaluation.card_review_pack evaluation/results/live_<provider>_<ts>.js
 ```
 
 The evaluator runs the 29-scenario catalog (`evaluation/scenarios.py`: every Part R scenario, a DAG-run retry, and four guided-fix Solution-card scenarios S20–S23) through the real approval, policy, re-validation, executor and verification path against FAKE AIRFLOW (DEMO).
+
+It is a release check for maintainers, run from the command line and required to pass before every release tag; its results (`evaluation/results/latest.json`) are kept in the repository. It is not part of the product UI: a user fixing their own failures sees Diagnosis Quality instead.
 
 **Investigation metrics:**
 - root-cause accuracy, rerun-safety accuracy, evidence coverage;

@@ -695,7 +695,9 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                 "confidence", "remediation_class", "remediation_confidence", "rerun_safety", "incident_state",
                 "status", "llm_mode", "created_at", "approval_status", "healing_status", "verification_status",
                 "feedback_status")}
-            out.append({**row, "dry_run_complete": dry_run_complete_for(report.incident_id)})
+            card = c.cards.latest(report.incident_id)  # the Solution card's headline, as the card shows it (Reports)
+            out.append({**row, "dry_run_complete": dry_run_complete_for(report.incident_id),
+                        "headline": card.headline if card is not None else None})
         return out
 
     @app.get("/incidents/{incident_id}/similar")

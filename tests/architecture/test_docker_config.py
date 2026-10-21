@@ -57,8 +57,8 @@ def test_image_ships_the_streamlit_config_but_never_its_secrets():
 
 
 def test_non_root_user_can_write_evaluation_results():
-    """The Evaluation page runs the evaluator as the non-root user; evaluation/results is not in the image, so the
-    Dockerfile must create it owned by that user (otherwise PermissionError and 'No evaluation results yet')."""
+    """A maintainer can run the evaluator inside the container as the non-root user; evaluation/results is not in
+    the image, so the Dockerfile must create it owned by that user (otherwise PermissionError)."""
     dockerfile = (REPO / "Dockerfile").read_text(encoding="utf-8")
     setup = dockerfile.split("USER triage", 1)[0]
     assert re.search(r"mkdir -p [^\n]*/app/evaluation/results", setup)

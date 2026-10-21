@@ -4,6 +4,8 @@ Evidence is listed by id, category, reliability and description only; raw log va
 system. The one exception is the scrubbed DAG-file excerpt (SPEC Part H), fenced as plain text. Every plan is marked NOT EXECUTED unless a LIVE dispatch was confirmed (spec Part P).
 """
 
+import csv
+import io
 import re
 from typing import Any
 
@@ -152,4 +154,80 @@ def incident_markdown(report: dict[str, Any], audit: list[dict[str, Any]] | None
         lines += ["## Audit trail", ""]
         lines += _table(["seq", "time", "actor", "event"],
                         [[e["seq"], e["timestamp"], e["actor"], e["event_type"]] for e in audit])
+    return "\n".join(lines).rstrip() + "\n"
+
+
+# ----------------------------------------------------------------------------- the Reports page (SPEC Part P)
+
+REPORT_COLUMNS = ("pipeline", "task", "run", "headline", "class", "rerun safety", "state", "time")
+NO_HEADLINE = "(no solution card)"
+_IN_PROGRESS = {"DETECTED", "INVESTIGATING", "DIAGNOSED", "APPROVED", "POLICY_VALIDATING", "REVALIDATING", "EXECUTING",
+                "VERIFYING", "RECONCILING", "RE_INVESTIGATING"}
+_CLOSED_WITHOUT_FIX = {"REJECTED", "EXPIRED", "CANCELLED"}
+# (label for one, label for several), in the order the summary lists them
+_OUTCOMES = (("fixed and verified", "fixed and verified"), ("awaiting approval", "awaiting approval"),
+             ("in progress", "in progress"), ("needs a person", "need a person"),
+             ("closed by a person", "closed by a person"), ("closed without a fix", "closed without a fix"),
+             ("no action needed", "no action needed"))
+
+
+def _outcome(state: str, verification: str | None) -> str:
+    if state == "RESOLVED":
+        return "fixed and verified" if verification == "VERIFIED" else "closed by a person"
+    if state in ("AWAITING_APPROVAL", "PLAN_PROPOSED"):
+        return "awaiting approval"
+    if state == "NO_ACTION_REQUIRED":
+        return "no action needed"
+    if state in _IN_PROGRESS:
+        return "in progress"
+    if state in _CLOSED_WITHOUT_FIX:
+        return "closed without a fix"
+    return "needs a person"  # MANUAL_FIX_REQUIRED, AWAITING_FIX_CONFIRMATION, BLOCKED, ESCALATED, EXECUTION_UNCERTAIN
+
+
+def report_rows(reports: list[dict[str, Any]], include_superseded: bool = False) -> list[dict[str, Any]]:
+    """One row per incident, newest first. Superseded incidents (replaced by a re-triage) only when asked for."""
+    shown = [r for r in reports if include_superseded or r.get("incident_state") != "SUPERSEDED"]
+    return [{"incident": r["incident_id"], "pipeline": r.get("pipeline_id"), "task": r.get("task_id"),
+             "run": r.get("execution_id"), "headline": r.get("headline") or NO_HEADLINE,
+             "class": r.get("remediation_class"), "rerun safety": r.get("rerun_safety"),
+             "state": r.get("incident_state"), "time": r.get("created_at"),
+             "_outcome": _outcome(r.get("incident_state") or "", r.get("verification_status"))}
+            for r in sorted(shown, key=lambda r: r.get("created_at") or "", reverse=True)]
+
+
+def outcome_summary(rows: list[dict[str, Any]]) -> str:
+    """"5 incidents: 1 fixed and verified, 4 need a person" (outcomes with no incident are left out)."""
+    if not rows:
+        return "No incidents"
+    counts: dict[str, int] = {}
+    for row in rows:
+        counts[row["_outcome"]] = counts.get(row["_outcome"], 0) + 1
+    parts = [f"{counts[one]} {one if counts[one] == 1 else several}" for one, several in _OUTCOMES if counts.get(one)]
+    return f"{len(rows)} incident{'' if len(rows) == 1 else 's'}: " + ", ".join(parts)
+
+
+def _public(row: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in row.items() if not k.startswith("_")}
+
+
+def reports_csv(rows: list[dict[str, Any]]) -> str:
+    out = io.StringIO()
+    writer = csv.DictWriter(out, fieldnames=["incident", *REPORT_COLUMNS], lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(_public(r) for r in rows)
+    return out.getvalue()
+
+
+def _inert(value: Any) -> str:
+    return _cell(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def reports_markdown(rows: list[dict[str, Any]], generated_at: str) -> str:
+    """The rows shown, as a readable report. Every cell is escaped so no text in it renders as markup or a link."""
+    headers = ["incident", *REPORT_COLUMNS]
+    lines = ["# Incident report", "", f"Generated {generated_at}. {outcome_summary(rows)}.", ""]
+    if rows:
+        lines += ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
+        lines += ["| " + " | ".join(_inert(r.get(h)) for h in headers) + " |" for r in rows]
     return "\n".join(lines).rstrip() + "\n"

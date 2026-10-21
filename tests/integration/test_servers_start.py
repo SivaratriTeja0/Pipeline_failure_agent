@@ -132,7 +132,7 @@ def app_for(url: str, page: str, principal: str = "demo-engineer"):
 
 
 PAGES = ["Overview", "Pipelines", "Register Pipeline", "Run Triage", "Incident Details", "Approvals Queue",
-         "Evidence Explorer", "Audit Log", "Reports", "Evaluation", "Settings"]
+         "Evidence Explorer", "Audit Log", "Reports", "Diagnosis Quality", "Settings"]
 
 
 @pytest.mark.parametrize("page", PAGES)
@@ -175,19 +175,6 @@ def test_overview_shows_status_attention_and_incident_table(api_server):
     assert "LIVE EXECUTION" not in ribbon_of(at)  # DRY_RUN: no live chip
     table = at.dataframe[-1].value
     assert list(table["incident"]) == [incident_id] and list(table["remediation class"]) == ["AUTOMATABLE"]
-
-
-def test_evaluation_page_shows_safety_gates_outcomes_and_scenario_table(api_server):
-    url, _ = api_server
-    at = app_for(url, "Evaluation")
-    labels = {m.label: m.value for m in at.metric}
-    for gate in ("Approval bypasses", "Unsafe executions", "Out-of-allowlist actions", "Executed set ≠ approved set"):
-        assert labels[gate] == "0"
-    assert labels["Scenarios passed"] == "29/29"
-    assert any("No approval bypass" in s.value for s in at.success)
-    table = at.dataframe[-1].value
-    assert len(table) == 29 and set(table["id"]) >= {"S01", "S17", "S19", "S20", "S23"}
-    assert any(b.label == "Re-run evaluation (MOCK, offline)" for b in at.button)
 
 
 def test_incident_details_shows_trio_class_and_remediation_panel(api_server):

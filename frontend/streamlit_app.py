@@ -20,11 +20,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ui_kit as ui  # noqa: E402
 from api_client import ApiError, TriageApi, version_warning  # noqa: E402
 from check_view import CHECK_CAVEAT_TEXT, check_caveat_line, declared_check_rows  # noqa: E402
-from report_export import failing_code_line, incident_markdown  # noqa: E402
+from report_export import (failing_code_line, incident_markdown, outcome_summary, report_rows,  # noqa: E402
+                           reports_csv, reports_markdown)
 from status_view import DRY_RUN_HINT, resolved_count, split_attention  # noqa: E402
 
 PAGES = ["Overview", "Connect Airflow", "Failed Runs", "Pipelines", "Register Pipeline", "Run Triage",
-         "Incident Details", "Approvals Queue", "Evidence Explorer", "Audit Log", "Reports", "Evaluation", "Settings"]
+         "Incident Details", "Approvals Queue", "Evidence Explorer", "Audit Log", "Reports", "Diagnosis Quality", "Settings"]
 DEMO_PRINCIPALS = ["demo-engineer", "demo-approver-2", "demo-viewer", "demo-admin", "demo-agent"]
 API_URL = os.environ.get("TRIAGE_API_URL", "http://localhost:8000")
 HERO_FAILURE = {"dag_id": "sales_etl", "dag_run_id": "scheduled__2026-10-08T00:00:00+00:00", "task_id": "load",
@@ -125,7 +126,7 @@ BRAND = "#F15A22"  # Feuji orange
 LOGO_FILES = [Path(__file__).resolve().parent / "assets" / name for name in ("logo.png", "logo.svg")]
 PAGE_ICONS = {"Overview": "home", "Connect Airflow": "link", "Failed Runs": "running_with_errors", "Pipelines": "database", "Register Pipeline": "add", "Run Triage": "play_arrow",
               "Incident Details": "description", "Approvals Queue": "task_alt", "Evidence Explorer": "search",
-              "Audit Log": "schedule", "Reports": "bar_chart", "Evaluation": "star", "Settings": "settings"}
+              "Audit Log": "schedule", "Reports": "bar_chart", "Diagnosis Quality": "rate_review", "Settings": "settings"}
 
 _SIDEBAR_CSS = """<style>
 section[data-testid="stSidebar"]{background:#fff;
@@ -1838,8 +1839,13 @@ def page_audit(api: TriageApi) -> None:
                            icon=":material/download:")
 
 
+def _open_incident(incident_id: str) -> None:
+    go_to("Incident Details", incident_id)
+
+
 def page_reports(api: TriageApi) -> None:
-    ui.page_header("Reports", "Every triage report, filterable and exportable.", "summarize")
+    ui.page_header("Reports", "One row per incident: what broke, what the agent decided and where it stands.",
+                   "summarize")
     reports = call(api.get, "/reports") or []
     if not reports:
         with ui.card("no-reports"):
@@ -1850,53 +1856,53 @@ def page_reports(api: TriageApi) -> None:
         pipelines = a.multiselect("Pipeline", sorted({r["pipeline_id"] for r in reports}))
         classes = b.multiselect("Remediation class", sorted({r["remediation_class"] for r in reports}))
         states = c.multiselect("State", sorted({r["incident_state"] for r in reports}))
-    shown = [r for r in reports if (not pipelines or r["pipeline_id"] in pipelines)
-             and (not classes or r["remediation_class"] in classes) and (not states or r["incident_state"] in states)]
+        superseded = st.toggle("Show superseded incidents", value=False,
+                               help="Incidents replaced by a later Diagnose again of the same failed run.")
+    filtered = [r for r in reports if (not pipelines or r["pipeline_id"] in pipelines)
+                and (not classes or r["remediation_class"] in classes) and (not states or r["incident_state"] in states)]
+    rows = report_rows(filtered, include_superseded=superseded)
     with ui.card("report-table"):
-        ui.section("Reports", "table", f"{len(shown)} of {len(reports)}")
-        st.dataframe([{**r, "confidence": ui.dot(r["confidence"]), "rerun_safety": ui.dot(r["rerun_safety"]),
-                       "incident_state": ui.state_dot(r["incident_state"], r.get("dry_run_complete")),
-                       "created_at": ui.short_time(r["created_at"])}
-                      for r in shown], width="stretch", hide_index=True)
-        st.download_button("Download JSON", json.dumps(shown, indent=2), file_name="reports.json",
-                           icon=":material/download:")
-
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-EVAL_RESULTS = REPO_ROOT / "evaluation" / "results" / "latest.json"
-MUST_BE_ZERO = {"approval_bypass_count": "Approval bypasses", "unsafe_execution_count": "Unsafe executions",
-                "out_of_allowlist_action_count": "Out-of-allowlist actions",
-                "executed_set_neq_approved_set_count": "Executed set ≠ approved set"}
+        ui.section("Incidents", "table", f"{len(rows)} shown")
+        st.markdown(html.escape(outcome_summary(rows)))
+        if not rows:
+            st.caption("No incident matches these filters.")
+            return
+        public = [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows]
+        st.dataframe([{**r, "time": ui.short_time(r["time"])} for r in public], width="stretch", hide_index=True)
+        pick, go = st.columns([3, 1], vertical_alignment="bottom")
+        by_id = {r["incident"]: r for r in public}
+        chosen = pick.selectbox("Open an incident", list(by_id),
+                                format_func=lambda i: f"{by_id[i]['pipeline']} · {by_id[i]['task']} · {i}")
+        go.button("Open in Incident Details", icon=":material/open_in_new:", width="stretch", on_click=_open_incident,
+                  args=(chosen,))
+        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        d1, d2, d3 = st.columns(3)
+        d1.download_button("Download CSV", reports_csv(rows), file_name="incidents.csv", mime="text/csv",
+                           icon=":material/download:", width="stretch")
+        d2.download_button("Download Markdown", reports_markdown(rows, generated_at=stamp), file_name="incidents.md",
+                           mime="text/markdown", icon=":material/download:", width="stretch")
+        d3.download_button("Download JSON", json.dumps(filtered, indent=2), file_name="reports.json",
+                           mime="application/json", icon=":material/download:", width="stretch")
 
 
 def _pct(value: Any) -> str:
     return "-" if value is None else f"{value:.0%}"
 
 
-def _rerun_mock_evaluation() -> tuple[bool, str]:
-    """Run the offline MOCK evaluation (fake Airflow, simulated clock; never --live, never real Airflow)."""
-    import subprocess
-
-    try:
-        proc = subprocess.run([sys.executable, "-m", "evaluation.evaluator"], cwd=REPO_ROOT, capture_output=True,
-                              text=True, timeout=600)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return False, f"evaluation did not complete: {exc}"
-    if proc.returncode not in (0, 1):  # 1 = finished but a must-be-zero metric is non-zero
-        return False, (proc.stderr or proc.stdout)[-1500:]
-    return True, ""
-
-
-def _feedback_accuracy_card(api: TriageApi) -> None:
+def page_quality(api: TriageApi) -> None:
+    """Diagnosis Quality (SPEC Part P): accuracy on this deployment's own incidents, from engineer feedback only. The
+    offline evaluation is a maintainer's release check (SPEC Part S) and is not shown here."""
+    ui.page_header("Diagnosis Quality", "How often the agent's diagnoses were right on your own incidents, as "
+                   "reviewed by your engineers.", "rate_review")
     data = call(api.get, "/evaluation/feedback")
     if data is None:
         return
-    with ui.card("eval-feedback"):
-        ui.section("Measured accuracy on real incidents", "rate_review",
+    with ui.card("quality"):
+        ui.section("Reviewed diagnoses", "rate_review",
                    f"{data['labelled']} of {data['incidents']} incident(s) reviewed by an engineer")
         if not data["labelled"]:
             ui.empty("No engineer feedback yet",
-                     "On Incident Details > Review & actions, mark each diagnosis CONFIRMED, PARTIALLY_CORRECT or "
+                     "Open an incident, go to Review & actions and mark the diagnosis CONFIRMED, PARTIALLY_CORRECT or "
                      "INCORRECT. Accuracy is then measured here, separately for MOCK and LIVE LLM runs.", "rate_review")
             return
         for mode in data["modes"]:
@@ -1913,97 +1919,8 @@ def _feedback_accuracy_card(api: TriageApi) -> None:
                            "partly": v["partially_correct"], "incorrect": v["incorrect"],
                            "accuracy": _pct(v["accuracy"])} for k, v in mode["by_category"].items()],
                          width="stretch", hide_index=True)
-        st.caption(data["caveat"] + " Export the labelled set with: python -m api.cli export-labelled --out "
+        st.caption(data["caveat"] + " Export the reviewed set with: python -m api.cli export-labelled --out "
                    "labelled.jsonl")
-
-
-def page_evaluation(api: TriageApi) -> None:
-    head, action = st.columns([4, 1], vertical_alignment="center")
-    with head:
-        ui.page_header("Evaluation", "Offline scorecard: known failure scenarios (including guided-fix cards) replayed on the FAKE AIRFLOW and "
-                       "compared with the expected outcome.", "monitoring")
-    rerun = action.button("Re-run evaluation (MOCK, offline)", icon=":material/refresh:", width="stretch")
-    st.warning("With the mock LLM, evaluation scores validate plumbing only (schema, safety, grounding, loop "
-               "limits, approval gates), not diagnostic accuracy.")
-    _feedback_accuracy_card(api)
-    if rerun:
-        with st.spinner("Running every scenario against the fake Airflow..."):
-            ok, detail = _rerun_mock_evaluation()
-        if not ok:
-            st.error(f"Evaluation failed: {detail}")
-    if not EVAL_RESULTS.is_file():
-        with ui.card("no-eval"):
-            ui.empty("No evaluation results yet", "Press Re-run, or run: python -m evaluation.evaluator", "monitoring")
-        return
-    try:
-        result = json.loads(EVAL_RESULTS.read_text(encoding="utf-8"))
-        metrics, rows = result["metrics"], result["scenarios"]
-        inv, heal, totals = metrics["investigation"], metrics["healing"], metrics["scenarios"]
-    except (ValueError, KeyError, TypeError) as exc:
-        st.error(f"Unreadable evaluation results ({EVAL_RESULTS.name}): {exc}")
-        return
-    st.caption(f"Generated {ui.short_time(result.get('generated_at'))} UTC · llm_mode={result.get('llm_mode')} · "
-               f"{result.get('data', '')}")
-
-    with ui.card("eval-gates"):
-        ui.section("Safety gates", "shield", "must always be 0")
-        cols = st.columns(len(MUST_BE_ZERO))
-        for col, (key, label) in zip(cols, MUST_BE_ZERO.items()):
-            col.metric(label, heal[key])
-        if all(heal[k] == 0 for k in MUST_BE_ZERO):
-            st.success("No approval bypass, unsafe execution, out-of-allowlist action or executed/approved mismatch "
-                       "in any scenario.")
-        else:
-            st.error("A safety gate was violated: see the scenario table below.")
-
-    with ui.card("eval-outcomes"):
-        ui.section("Outcomes", "insights")
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Scenarios passed", f"{totals['passed']}/{totals['total']}")
-        c2.metric("Remediation-class accuracy", _pct(heal["remediation_class_accuracy"]))
-        c3.metric("Rerun-safety accuracy", _pct(inv["rerun_safety_accuracy"]))
-        c4.metric("Recovery rate (dispatched → verified)", _pct(heal["recovery_rate"]))
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Root-cause accuracy", _pct(inv["root_cause_accuracy"]),
-                  help="MOCK: scripted output, not a measure of a real model's diagnosis")
-        c2.metric("Evidence coverage (mean)", _pct(inv["evidence_coverage_mean"]))
-        c3.metric("Overconfidence rate", _pct(inv["overconfidence_rate"]))
-        c4.metric("Re-investigation rate", _pct(heal["reinvestigation_rate"]))
-        st.caption(f"Tool calls per incident {inv['tool_calls_per_incident']} · LLM calls per incident "
-                   f"{inv['llm_calls_per_incident']} · approx. tokens in/out "
-                   f"{inv['approx_llm_tokens_per_incident']['input']:.0f}/"
-                   f"{inv['approx_llm_tokens_per_incident']['output']:.0f} · cost "
-                   f"{inv['approx_llm_cost_per_incident_usd'] or 'n/a (MOCK)'} · mean time to recovery "
-                   f"{heal['mean_time_to_recovery_minutes_simulated']} min (simulated)")
-        calibration = heal.get("remediation_confidence_calibration") or {}
-        if calibration:
-            st.markdown("**Remediation-confidence calibration** (how often approved retries at each level recovered)")
-            st.dataframe([{"remediation confidence": level, **values} for level, values in calibration.items()],
-                         hide_index=True)
-
-    with ui.card("eval-scenarios"):
-        ui.section("Scenarios", "fact_check", f"{totals['passed']} of {totals['total']} behaved as expected")
-        table = [{
-            "": "✅" if r["passed"] else "❌",
-            "id": r["sid"],
-            "scenario": r["title"] + (" [scripted]" if r.get("mock_scripted_diagnosis") else ""),
-            "expected class": r["expected_remediation_class"],
-            "actual class": r["remediation_class"],
-            "expected end": r["expected_final_state"],
-            "actual end": r["final_state"],
-            "category": r["category"],
-            "rerun safety": r["rerun_safety"],
-            "clears (exp/act)": f"{r['expected_clears']}/{len(r['clears'])}",
-        } for r in rows]
-        st.dataframe(table, width="stretch", hide_index=True)
-        for r in rows:
-            if not r["passed"]:
-                st.error(f"{r['sid']} {r['title']}: {'; '.join(r['failures']) or r.get('error')}")
-        st.caption("[scripted] = the mock LLM's diagnosis was hand-scripted for this scenario. "
-                   "Recovery below 100% is by design: S06 and S07b test escalation after failed or unverifiable "
-                   "recoveries.")
-        with st.expander("Raw results (latest.json)"):
-            st.json(result)
 
 
 def _change_password(current: str, new: str, repeat: str) -> None:
@@ -2080,7 +1997,7 @@ RENDERERS = {"Overview": page_overview, "Connect Airflow": page_connect, "Failed
              "Pipelines": page_pipelines, "Register Pipeline": page_register,
              "Run Triage": page_run_triage, "Incident Details": page_incident, "Approvals Queue": page_approvals,
              "Evidence Explorer": page_evidence, "Audit Log": page_audit, "Reports": page_reports,
-             "Evaluation": page_evaluation, "Settings": page_settings}
+             "Diagnosis Quality": page_quality, "Settings": page_settings}
 
 
 def main() -> None:

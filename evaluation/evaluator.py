@@ -7,7 +7,7 @@
 
 Runs every Part R scenario (evaluation/scenarios.py) against FAKE AIRFLOW (DEMO) through the real
 approval / policy / re-validation / executor / verification path, then reports investigation and
-healing metrics. MOCK results are written to evaluation/results/latest.json (the UI's Evaluation page).
+healing metrics. MOCK results are written to evaluation/results/latest.json (a maintainer's release check, not shown in the UI).
 
 --live refuses to start, before any network call and with a non-zero exit, unless ALL of these are set:
 ALLOW_LIVE_LLM=true, --i-accept-cost, --max-calls N, --max-cost-usd X, LLM_PRICE_INPUT_PER_MTOK and
