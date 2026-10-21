@@ -113,9 +113,10 @@ def test_connect_flow_accepts_v2_and_still_refuses_unverified_versions():
     from tests.integration.test_guided_fix import KEY, public
     from tests.api_helpers import build_api
 
-    api = build_api(env={"SECRETS_ENCRYPTION_KEY": KEY}, url_resolver=public)
+    api = build_api(env={"SECRETS_ENCRYPTION_KEY": KEY, "CREDENTIAL_ENV_READ_NAMES": "AF3_READ_TOKEN"},
+                    url_resolver=public)
     base = {"name": "Airflow 3", "base_url": "https://airflow3.example", "environment": "production",
-            "username": None, "password": None, "token": "env:AIRFLOW_READ_TOKEN"}
+            "username": None, "password": None, "token": "env:AF3_READ_TOKEN"}
     created = api.post("/airflow-connections", who="human-engineer", json={**base, "api_version": "v2"})
     assert created.status_code == 201 and created.json()["api_version"] == "v2", created.text
     refused = api.post("/airflow-connections", who="human-engineer", json={**base, "api_version": "v3"})

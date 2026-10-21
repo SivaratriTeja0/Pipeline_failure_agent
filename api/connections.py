@@ -33,6 +33,7 @@ from core.models.enums import AuditEventType, ExecutionMode
 from core.models.guided import AirflowConnectionView
 from core.remediation.outcome import ended_by_dry_run_only
 from database.repository import ConnectionRepository, StoredConnection
+from security.credential_refs import CredentialPurpose
 from security.secret_store import SecretStore, SecretStoreError
 from security.url_safety import Resolver, UnsafeUrlError, UrlPolicy, check_base_url, check_web_url, system_resolver
 
@@ -40,6 +41,7 @@ if TYPE_CHECKING:
     from api.container import AppContainer
 
 _log = get_logger(__name__)
+READ, WRITE = CredentialPurpose.READ, CredentialPurpose.WRITE
 FAKE_BASE_URL = "http://fake-airflow"
 SUPPORTED_VERSIONS = ("v1", "v2")  # v1: Airflow 2.x (basic auth or token); v2: Airflow 3.x (token only)
 
@@ -84,7 +86,7 @@ class ConnectionManager:
         self._c = container
         env = container.env
         self.repo = ConnectionRepository(container.db)
-        self.secrets = SecretStore(env.get("SECRETS_ENCRYPTION_KEY") or None, env)
+        self.secrets = SecretStore(env.get("SECRETS_ENCRYPTION_KEY") or None, env, container.credential_refs)
         self.policy = UrlPolicy.from_env(env.get("AIRFLOW_ALLOWED_HOSTS"), container.settings.demo_mode)
         self._resolver = resolver or system_resolver
         self._transport = transport  # tests inject a transport; production uses httpx's own
@@ -142,7 +144,7 @@ class ConnectionManager:
         if not (credentials.get("token") or (credentials.get("username") and credentials.get("password"))):
             raise ConnectionRequestError("read credentials are required: username and password, or a token")
         try:
-            sealed = self.secrets.seal(credentials)
+            sealed = self.secrets.seal(credentials, READ)
         except SecretStoreError as exc:
             raise ConnectionRequestError(str(exc)) from exc
         kind = SecretStore.describe(sealed)
@@ -203,8 +205,8 @@ class ConnectionManager:
         if not (credentials.get("token") or (credentials.get("username") and credentials.get("password"))):
             raise ConnectionRequestError("write credentials are required: username and password, or a token")
         try:
-            sealed = self.secrets.seal(credentials)
-            write = self.secrets.unseal(sealed)  # a reference not set on the server is refused now, not at Accept
+            sealed = self.secrets.seal(credentials, WRITE)
+            write = self.secrets.unseal(sealed, WRITE)  # a reference not set on the server is refused now, not at Accept
         except SecretStoreError as exc:
             raise ConnectionRequestError(f"write credentials: {exc}") from exc
         if self._same_account(self._stored(connection_id).read_secret, write):
@@ -229,7 +231,7 @@ class ConnectionManager:
         if not stored.write_secret:
             raise ConnectionRequestError("no write access is saved for this connection", status=409)
         try:
-            write = self.secrets.unseal(stored.write_secret)
+            write = self.secrets.unseal(stored.write_secret, WRITE)
         except SecretStoreError as exc:
             raise ConnectionRequestError(f"write credentials: {exc}") from exc
         check = self._write_check(connection_id, write)
@@ -272,7 +274,7 @@ class ConnectionManager:
         """True when the write credentials name the read account: the same token, or the same username (case
         ignored). Compared in memory only; no value is returned, logged or shown."""
         try:
-            read = self.secrets.unseal(read_sealed)
+            read = self.secrets.unseal(read_sealed, READ)
         except SecretStoreError:
             return False  # the read side cannot be resolved here; the connection test reports that separately
         if read.get("token") and read.get("token") == write.get("token"):
@@ -287,7 +289,7 @@ class ConnectionManager:
             return self._runtimes[connection_id]
         stored = self._stored(connection_id)
         view = stored.view
-        creds = self.secrets.unseal(stored.read_secret)
+        creds = self.secrets.unseal(stored.read_secret, READ)
         read_http = self._http(view.base_url, creds, write=False)
         fake = self._is_fake(view.base_url)
         read_config = AirflowReadConfig(base_url=view.base_url, api_version=view.api_version,
@@ -296,7 +298,7 @@ class ConnectionManager:
                                  max_log_bytes=self._c.settings.max_evidence_bytes, clock=self._c.clock)
         backend: RemediationExecutor | None = None
         if stored.write_secret:
-            write_creds = self.secrets.unseal(stored.write_secret)
+            write_creds = self.secrets.unseal(stored.write_secret, WRITE)
             write_http = self._http(view.base_url, write_creds, write=True)
             backend = build_airflow_executor(AirflowActionConfig(base_url=view.base_url, api_version=view.api_version),
                                              http=write_http)

@@ -666,6 +666,22 @@ refused. A test plants a credential value and proves it appears nowhere in:
 - audit payloads or notifications;
 - LLM prompts.
 
+**`env:` references are allowed only from two lists** (SPEC B4). They are meant for self-hosted use, where the
+customer controls the server's environment. When you host the agent for a customer, keep both lists empty; the
+customer then types the credentials, which are stored encrypted.
+- `CREDENTIAL_ENV_READ_NAMES` lists the names a read credential may reference; `CREDENTIAL_ENV_WRITE_NAMES` lists
+  the names a write credential may reference. A name on the read list can never be used for write, and the reverse.
+- An entry is an exact name, or a prefix of at least 4 characters followed by `_*` (for example `KIT_READ_*`). A
+  bare `*`, or any other wildcard form, stops startup.
+- Both lists are empty by default, so every reference is refused until it is listed.
+- Server settings can never be referenced, even if listed: every setting the server reads, and every name beginning
+  with `AIRFLOW_`, `NOTIFY_`, `LLM_`, `ANTHROPIC_`, `OPENAI_`, `SECRETS_`, `WEBHOOK_`, `DATABASE_`, `AUTH_` or
+  `CREDENTIAL_`. `DEMO_` names are allowed only in DEMO_MODE. Startup refuses a list entry that is, or could match,
+  one of these, and a name that both lists match.
+- At startup the server logs, for each list, the names of the variables that are set and listed (names only).
+- A reference is checked when it is saved and again when it is used. One that is no longer listed, or whose
+  variable is not set, is refused with the variable's name (never its value), and nothing is sent to Airflow.
+
 Write credentials are separate and optional, and only a HUMAN ADMIN can set them
 (`PUT /airflow-connections/{id}/write-credentials`). Connecting read access never enables healing.
 
@@ -1071,7 +1087,9 @@ All variables are listed in `.env.example` with safe defaults.
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | (empty), (none) | `OPENAI_MODEL` is required whenever the OpenAI provider is used; there is no default model name |
 | `ANTHROPIC_FALLBACKS` | on | `off` disables server-side refusal fallbacks |
 | `WEBHOOK_SECRET` | (empty) | HMAC secret for `/webhooks/failure` |
-| `SECRETS_ENCRYPTION_KEY` | (empty) | Fernet key for stored connection credentials (`python -m api.cli generate-secrets-key`). Without it only `env:` references are accepted |
+| `SECRETS_ENCRYPTION_KEY` | (empty) | Fernet key for stored connection credentials (`python -m api.cli generate-secrets-key`). Without it only listed `env:` references are accepted |
+| `CREDENTIAL_ENV_READ_NAMES` | (empty) | `env:` names a read credential may reference: exact names or `PREFIX_*` (prefix of at least 4 characters). Server settings are always refused. Keep empty when hosting for a customer |
+| `CREDENTIAL_ENV_WRITE_NAMES` | (empty) | The same, for write credentials. A name may not be on both lists |
 | `AIRFLOW_ALLOWED_HOSTS` | (empty) | Comma-separated hosts that may resolve to private addresses (loopback also needs DEMO_MODE) |
 | `FAILED_RUNS_PER_MINUTE` | 12 | Failed-runs listings per person and connection per minute |
 | `DATABASE_URL` | `sqlite:///./triage.db` | SQLAlchemy URL. PostgreSQL: `postgresql://user:password@localhost:5432/dbname` (uses psycopg 3) |

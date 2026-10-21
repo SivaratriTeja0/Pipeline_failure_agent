@@ -3,7 +3,9 @@
 A credential field is stored in exactly one of two forms, never as plaintext:
 
 - an environment-variable reference, written ``env:VARIABLE_NAME`` by the person connecting. Only the
-  variable name is stored; the value is read from the server environment when a client is built.
+  variable name is stored; the value is read from the server environment when a client is built. The name must
+  be allowed for the credential's purpose (read or write) by ``security.credential_refs`` (SPEC B4), checked
+  when it is sealed and again when it is unsealed.
 - Fernet ciphertext (AES-128-CBC + HMAC-SHA256, from the ``cryptography`` package), encrypted with the key
   in SECRETS_ENCRYPTION_KEY. Without that key, literal credentials are refused.
 
@@ -12,13 +14,13 @@ except ``unseal``, which is called only when an HTTP client is constructed.
 """
 
 import json
-import re
 from collections.abc import Mapping
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from security.credential_refs import CredentialPurpose, CredentialReferenceError, ReferencePolicy
+
 ENV_PREFIX = "env:"
-_ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,127}$")
 FIELDS = ("username", "password", "token")
 
 
@@ -35,8 +37,10 @@ DOCUMENTED_EXAMPLE_KEYS = frozenset({
 
 
 class SecretStore:
-    def __init__(self, encryption_key: str | None, env: Mapping[str, str]) -> None:
+    def __init__(self, encryption_key: str | None, env: Mapping[str, str],
+                 policy: ReferencePolicy | None = None) -> None:
         self._env = env
+        self._policy = policy or ReferencePolicy()  # no lists: every env: reference is refused (SPEC B4)
         self._fernet: Fernet | None = None
         if encryption_key:
             if encryption_key.strip() in DOCUMENTED_EXAMPLE_KEYS:
@@ -60,9 +64,15 @@ class SecretStore:
             if key not in DOCUMENTED_EXAMPLE_KEYS:
                 return key
 
-    def seal(self, values: Mapping[str, str | None]) -> str:
-        """Seal username/password/token. Each non-empty value is an ``env:`` reference or a literal
-        that is encrypted. Returns the opaque string to persist."""
+    def _check_reference(self, field: str, name: str, purpose: CredentialPurpose) -> None:
+        try:
+            self._policy.check(name, purpose)
+        except CredentialReferenceError as exc:
+            raise SecretStoreError(f"{field}: {exc}") from exc
+
+    def seal(self, values: Mapping[str, str | None], purpose: CredentialPurpose) -> str:
+        """Seal username/password/token for one purpose (read or write). Each non-empty value is an ``env:``
+        reference allowed for that purpose, or a literal that is encrypted. Returns the opaque string to persist."""
         sealed: dict[str, dict[str, str]] = {}
         for field in FIELDS:
             value = values.get(field)
@@ -70,8 +80,7 @@ class SecretStore:
                 continue
             if value.startswith(ENV_PREFIX):
                 name = value[len(ENV_PREFIX):]
-                if not _ENV_NAME.match(name):
-                    raise SecretStoreError(f"{field}: environment reference must look like env:VARIABLE_NAME")
+                self._check_reference(field, name, purpose)
                 sealed[field] = {"env": name}
             elif self._fernet is None:
                 raise SecretStoreError(f"{field}: set SECRETS_ENCRYPTION_KEY to store credentials, or use an "
@@ -83,8 +92,9 @@ class SecretStore:
             raise SecretStoreError(f"unknown credential fields {sorted(unknown)}")
         return json.dumps(sealed, sort_keys=True)
 
-    def unseal(self, sealed: str) -> dict[str, str | None]:
-        """Recover the credentials for building an HTTP client. Missing env variables raise."""
+    def unseal(self, sealed: str, purpose: CredentialPurpose) -> dict[str, str | None]:
+        """Recover the credentials for building an HTTP client for one purpose. A reference that is no longer
+        allowed for that purpose, or whose variable is not set, raises (SPEC B4: checked again at use)."""
         try:
             data = json.loads(sealed or "{}")
         except ValueError as exc:
@@ -94,6 +104,7 @@ class SecretStore:
             if field not in FIELDS or not isinstance(entry, dict):
                 raise SecretStoreError("stored credentials are malformed")
             if "env" in entry:
+                self._check_reference(field, entry["env"], purpose)
                 value = self._env.get(entry["env"])
                 if not value:
                     raise SecretStoreError(f"{field}: environment variable {entry['env']} is not set on the server")

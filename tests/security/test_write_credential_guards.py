@@ -16,7 +16,12 @@ from tests.integration.test_guided_fix import guided_api
 ENV = {"LIVE_READ_USERNAME": "triage_reader", "LIVE_READ_PASSWORD": "reader-pw-example",  # check-no-secrets: allow
        "OTHER_NAME_SAME_USER": "Triage_Reader", "LIVE_WRITE_USERNAME": "triage_writer",
        "LIVE_WRITE_PASSWORD": "writer-pw-example", "READ_TOKEN": "tok-read-example",  # check-no-secrets: allow
-       "WRITE_TOKEN": "tok-write-example"}  # check-no-secrets: allow
+       "WRITE_TOKEN": "tok-write-example",  # check-no-secrets: allow
+       # SPEC B4: references are allowed only from the purpose-split lists
+       "CREDENTIAL_ENV_READ_NAMES": "LIVE_READ_USERNAME,LIVE_READ_PASSWORD,READ_TOKEN",
+       "CREDENTIAL_ENV_WRITE_NAMES": "OTHER_NAME_SAME_USER,LIVE_WRITE_USERNAME,LIVE_WRITE_PASSWORD,WRITE_TOKEN,"
+                                     "NOT_SET_ANYWHERE"}
+SECRET_VALUES = [v for k, v in ENV.items() if not k.startswith("CREDENTIAL_")]
 
 
 def connection(api, **creds) -> str:
@@ -34,20 +39,24 @@ def put_write(api, cid, **creds):
 READ_ENV = {"username": "env:LIVE_READ_USERNAME", "password": "env:LIVE_READ_PASSWORD"}
 
 
-@pytest.mark.parametrize("read, write", [
-    (READ_ENV, READ_ENV),  # the rehearsal: the read references copied into write access
-    (READ_ENV, {"username": "env:OTHER_NAME_SAME_USER", "password": "env:LIVE_WRITE_PASSWORD"}),  # same account
+@pytest.mark.parametrize("read, write, reason", [
+    # the rehearsal: the read references copied into write access. Since SPEC B4 split the reference lists by
+    # purpose, a read-listed name is refused for write before the same-account check runs.
+    (READ_ENV, READ_ENV, "not allowed for write credentials"),
+    (READ_ENV, {"username": "env:OTHER_NAME_SAME_USER", "password": "env:LIVE_WRITE_PASSWORD"},
+     "different Airflow account"),  # different names, same account
     ({"username": "ravi", "password": "pw-read-example"},  # check-no-secrets: allow
-     {"username": "ravi", "password": "pw-other-example"}),  # check-no-secrets: allow (typed, same user)
-    ({"token": "env:READ_TOKEN"}, {"token": "env:READ_TOKEN"}),
+     {"username": "ravi", "password": "pw-other-example"},  # check-no-secrets: allow (typed, same user)
+     "different Airflow account"),
+    ({"token": "env:READ_TOKEN"}, {"token": "env:READ_TOKEN"}, "not allowed for write credentials"),
 ])
-def test_write_access_that_reuses_the_read_account_is_refused_and_nothing_is_stored(read, write):
+def test_write_access_that_reuses_the_read_account_is_refused_and_nothing_is_stored(read, write, reason):
     api, _ = guided_api(live=False, env=ENV)
     cid = connection(api, **read)
     refused = put_write(api, cid, **write)
     assert refused.status_code == 422, refused.text
-    assert "different Airflow account" in refused.text
-    for value in ENV.values():
+    assert reason in refused.text
+    for value in SECRET_VALUES:
         assert value not in refused.text
     assert api.container.connections.view(cid).write_configured is False
 

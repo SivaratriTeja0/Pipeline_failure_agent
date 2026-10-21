@@ -306,14 +306,24 @@ class Agent:
                  "DATABASE_URL": "sqlite:////data/triage.db"}
         if self.rehearsal:
             fixed["MAX_HEALING_CYCLES"] = str(REHEARSAL_MAX_HEALING_CYCLES)
-        return fixed
+        return {**fixed, **self.reference_lists()}
+
+    @staticmethod
+    def reference_lists() -> dict[str, str]:
+        """SPEC B4: exactly the env: names this kit's connections use, per purpose. No wildcards."""
+        return {"CREDENTIAL_ENV_READ_NAMES": "KIT_READ_USERNAME,KIT_READ_PASSWORD,KIT_READ_TOKEN",
+                "CREDENTIAL_ENV_WRITE_NAMES": "KIT_WRITE_USERNAME,KIT_WRITE_PASSWORD,KIT_WRITE_TOKEN"}
 
     def start(self) -> None:
         run(["docker", "rm", "-f", self.name], check=False)
+        # KIT_* variables are what the connection's env: references name (SPEC B4: listed exactly, per purpose).
+        # AIRFLOW_WRITE_* is set only for the current LIVE startup guard; no reference names it.
         if self.airflow_tokens:
-            env = {"LIVE_READ_TOKEN": self.airflow_tokens[0], "AIRFLOW_WRITE_TOKEN": self.airflow_tokens[1]}
+            env = {"KIT_READ_TOKEN": self.airflow_tokens[0], "KIT_WRITE_TOKEN": self.airflow_tokens[1],
+                   "AIRFLOW_WRITE_TOKEN": self.airflow_tokens[1]}
         else:
-            env = {"LIVE_READ_USERNAME": self.reader[0], "LIVE_READ_PASSWORD": self.reader[1],
+            env = {"KIT_READ_USERNAME": self.reader[0], "KIT_READ_PASSWORD": self.reader[1],
+                   "KIT_WRITE_USERNAME": self.writer[0], "KIT_WRITE_PASSWORD": self.writer[1],
                    "AIRFLOW_WRITE_USERNAME": self.writer[0], "AIRFLOW_WRITE_PASSWORD": self.writer[1]}
         fixed = self.fixed_env()
         args = ["docker", "run", "-d", "--rm", "--name", self.name, "--network", self.network,
@@ -366,10 +376,10 @@ def agent_pass(report: Report, ops: AirflowOps, agent: Agent, run_id: str) -> di
     admin = agent.login("live-admin", admin_password)  # a real password sign-in -> session token
     report.step(f"{mode}: principals created; live-admin signed in with a password")
 
-    read_creds = ({"username": None, "password": None, "token": "env:LIVE_READ_TOKEN"} if agent.airflow_tokens
-                  else {"username": "env:LIVE_READ_USERNAME", "password": "env:LIVE_READ_PASSWORD", "token": None})
-    write_creds = ({"username": None, "password": None, "token": "env:AIRFLOW_WRITE_TOKEN"} if agent.airflow_tokens
-                   else {"username": "env:AIRFLOW_WRITE_USERNAME", "password": "env:AIRFLOW_WRITE_PASSWORD",
+    read_creds = ({"username": None, "password": None, "token": "env:KIT_READ_TOKEN"} if agent.airflow_tokens
+                  else {"username": "env:KIT_READ_USERNAME", "password": "env:KIT_READ_PASSWORD", "token": None})
+    write_creds = ({"username": None, "password": None, "token": "env:KIT_WRITE_TOKEN"} if agent.airflow_tokens
+                   else {"username": "env:KIT_WRITE_USERNAME", "password": "env:KIT_WRITE_PASSWORD",
                          "token": None})
     conn = agent.call("POST", "/airflow-connections", engineer, json={
         "name": f"Local live-test Airflow {ops.target.version}", "base_url": "http://recorder:8099",
@@ -654,14 +664,14 @@ def interactive_steps_message(target: Target, container: str, run_ids: dict[str,
             f"  Agent UI:               {UI}  sign in as \"{PRESENTER}\" with the password you just chose\n"
             "Setup (once)\n"
             "  1. Connect Airflow: Airflow URL http://recorder:8099, Airflow web address http://127.0.0.1:8080,\n"
-            "     environment development, username env:LIVE_READ_USERNAME, password env:LIVE_READ_PASSWORD.\n"
+            "     environment development, username env:KIT_READ_USERNAME, password env:KIT_READ_PASSWORD.\n"
             "     Connect, then Test.\n"
             f"  2. Same page, Import pipelines, four DAGs. {DAG_ID}, {DECLARED_DAG} and {UPSTREAM_DAG}:\n"
             "     every task 'Upserts by key', 'Yes, same result', 'Nothing', 'Not allowed'.\n"
             f"     {DOWNSTREAM_DAG} (wait_for_upstream and report): 'Writes nothing', 'Yes, same result',\n"
             "     'Nothing', 'Not allowed'. Check the import screen shows the marker-helper tip.\n"
-            "  3. Same page, Write access for healing: username env:AIRFLOW_WRITE_USERNAME,\n"
-            "     password env:AIRFLOW_WRITE_PASSWORD. Save write access: expect 'Write access verified'.\n"
+            "  3. Same page, Write access for healing: username env:KIT_WRITE_USERNAME,\n"
+            "     password env:KIT_WRITE_PASSWORD. Save write access: expect 'Write access verified'.\n"
             "  4. Register Pipeline, for each of the four DAGs: healing_enabled on;\n"
             f"     Allowed actions RETRY_FAILED_TASK; Approver ids {PRESENTER}.\n"
             f"     For {DOWNSTREAM_DAG} also set Declared upstream dependencies to\n"
@@ -757,8 +767,8 @@ class Rehearsal:
         self.token = self.agent.login(REHEARSAL_PRINCIPAL, password)
         conn = self.call("POST", "/airflow-connections", json={
             "name": "Local live-test Airflow 2.10.5", "base_url": "http://recorder:8099", "web_url": AIRFLOW,
-            "environment": "development", "api_version": self.agent.api_version, "username": "env:LIVE_READ_USERNAME",
-            "password": "env:LIVE_READ_PASSWORD", "token": None})
+            "environment": "development", "api_version": self.agent.api_version, "username": "env:KIT_READ_USERNAME",
+            "password": "env:KIT_READ_PASSWORD", "token": None})
         cid = conn["connection_id"]
         tested = self.call("POST", f"/airflow-connections/{cid}/test", json={})
         self.check("Connect Airflow: the connection test passed", tested.get("ok") is True, tested)
@@ -768,7 +778,7 @@ class Rehearsal:
         for dag, answers in IMPORTS.items():
             self.call("POST", f"/airflow-connections/{cid}/pipelines", json={"pipeline_id": dag, "answers": answers})
         saved = self.call("PUT", f"/airflow-connections/{cid}/write-credentials", json={
-            "username": "env:AIRFLOW_WRITE_USERNAME", "password": "env:AIRFLOW_WRITE_PASSWORD", "token": None})
+            "username": "env:KIT_WRITE_USERNAME", "password": "env:KIT_WRITE_PASSWORD", "token": None})
         self.check("write access verified (one dry-run preview by the write user)",
                    (saved.get("write_check") or {}).get("status") == "verified", saved.get("write_check"))
         for dag in IMPORTS:

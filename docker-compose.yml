@@ -25,6 +25,10 @@ services:
       # Write access must be a different account from read access (SPEC B4): use these for "Write access for healing".
       DEMO_WRITER_USERNAME: demo-writer
       DEMO_WRITER_PASSWORD: demo-only-not-a-secret-either
+      # SPEC B4: the env: names a connection may reference, per purpose, exactly these four (DEMO_ names only
+      # because this stack runs in DEMO_MODE; a hosted deployment leaves both lists empty).
+      CREDENTIAL_ENV_READ_NAMES: DEMO_AIRFLOW_USERNAME,DEMO_AIRFLOW_PASSWORD
+      CREDENTIAL_ENV_WRITE_NAMES: DEMO_WRITER_USERNAME,DEMO_WRITER_PASSWORD
     ports:
       - "127.0.0.1:8000:8000"
     volumes:

@@ -42,7 +42,7 @@ def wait_for(url: str, timeout: float = 60) -> httpx.Response:
 def demo_env(tmp: Path, **extra: str) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "OPENAI_", "LLM_", "AIRFLOW_",
                                                                      "HEALING_", "AUTH_", "DEMO_", "WEBHOOK_",
-                                                                     "DATABASE_", "SECRETS_"))}
+                                                                     "DATABASE_", "SECRETS_", "CREDENTIAL_"))}
     # Explicit empty values: load_dotenv never overrides a variable that is already set, so a developer's local
     # .env (real LLM keys, another database) can never reach these servers. They always run MOCK on a temp DB.
     env.update({"ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "", "LLM_PROVIDER": "auto",
@@ -52,7 +52,9 @@ def demo_env(tmp: Path, **extra: str) -> dict[str, str]:
 
 
 # Placeholder credentials for Connect Airflow against the built-in FAKE AIRFLOW (DEMO); not secrets.
-UI_AIRFLOW_ENV = {"UI_TEST_AIRFLOW_USERNAME": "ui-reader", "UI_TEST_AIRFLOW_PASSWORD": "ui-only-not-a-secret"}
+UI_AIRFLOW_ENV = {"UI_TEST_AIRFLOW_USERNAME": "ui-reader", "UI_TEST_AIRFLOW_PASSWORD": "ui-only-not-a-secret",
+                  # SPEC B4: the two names Connect Airflow references, listed for read
+                  "CREDENTIAL_ENV_READ_NAMES": "UI_TEST_AIRFLOW_USERNAME,UI_TEST_AIRFLOW_PASSWORD"}
 
 
 @pytest.fixture(scope="module")

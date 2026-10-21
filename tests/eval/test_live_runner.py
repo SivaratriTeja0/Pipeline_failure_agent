@@ -87,8 +87,8 @@ def test_interactive_steps_say_where_to_go_and_never_contain_a_secret():
                                             {s.dag_id: "scheduled__2026-01-01T00:00:00+00:00"
                                              for s in runner.SCENARIOS})
     for expected in ("http://127.0.0.1:8502", "http://127.0.0.1:8080", "presenter", "http://recorder:8099",
-                     "env:LIVE_READ_USERNAME", "env:LIVE_READ_PASSWORD", "env:AIRFLOW_WRITE_USERNAME",
-                     "env:AIRFLOW_WRITE_PASSWORD", "RETRY_FAILED_TASK", "triage_live_test", "Healthy"):
+                     "env:KIT_READ_USERNAME", "env:KIT_READ_PASSWORD", "env:KIT_WRITE_USERNAME",
+                     "env:KIT_WRITE_PASSWORD", "RETRY_FAILED_TASK", "triage_live_test", "Healthy"):
         assert expected in text, expected
     assert "do not clear, trigger or mark anything" in text.lower()
 

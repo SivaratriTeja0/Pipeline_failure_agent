@@ -48,6 +48,7 @@ from database.repository import (
 )
 from notifications.notifier import Notifier, build_notifier
 from security.auth import AuthProvider, DemoAuthProvider, PasswordLogin, TokenAuthProvider
+from security.credential_refs import CredentialReferenceError, ReferencePolicy
 from security.url_safety import UnsafeUrlError, check_web_url
 
 _log = get_logger(__name__)
@@ -103,6 +104,11 @@ class AppContainer:
     ) -> None:
         validate_startup(settings)  # fail fast on unsafe configuration (B5)
         e = dict(os.environ if env is None else env)
+        try:  # SPEC B4: which env: credential references are allowed, per purpose; a bad list stops startup
+            self.credential_refs = ReferencePolicy.from_env(e, demo_mode=settings.demo_mode)
+        except CredentialReferenceError as exc:
+            raise ConfigurationError(str(exc)) from exc
+        _log.info("credential_reference_names", extra=self.credential_refs.matched_names(e))  # names only
         uses_fake = airflow_http is None and not e.get("AIRFLOW_API_BASE_URL") and settings.demo_mode
         if uses_fake and clock is utcnow:
             # FAKE AIRFLOW (DEMO) fixtures are dated around DEMO_NOW; run the demo on a clock that starts

@@ -94,29 +94,34 @@ def test_planted_credentials_appear_nowhere(caplog):
 
 
 def test_literal_credentials_need_an_encryption_key_and_env_references_store_only_the_name():
-    api = build_api()  # no SECRETS_ENCRYPTION_KEY
+    # no SECRETS_ENCRYPTION_KEY; the two env: names are listed for read (SPEC B4)
+    api = build_api(env={"CREDENTIAL_ENV_READ_NAMES": "PROD_READ_USER,PROD_READ_PASSWORD"})
     refused = connect(api)
     assert refused.status_code == 422 and "SECRETS_ENCRYPTION_KEY" in refused.text
     assert PLANTED_PASSWORD not in refused.text
-    api.container.env.update(AIRFLOW_PROD_READ_USER="ravi", AIRFLOW_PROD_READ_PASSWORD=PLANTED_PASSWORD)
-    ok = connect(api, username="env:AIRFLOW_PROD_READ_USER", password="env:AIRFLOW_PROD_READ_PASSWORD")
+    api.container.env.update(PROD_READ_USER="ravi", PROD_READ_PASSWORD=PLANTED_PASSWORD)
+    ok = connect(api, username="env:PROD_READ_USER", password="env:PROD_READ_PASSWORD")
     assert ok.status_code == 201, ok.text
     assert ok.json()["read_auth"] == "env_reference"
     stored = api.container.connections.repo.get(ok.json()["connection_id"])
-    assert "AIRFLOW_PROD_READ_PASSWORD" in stored.read_secret and PLANTED_PASSWORD not in stored.read_secret
+    assert "PROD_READ_PASSWORD" in stored.read_secret and PLANTED_PASSWORD not in stored.read_secret
 
 
 def test_secret_store_round_trip_and_refusals():
-    store = SecretStore(KEY, {"MY_TOKEN": "tok-123"})
-    sealed = store.seal({"username": "u", "password": "p@ss", "token": None})
-    assert "p@ss" not in sealed and store.unseal(sealed)["password"] == "p@ss"
-    assert store.unseal(store.seal({"token": "env:MY_TOKEN"}))["token"] == "tok-123"
+    from security.credential_refs import CredentialPurpose, ReferencePolicy
+
+    read = CredentialPurpose.READ
+    listed = ReferencePolicy.from_env({"CREDENTIAL_ENV_READ_NAMES": "MY_TOKEN"}, demo_mode=False)
+    store = SecretStore(KEY, {"MY_TOKEN": "tok-123"}, listed)
+    sealed = store.seal({"username": "u", "password": "p@ss", "token": None}, read)
+    assert "p@ss" not in sealed and store.unseal(sealed, read)["password"] == "p@ss"
+    assert store.unseal(store.seal({"token": "env:MY_TOKEN"}, read), read)["token"] == "tok-123"
     with pytest.raises(SecretStoreError, match="env:VARIABLE_NAME"):
-        store.seal({"password": "env:lower case"})
+        store.seal({"password": "env:lower case"}, read)
     with pytest.raises(SecretStoreError, match="not set"):
-        SecretStore(KEY, {}).unseal(store.seal({"token": "env:MY_TOKEN"}))
+        SecretStore(KEY, {}, listed).unseal(store.seal({"token": "env:MY_TOKEN"}, read), read)
     with pytest.raises(SecretStoreError, match="wrong SECRETS_ENCRYPTION_KEY"):
-        SecretStore(SecretStore.generate_key(), {}).unseal(sealed)
+        SecretStore(SecretStore.generate_key(), {}).unseal(sealed, read)
     with pytest.raises(SecretStoreError, match="not a valid Fernet key"):
         SecretStore("not-a-key", {})
 
