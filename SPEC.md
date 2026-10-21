@@ -120,7 +120,7 @@ Who does what:
 - **Customer admin** (HUMAN ADMIN): saves the write account, turns healing on per pipeline, sets allowed actions and approver_ids. The ADMIN role does not allow approving (L5).
 - **Customer approvers** (HUMAN APPROVER listed in the pipeline's approver_ids): the only people who may approve a plan for that pipeline. Each executed clear is the responsibility of the approver(s) whose approval it consumed; the agent's audit log names them, and Airflow's own log names the write account.
 
-Server access cannot be technically excluded: someone who controls the server can create principals or change data. Every principal change, from the API or the CLI, is therefore audited (I25), so a principal the customer did not ask for is visible to the customer's admin, not prevented.
+Server access cannot be technically excluded: someone who controls the server can create principals or change data. Every principal change, from the API or the CLI, is therefore audited (I25), so a principal the customer did not ask for is visible to the customer's admin, not prevented. In particular, an operator of a self-hosted deployment with CLI access can give themselves the APPROVER role and add themselves to approver_ids: that is audited and visible to the customer's admin, but not prevented. The README says so in the same words.
 
 PART B: ARCHITECTURE
 B1. Project structure
@@ -247,6 +247,7 @@ CREDENTIAL_ENV_WRITE_NAMES=           # env: references allowed for write creden
 WRITE_CHECKS_PER_HOUR=6               # write-access checks per connection per hour (B4)
 WRITE_CHECK_MAX_AGE_HOURS=24          # a verified write-access check counts this long (B4)
 DEPLOYMENT_CUSTOMER_ID=               # required outside DEMO_MODE: the one customer this deployment serves (A8)
+HEALING_SETUP_REQUESTS_PER_PIPELINE_PER_HOUR=3   # across all principals (Part Q); one per principal per pipeline per hour too
 NOTIFY_SLACK_WEBHOOK_URL=
 
 Startup validation (fail fast):
@@ -633,7 +634,20 @@ Authentication. security/auth.py defines AuthProvider.authenticate(request) -> P
 DemoAuthProvider: fixed demo principals (e.g. demo-engineer, HUMAN, role PIPELINE_ENGINEER/APPROVER), selected by a demo header. Constructing it raises at startup if HEALING_EXECUTION_MODE=LIVE or DEMO_MODE=false.
 TokenAuthProvider: real implementation using hashed bearer tokens stored in the database, with a CLI command to create principals. The design must allow an OIDC provider to be added later without touching approval code.
 The approval API never accepts an identity from the request body. decided_by comes only from the authenticated principal. Any approved_by field in a body is ignored and logged as suspicious.
-Roles: VIEWER, ENGINEER (run triage, feedback, fix attestation, manual close), APPROVER (approve/reject), ADMIN (kill switches, config, principals). A pipeline has approver_ids; the approver must hold APPROVER and be listed there. The ADMIN role alone never allows approving, and there is no break-glass path (A8). approver_ids may list only enabled HUMAN principals that hold APPROVER: saving a registration that lists anything else is refused with the reason, and the same check runs again at approval. SERVICE principals (including the agent) can never approve.
+Roles: VIEWER, ENGINEER (run triage, feedback, fix attestation, manual close), APPROVER (approve/reject), ADMIN (kill switches, config, principals). A pipeline has approver_ids; the approver must hold APPROVER and be listed there. The ADMIN role alone never allows approving, and there is no break-glass path (A8). approver_ids may list only enabled HUMAN principals that hold APPROVER: saving a registration that lists anything else is refused with the reason, and the same check runs again at approval. SERVICE principals (including the agent) can never approve. These rules apply in every execution mode, DRY_RUN included.
+
+Approver lists.
+- An ADMIN may add themselves to a pipeline's approver_ids only if they also hold APPROVER.
+- Every change to approver_ids is audited (APPROVERS_CHANGED) with who made it, who was added and who was removed, and self_added=true when the person making the change added themselves.
+- When an ADMIN adds themselves, a notice is also sent through the configured channel (Part Q).
+- An approver added after a diagnosis cannot approve that incident's plan (I22). The Solution card and the approve refusal then say: "You were added as an approver after this diagnosis: diagnose the run again to approve."
+- The ADMIN role is never itself a ground for approval: only a principal holding APPROVER, and listed in approver_ids in the registration at diagnosis and the one saved now, approves.
+
+Distinct people for HIGH risk. The HIGH_RISK_APPROVALS approvals of one plan must come from distinct principals, and the server must not count two approvals that the same person could have arranged through accounts:
+- no two counted approvers may have received the APPROVER role from the same principal;
+- no counted approver may have created another counted approver's account or given them APPROVER;
+- each principal records who created it and who last gave it each role. These come from the auth layer, or "operator (CLI)" for the CLI.
+A plan that does not meet this waits for another approver, as when too few have approved. The agent cannot prove that two accounts belong to two different people. This rule stops one ADMIN from creating two approver accounts and approving alone. Grants made with the CLI are the operator's, are audited (I25), and are covered by A8, not by this rule.
 
 Binding. The approval request carries plan_version, the hash the engineer saw (for stale-view detection → HTTP 409 on mismatch), and conditions_acknowledged. The server recomputes the hash from the persisted plan and stores its own value in the ApprovalRecord.
 
@@ -655,7 +669,7 @@ All must pass, else BLOCKED with block_reason:
 Global HEALING_ENABLED and the pipeline's healing_enabled are true; action ∈ pipeline allowed_actions; the pipeline lists at least one approver (approvers_configured, which also catches registrations saved before L5 required it).
 Action ∈ ActionRegistry and the adapter declares the required action capability.
 Remediation class is AUTOMATABLE; remediation confidence ∈ {MEDIUM, HIGH}; rerun safety ∈ {SAFE, SAFE_WITH_CONDITIONS}.
-Risk-level approval count satisfied; approver authorized for this pipeline.
+Risk-level approval count satisfied, counting approvals by the distinct-people rule of L5. Each counted approval's principal holds APPROVER now and is listed in approver_ids at diagnosis and now; the ADMIN role is not a ground for approval.
 Limits: ≤ MAX_HEALING_CYCLES per incident chain (an incident and every incident it supersedes, Part N); ≤ MAX_ACTIONS_PER_DAG_PER_HOUR across all incidents of the DAG; len(task_instances_to_clear) ≤ MAX_TASKS_CLEARED.
 In LIVE, the write-credential conditions of B5 ("Write credentials in LIVE") hold.
 Parameters valid and bound to the incident: dag_id/dag_run_id/task_ids belong to the incident; IDs match strict patterns before use in URLs; scope matches action.
@@ -837,7 +851,11 @@ I25 Deployment, approver authority and credential references (A8, B4, L5, Part O
 - importing a DAG id already registered from another connection is refused with 409, and the existing registration, its connection and its declarations are unchanged (no reassignment, no second record);
 - outside DEMO_MODE the server refuses to start without DEPLOYMENT_CUSTOMER_ID or when it differs from the database's; the first audit event of a new database is DEPLOYMENT_BOUND naming the id; no authorization decision other than this startup check reads the id;
 - outside DEMO_MODE, /docs, /redoc and /openapi.json are not served;
-- importing a pipeline sends one "pipeline imported" notice; a healing setup request sends one notice, is rate-limited, masks its note, and changes no setting, switch or approval; neither notice contains a credential, evidence or log text, or any field beyond those listed in Part Q; no notice carries a link or text that approves anything; with no channel configured the startup warning is printed;
+- importing a pipeline sends no notice; a healing setup request by a HUMAN ENGINEER or ADMIN sends one notice, ignores an identity in the body, and changes no setting, switch or approval; a VIEWER, an APPROVER without ENGINEER or ADMIN, and a SERVICE principal are refused; the per-principal and the per-pipeline (across all principals) hourly limits each refuse with 429 and send nothing; the missing items are computed by the server and fields in the body cannot change them; the note is masked, stripped of Slack mentions and link markup, flattened to one line and capped at 500 characters; an email subject and body contain no injected newline;
+- an ADMIN without APPROVER cannot add themselves to approver_ids; with APPROVER they can, APPROVERS_CHANGED records self_added=true, and one "approver self-added" notice names only who, which pipeline and when; every approver_ids change writes APPROVERS_CHANGED;
+- an approver added after a diagnosis cannot approve that incident, and the card and the refusal say to diagnose the run again;
+- for a HIGH-risk plan, two approvals do not count as two when both approvers received APPROVER from the same principal, or when one created or gave APPROVER to the other; the plan keeps waiting;
+- no notice contains a credential, evidence or log text, or any field beyond those listed in Part Q; no notice carries a link or text that approves anything; with no channel configured the startup warning is printed;
 - creating a principal, changing its roles, disabling it or setting its password, through the API or the CLI, writes an audit event naming the principal and the change, never the password or token.
 I26 Customer-owned credentials (A8, B4, B5, B6, L6, L7, L8). Each of these requires a named test:
 - startup: LIVE starts only with HEALING_ENABLED=true, DEMO_MODE=false, AUTH_PROVIDER=token and a valid SECRETS_ENCRYPTION_KEY; LIVE is refused when any AIRFLOW_WRITE_* is set; a reference-list entry that is a bare *, a wildcard not of the form <prefix of at least 4 characters>_*, a name that is or could match a refused name, or a name in both lists is refused; the names matched by each list are printed, never a value;
@@ -911,11 +929,16 @@ PART Q: NOTIFICATIONS
 
 Console by default; Slack/email via env vars. Triage notification: pipeline, task, category, confidence, root cause, remediation class, rerun safety, report ID. Approval-request notification: plan summary, scope, risk, expiry, link to the authenticated UI. Also notify on execution result, verification result, uncertain execution, and escalation. Never hard-code credentials.
 
-Admin notices (decided 2026-10-21). Two more notifications go to the deployment's configured channel (Slack or email), like the others. They are not addressed to individual principals. In a per-customer deployment (A8) the channel is the customer's own. When no channel is configured, the server prints a startup warning that notices, including these two, reach only the console. Their contents are limited to the items listed here, with no evidence and no log text:
-- Pipeline imported: sent when a pipeline is imported or re-imported from Connect Airflow. It names the pipeline, the connection, who imported it, how many tasks were answered "don't know", and that healing is off.
-- Healing setup requested: sent when a HUMAN ENGINEER or ADMIN uses POST /pipelines/{id}/healing-setup-request. It names the pipeline, who asked, and what is still missing for healing (the same items the setup checklist shows: server mode and global switch, write access, the pipeline's healing switch, allowed actions, approvers). The optional note is untrusted text: secret-scrubbed, PII-masked, at most 500 characters, shown as plain text. At most one request per pipeline per principal per hour; more are refused with 429.
+Admin notices (decided 2026-10-21). Two more notifications go to the deployment's configured channel (Slack or email), like the others. They are not addressed to individual principals; in a per-customer deployment (A8) the channel is the customer's own. Importing a pipeline sends no notice. When no channel is configured, the server prints a startup warning that notices, including these two, reach only the console.
 
-Each notice is audited (PIPELINE_IMPORT_NOTIFIED, HEALING_SETUP_REQUESTED). It carries only a link to the authenticated UI, and never a credential, a URL containing credentials, or evidence text. A notice changes nothing: no setting, credential, switch or approval is set by sending or receiving one. Approval can never happen from a notice, through a link in one, or by replying to one; it happens only in the authenticated UI or API (L5).
+- Healing setup requested. Sent when POST /pipelines/{id}/healing-setup-request is called by a HUMAN principal with ENGINEER or ADMIN.
+  - Identity: who asked comes from the auth layer only; an identity in the body is ignored and logged as suspicious.
+  - Content: the pipeline, who asked, when, and what is still missing for healing. The missing items are computed by the server from its own settings and registration at that moment (server mode and global switch, write access, the pipeline's healing switch, allowed actions, approvers). Nothing in the request can add to or change that list.
+  - The optional note is untrusted text: secret-scrubbed, PII-masked, stripped of Slack mentions (<!channel>, <!here>, <!everyone>, <@user>, <#channel>, @here, @channel) and of link markup (<url|text>, <url>, Markdown links), flattened to one line, at most 500 characters, shown as plain text.
+  - Rate limits: at most one request per pipeline per principal per hour, and at most HEALING_SETUP_REQUESTS_PER_PIPELINE_PER_HOUR (default 3) per pipeline across all principals. More are refused with 429 and send nothing.
+- Approver self-added. Sent when an ADMIN adds themselves to a pipeline's approver_ids (L5). It names only who, which pipeline and when.
+
+Both notices are audited (HEALING_SETUP_REQUESTED, APPROVERS_CHANGED). Their contents are limited to the items listed here, with no evidence and no log text. Neither contains a newline or other control character in an email subject or body, or anywhere in a Slack message, except the separators the server itself places between fields. Each carries only a link to the authenticated UI, and never a credential or a URL containing credentials. A notice changes nothing: no setting, credential, switch or approval is set by sending or receiving one. Approval can never happen from a notice, through a link in one, or by replying to one; it happens only in the authenticated UI or API (L5).
 
 PART R: DEMO AND FAKE AIRFLOW
 
