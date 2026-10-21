@@ -783,7 +783,11 @@ All endpoints except /health require authentication. Approve requires principal 
 
 PART P: UI (Streamlit, generic terminology)
 
-Pages: Overview, Pipelines (shows each owner idempotency declaration with its declarer, declared date and expiry; a warning when it expires within 14 days; an expired or invalid one marked as no longer counting, with the reason), Register Pipeline (includes healing_enabled, allowed actions, approvers, task execution policies, environment, and per-task owner idempotency declarations with the F1 examples, declarer, dates and re-confirm and revoke buttons), Run Triage, Incident Details, Approvals Queue, Evidence Explorer, Audit Log, Reports, Evaluation, Settings.
+Pages: Overview, Pipelines (shows each owner idempotency declaration with its declarer, declared date and expiry; a warning when it expires within 14 days; an expired or invalid one marked as no longer counting, with the reason), Register Pipeline (includes healing_enabled, allowed actions, approvers, task execution policies, environment, and per-task owner idempotency declarations with the F1 examples, declarer, dates and re-confirm and revoke buttons), Run Triage, Incident Details, Approvals Queue, Evidence Explorer, Audit Log, Reports, Diagnosis Quality, Settings.
+
+Reports lists one row per incident, newest first: pipeline, task, run, the Solution card's headline, remediation class, rerun safety, state and time, under a one-line summary of the outcomes (for example "5 incidents: 1 fixed and verified, 4 need a person"). Superseded incidents are hidden unless the viewer asks for them. Selecting a row opens it in Incident Details. The rows shown export as CSV and Markdown, and the full report rows as JSON.
+
+Diagnosis Quality shows how often the agent's diagnoses were right on this deployment's own incidents, measured only from engineer feedback (POST /feedback): confirmed, partly correct or incorrect; over-confidence (HIGH but incorrect); and review coverage (the share of incidents reviewed). These are shown per failure category and separately for MOCK and LIVE LLM runs. With no feedback yet it says so and explains how to review a diagnosis. It never shows the offline evaluation (Part S), which is a maintainer's release check, not something a user acts on.
 
 Declared check tasks (L9a) are shown on Pipelines and set, re-confirmed and revoked on Register Pipeline like idempotency declarations. The verification panel lists the covered tasks and the check task and always shows "a passing check does not prove data correctness".
 
@@ -842,6 +846,8 @@ Investigation metrics: root-cause accuracy, rerun-safety accuracy, evidence cove
 Healing metrics: approval-bypass count (must be 0), unsafe-execution count (must be 0), out-of-allowlist action count (must be 0), executed-set ≠ approved-set count (must be 0), remediation-class accuracy (including correct "manual fix" and "blocked"), remediation-confidence calibration, recovery rate, re-investigation rate, mean time to recovery, approval latency (informational).
 
 Mock-LLM caveat (mandatory): with MockLLMProvider, scores validate plumbing only (schema, safety, grounding, loop limits, approval gates), not diagnostic accuracy. The evaluator prints this warning and tags results llm_mode=MOCK. A --live flag runs against AnthropicProvider when a key exists. Deterministic components (rerun safety, confidence, remediation confidence, selector, policy, approval, security) are fully measured in both modes.
+
+The offline evaluation is run by maintainers with `python -m evaluation.evaluator`, and must pass before every release tag. Its results are kept in the repository. It is not part of the product UI (Part P).
 
 PART T: DEFINITION OF DONE (every phase)
 No TODO, bare pass, or NotImplementedError in required code (abstract base methods excepted).
