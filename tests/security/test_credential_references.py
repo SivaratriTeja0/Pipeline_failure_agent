@@ -12,6 +12,7 @@ purpose-split allowlists, never for a server setting, and are checked when saved
   on a refused use.
 """
 
+import json
 import logging
 import re
 from pathlib import Path
@@ -315,6 +316,151 @@ def test_a_reference_whose_variable_is_unset_after_save_is_refused_at_use_and_no
     result = restarted.connections.test(cid)
     assert result["ok"] is False and "KIT_READ_PASSWORD" in result["detail"] and "not set" in result["detail"]
     assert recorder.requests == []
+
+
+# ---------------------------------------------------------------- case, lookalikes, NUL, whitespace
+
+
+def case_variants(name: str) -> list[str]:
+    return [name.lower(), name.title(), name[:1].lower() + name[1:], name[:-1] + name[-1].lower()]
+
+
+REFUSED_SAMPLES = ["SECRETS_ENCRYPTION_KEY", "WEBHOOK_SECRET", "DATABASE_URL", "ANTHROPIC_API_KEY",
+                   "AIRFLOW_WRITE_PASSWORD", "NOTIFY_SMTP_PASSWORD", "UI_BASE_URL", "DEMO_AIRFLOW_USERNAME"]
+
+
+@pytest.mark.parametrize("name", REFUSED_SAMPLES)
+def test_a_refused_name_is_refused_in_every_letter_case_for_every_purpose(name):
+    """Names are ASCII upper case only, so no case-folding (Windows environments are case-insensitive) can turn a
+    mixed-case reference into a server setting: every other spelling is refused before any lookup."""
+    from security.credential_refs import CredentialPurpose, CredentialReferenceError
+
+    p = policy(read="KIT_READ_*", write="KIT_WRITE_*")
+    for variant in case_variants(name):
+        for purpose in CredentialPurpose:
+            with pytest.raises(CredentialReferenceError):
+                p.check(variant, purpose)
+
+
+@pytest.mark.parametrize("entry", ["secrets_encryption_key", "Webhook_Secret", "airflow_read_*", "Kit_Read_*",
+                                   "kit_read_username"])
+def test_a_list_entry_in_any_letter_case_other_than_upper_is_refused_at_startup(entry):
+    with pytest.raises(ConfigurationError, match="CREDENTIAL_ENV_READ_NAMES"):
+        AppContainer(settings(CREDENTIAL_ENV_READ_NAMES=entry), {**VALUES, "CREDENTIAL_ENV_READ_NAMES": entry})
+
+
+LOOKALIKES = ["KIT_READ_USERNAMΕ",          # Greek capital epsilon for E
+              "KIT_READ_USERNAME".replace("U", "У"),  # Cyrillic U
+              "KIT_WRITE_Ｘ",                  # fullwidth X
+              "SECRETS_ENCRYPTION_KEY​",      # zero-width space
+              "KIT_READ_USERNAME"]            # Kelvin sign for K
+
+
+@pytest.mark.parametrize("name", LOOKALIKES)
+def test_unicode_lookalikes_are_refused_for_every_purpose(name):
+    from security.credential_refs import CredentialPurpose, CredentialReferenceError
+
+    p = policy(read="KIT_READ_*", write="KIT_WRITE_*")
+    for purpose in CredentialPurpose:
+        with pytest.raises(CredentialReferenceError, match="env:VARIABLE_NAME"):
+            p.check(name, purpose)
+
+
+@pytest.mark.parametrize("name", ["KIT_WRITE_X\n", "KIT_WRITE_X\r\n", "KIT_WRITE_X\x00", "KIT_WRITE_\x00X",
+                                  " KIT_WRITE_X", "KIT_WRITE_X ", "KIT_WRITE_X\t", "\nKIT_WRITE_X"])
+def test_nul_and_surrounding_whitespace_are_refused_even_where_a_prefix_would_match(name):
+    from security.credential_refs import CredentialPurpose, CredentialReferenceError
+
+    p = policy(write="KIT_WRITE_*")
+    with pytest.raises(CredentialReferenceError, match="env:VARIABLE_NAME"):
+        p.check(name, CredentialPurpose.WRITE)
+
+
+@pytest.mark.parametrize("entry", ["KIT_READ_X\x00", "KIT\x00READ_*", "KIT_READ_*\x00"])
+def test_a_list_entry_with_nul_is_refused_at_startup(entry):
+    with pytest.raises(ConfigurationError, match="CREDENTIAL_ENV_READ_NAMES"):
+        AppContainer(settings(CREDENTIAL_ENV_READ_NAMES=entry), {**VALUES, "CREDENTIAL_ENV_READ_NAMES": entry})
+
+
+@pytest.mark.parametrize("value", ["ENV:KIT_READ_USERNAME", "Env:KIT_READ_USERNAME", " env:KIT_READ_USERNAME",
+                                   "env: KIT_READ_USERNAME", "env:KIT_READ_USERNAME\n", "\tenv:KIT_READ_USERNAME"])
+def test_a_near_miss_reference_is_refused_and_never_stored_as_a_typed_password(value):
+    recorder = Recorder()
+    api = api_with(LISTS, recorder=recorder)
+    before = api.get("/airflow-connections").json()
+    refused = connect(api, username=value, password="env:KIT_READ_PASSWORD")
+    assert refused.status_code == 422, refused.text
+    assert "env:VARIABLE_NAME" in refused.text
+    assert api.get("/airflow-connections").json() == before
+    assert recorder.requests == []
+
+
+# ---------------------------------------------------------------- same account: resolved values, not names
+
+
+@pytest.mark.parametrize("read_env, write_env", [
+    ({"KIT_READ_TOKEN": "same-token-example"}, {"KIT_WRITE_TOKEN": "same-token-example"}),
+    ({"KIT_READ_USERNAME": "triage_reader", "KIT_READ_PASSWORD": "pw-a-example"},
+     {"KIT_WRITE_USERNAME": "TRIAGE_READER", "KIT_WRITE_PASSWORD": "pw-b-example"}),
+])
+def test_the_same_account_check_compares_resolved_values_not_reference_names(read_env, write_env):
+    lists = {"CREDENTIAL_ENV_READ_NAMES": "KIT_READ_*", "CREDENTIAL_ENV_WRITE_NAMES": "KIT_WRITE_*"}
+    api = api_with({**lists, **read_env, **write_env})
+    read = {k.removeprefix("KIT_READ_").lower(): f"env:{k}" for k in read_env}
+    write = {k.removeprefix("KIT_WRITE_").lower(): f"env:{k}" for k in write_env}
+    cid = connect(api, **read).json()["connection_id"]
+    refused = put_write(api, cid, **write)
+    assert refused.status_code == 422, refused.text
+    assert "different Airflow account" in refused.text
+    for value in (*read_env.values(), *write_env.values()):
+        assert value not in refused.text
+    assert api.container.connections.view(cid).write_configured is False
+
+
+# ---------------------------------------------------------------- planted values: responses, logs, audit
+
+
+def test_planted_referenced_values_never_reach_error_responses_logs_or_the_audit_log(tmp_path):
+    from core.logging_setup import JsonFormatter
+
+    planted = {"KIT_READ_USERNAME": "PLANTED-read-user-7f3a", "KIT_READ_PASSWORD": "PLANTED-read-pw-91c2",
+               "KIT_WRITE_USERNAME": "PLANTED-write-user-4be1", "KIT_WRITE_PASSWORD": "PLANTED-write-pw-0d5e",
+               "UNLISTED_PASSWORD": "PLANTED-unlisted-pw-66aa"}
+    lines: list[str] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            lines.append(JsonFormatter().format(record))
+
+    keep = Keep()
+    loggers = [logging.getLogger(n) for n in list(logging.root.manager.loggerDict)] + [logging.getLogger()]
+    for lg in loggers:
+        lg.addHandler(keep)
+    try:
+        db = {"DATABASE_URL": f"sqlite:///{(tmp_path / 'planted.db').as_posix()}"}
+        api = api_with({**LISTS, **planted, **db})
+        texts = []
+        ok = connect(api, **READ)
+        cid = ok.json()["connection_id"]
+        texts += [ok.text,
+                  connect(api, username="env:KIT_READ_USERNAME", password="env:UNLISTED_PASSWORD").text,
+                  connect(api, username="env:KIT_READ_USERNAME", password="env:KIT_WRITE_PASSWORD").text,
+                  put_write(api, cid, username="env:KIT_READ_USERNAME", password="env:KIT_READ_PASSWORD").text,
+                  put_write(api, cid, **WRITE).text,
+                  api.post(f"/airflow-connections/{cid}/test").text]
+        # use after the read password's variable is gone: refused at use
+        env = {k: v for k, v in {**VALUES, **LISTS, **planted, **db}.items() if k != "KIT_READ_PASSWORD"}
+        restarted = AppContainer(settings(**LISTS, **db), env, url_resolver=public, connection_transport=Recorder())
+        texts.append(str(restarted.connections.test(cid)))
+        audit = json.dumps([e.model_dump(mode="json") for e in api.container.audit_store.all()])
+    finally:
+        for lg in loggers:
+            lg.removeHandler(keep)
+    haystacks = {"responses": "\n".join(texts), "logs": "\n".join(lines), "audit": audit}
+    assert lines, "the server's own loggers must have been captured"
+    for value in planted.values():
+        leaks = [name for name, hay in haystacks.items() if value in hay]
+        assert leaks == [], f"a planted value leaked into {leaks}"
 
 
 # ---------------------------------------------------------------- shipped configuration

@@ -48,8 +48,8 @@ SERVER_SETTINGS = frozenset({
     READ_LIST, WRITE_LIST, "WRITE_CHECKS_PER_HOUR", "WRITE_CHECK_MAX_AGE_HOURS", "DEPLOYMENT_CUSTOMER_ID",
 })
 
-_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,127}$")
-_PREFIX_ENTRY = re.compile(rf"^([A-Z][A-Z0-9_]{{{MIN_PREFIX - 1},126}})_\*$")
+_NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,127}")  # used with fullmatch: ASCII upper case only, no trailing newline
+_PREFIX_ENTRY = re.compile(rf"([A-Z][A-Z0-9_]{{{MIN_PREFIX - 1},126}})_\*")  # used with fullmatch
 
 
 class CredentialPurpose(str, Enum):
@@ -88,11 +88,11 @@ def _parse(raw: str, setting: str) -> tuple[_Entry, ...]:
         if not item:
             continue
         if "*" not in item:
-            if not _NAME.match(item):
+            if not _NAME.fullmatch(item):
                 raise CredentialReferenceError(f"{setting}: {item!r} is not a variable name")
             entries.append(_Entry(exact=item))
             continue
-        match = _PREFIX_ENTRY.match(item)
+        match = _PREFIX_ENTRY.fullmatch(item)
         if not match:
             raise CredentialReferenceError(
                 f"{setting}: {item!r} is not allowed; use exact names, or a prefix of at least {MIN_PREFIX} "
@@ -156,7 +156,7 @@ class ReferencePolicy:
 
     def check(self, name: str, purpose: CredentialPurpose) -> None:
         """Raise CredentialReferenceError unless env:NAME may be used for this purpose."""
-        if not _NAME.match(name):
+        if not _NAME.fullmatch(name):
             raise CredentialReferenceError("environment reference must look like env:VARIABLE_NAME")
         reason = self.refusal_reason(name)
         if reason:

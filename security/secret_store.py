@@ -82,6 +82,10 @@ class SecretStore:
                 name = value[len(ENV_PREFIX):]
                 self._check_reference(field, name, purpose)
                 sealed[field] = {"env": name}
+            elif value.strip().lower().startswith(ENV_PREFIX):
+                # ENV:NAME, Env:NAME, " env:NAME": meant as a reference, so never stored as a typed password
+                raise SecretStoreError(f"{field}: environment reference must look like env:VARIABLE_NAME "
+                                       "(lower-case env:, no surrounding spaces)")
             elif self._fernet is None:
                 raise SecretStoreError(f"{field}: set SECRETS_ENCRYPTION_KEY to store credentials, or use an "
                                        "env:VARIABLE_NAME reference")
