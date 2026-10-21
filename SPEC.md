@@ -99,6 +99,29 @@ Rule 7: Fail closed. Any error, ambiguity, missing precondition, or unreadable s
 
 Rule 8: The LLM selects nothing executable. Action type, recovery scope, target, and the enumerated task instances are computed by deterministic code. The LLM may write the rationale and expected-effect text, and may only lower a plan to manual; it can never make a plan executable or broaden it.
 
+A8. Deployment model and responsibilities (decided 2026-10-21)
+
+One deployment serves one customer. Deployments share no database, encryption key, secrets, notification channels or principals. Isolation between customers comes only from separate deployments. A hosted product that serves several customers from one deployment is out of scope for V1 and would need a different design (ownership on every record, scoped authorization, per-customer keys and channels); nothing in V1 should be read as providing it.
+
+Within one deployment, users are separated only by role (VIEWER, ENGINEER, APPROVER, ADMIN), not by ownership: every principal can see every connection, pipeline and incident of that deployment, and any ENGINEER can use any of its connections. Connections, pipelines and incidents have no owner. The README says this in the same words.
+
+Ownership. Everything a deployment stores (connections and their credentials, pipelines, incidents, evidence, plans, approvals, audit and principals) belongs to the one customer the deployment serves, named by DEPLOYMENT_CUSTOMER_ID.
+- The database records that id when it is created (B6), and the audit chain records it in its first event (DEPLOYMENT_BOUND), so the chain itself names the customer. A database upgraded with the README's ALTER statements already has a chain: DEPLOYMENT_BOUND is appended, hash-chained, at its first start after the upgrade, and earlier events are never rewritten.
+- Outside DEMO_MODE the server refuses to start without DEPLOYMENT_CUSTOMER_ID, or when it differs from the id recorded in the database.
+- This check prevents mistakes, such as pointing one customer's deployment at another customer's database. It does not prevent attacks: someone with server access can change the database or the environment.
+- The id is used for nothing else: it is not part of any authorization decision beyond this startup check.
+- A principal of one deployment, ADMIN included, has no access to another deployment's connections, because no API, setting or reference reaches another deployment.
+- Pipelines are bound to the connection they were imported from: importing a DAG id already registered from another connection is refused (HTTP 409), and the existing registration is unchanged.
+
+Who does what:
+- **Operator** (runs the server): hosting, TLS, environment variables (including HEALING_ENABLED, HEALING_EXECUTION_MODE and DEMO_MODE), backups, upgrades, and creating principals with the CLI at the customer's request. The operator approves nothing: it is never listed in any approver_ids and holds no APPROVER role in a customer deployment.
+- **Customer's Airflow admin**: creates the read account (read-only role) and the write account (the narrowest role that can clear task instances), restricts the write account to the onboarded DAGs where Airflow allows it, rotates both, and watches Airflow's own audit log for any action by the write account other than clearing task instances.
+- **Customer engineer** (ENGINEER): connects Airflow with the read account, imports pipelines and answers the onboarding questions, diagnoses, attests manual fixes, and may ask for healing to be set up (Part Q).
+- **Customer admin** (HUMAN ADMIN): saves the write account, turns healing on per pipeline, sets allowed actions and approver_ids. The ADMIN role does not allow approving (L5).
+- **Customer approvers** (HUMAN APPROVER listed in the pipeline's approver_ids): the only people who may approve a plan for that pipeline. Each executed clear is the responsibility of the approver(s) whose approval it consumed; the agent's audit log names them, and Airflow's own log names the write account.
+
+Server access cannot be technically excluded: someone who controls the server can create principals or change data. Every principal change, from the API or the CLI, is therefore audited (I25), so a principal the customer did not ask for is visible to the customer's admin, not prevented.
+
 PART B: ARCHITECTURE
 B1. Project structure
 pipeline_failure_triage/
@@ -154,16 +177,42 @@ Provider selection (LLM_PROVIDER, deterministic, decided at startup in core/conf
 - Tests and the MOCK evaluator never use a real provider: the test suite blanks both keys, and the evaluator uses a real model only with --live.
 
 B4. Credential separation
-AIRFLOW_READ_* → AirflowReadClient: GET only. A test asserts it has no code path issuing non-GET requests.
-AIRFLOW_WRITE_* → AirflowActionClient: used only by the executor, and for the write-access check below.
+Read credentials → AirflowReadClient: GET only. A test asserts it has no code path issuing non-GET requests.
+Write credentials → AirflowActionClient: used only by the executor (its pre-flight dry-run and the approved clear) and by the write-access check below. Under HEALING_EXECUTION_MODE=LIVE, write credentials come only from the plan's own Airflow connection (B5, "Write credentials in LIVE"), never from server environment variables.
 README documents least-privilege Airflow roles: read-only for the read client; for the action client, only the permission to clear task instances.
 
 Write access must be a different Airflow account from read access: saving write credentials whose token or username (case ignored) matches the read credentials is refused, and so is an env: reference not set on the server.
 
-Write-access check (LIVE only). When an ADMIN saves write credentials, or presses Test write access, and HEALING_EXECUTION_MODE=LIVE, the API sends Airflow, as the write user, one clearTaskInstances request with dry_run=true (fixed in code, never a parameter), only_failed=true, every include_* off and reset_dag_runs=false, for the latest DAG run of a pipeline on that connection. Airflow only lists what it would clear; nothing changes.
+Write-access check (LIVE only). When an ADMIN saves write credentials, or presses Test write access, and HEALING_EXECUTION_MODE=LIVE, the API sends Airflow, as the write user, one clearTaskInstances request with dry_run=true (sent explicitly in the body, fixed in code, never a parameter), only_failed=true, every include_* off and reset_dag_runs=false, for the latest DAG run of a pipeline on that connection. Airflow only lists what it would clear; nothing changes. The check never sends any other request as the write user. It is limited to WRITE_CHECKS_PER_HOUR per connection (default 6; more are refused with 429), and every attempt, refused or not, is audited (WRITE_ACCESS_CHECKED) with who, the connection, the credential version and the result, never a credential.
 - 401 or 403: the save is refused with the reason (the credentials are wrong, or the user may not clear).
 - No DAG run to preview, or Airflow unreachable: the credentials are saved marked "not verified", with the reason. The executor's own dry-run listing still guards every real clear.
+- Success: the connection's write access is "verified", bound to four things recorded with it: the credential version, the credential fingerprint (below), that the server was in LIVE, and the time. It counts as verified only while all four still hold and the time is less than WRITE_CHECK_MAX_AGE_HOURS ago (default 24); otherwise it is "not verified", with the reason.
+
+Credential fingerprint. When write credentials are verified and when a plan is approved, the server records a keyed fingerprint of the resolved credential values: HMAC-SHA256 under a key derived from SECRETS_ENCRYPTION_KEY, over the resolved username, password and token. This covers env: references, whose value can change on the server without any change in the agent. The fingerprint is compared again when the credentials are used (L6, L7, and immediately before dispatch, L8); a different value gives BLOCKED with "credential value changed", and nothing is sent. The fingerprint is never shown, logged or returned, and it cannot be used to recover a credential.
 The request is built only by code in actions/ and is recorded in the audit log without credentials. In DRY_RUN nothing but GET is ever sent to Airflow (I9 unchanged); write access saved there is marked "not verified in DRY_RUN".
+
+Credential references. A credential field may hold an env:NAME reference instead of a typed value. References are for single-tenant or self-hosted deployments, where the customer controls the server's environment. In a deployment the operator hosts for a customer, both lists below stay empty and the customer types credentials, which are stored encrypted.
+
+References are split by purpose:
+- a read credential may name only a variable listed in CREDENTIAL_ENV_READ_NAMES;
+- a write credential may name only a variable listed in CREDENTIAL_ENV_WRITE_NAMES.
+Each list is comma-separated. An entry is an exact name, or a prefix of at least 4 characters followed by _* (for example KIT_READ_*). A bare *, and any other wildcard form, is refused. Both lists are empty by default, so references are refused until the operator lists them.
+
+Whatever the lists say, these names are always refused: every variable in B5; every name beginning with AIRFLOW_, NOTIFY_, LLM_, ANTHROPIC_, OPENAI_, SECRETS_, WEBHOOK_, DATABASE_, AUTH_ or CREDENTIAL_; and, outside DEMO_MODE, every name beginning with DEMO_.
+
+At startup the server refuses an entry that names or could match a refused name, a malformed entry, and a name that matches both lists. It then prints, for each list, the names of the variables currently set that the list matches (names only, never values).
+
+A reference is checked when it is saved, and again when it is resolved, which happens immediately before each use by a client. A reference that is no longer allowed, or names a variable that is not set, fails closed with the variable name as the reason (never its value), and nothing is sent to Airflow.
+
+Rotation and revocation:
+- A HUMAN ADMIN may replace a connection's write credentials (PUT /airflow-connections/{id}/write-credentials) or remove them (DELETE /airflow-connections/{id}/write-credentials).
+- An ENGINEER or ADMIN may replace its read credentials (PUT /airflow-connections/{id}/read-credentials); the read account must still differ from the write account.
+- Neither can change the connection's base URL or API version: a different Airflow is a new connection.
+- Each replacement or removal gives the connection a new server-generated credential version. It is audited (AIRFLOW_CREDENTIALS_REPLACED, AIRFLOW_CREDENTIALS_REMOVED) with who, the connection, which credential (read or write), and the old and new version, never a credential, fingerprint or reference value.
+- It BLOCKS every unexecuted plan (NOT_EXECUTED, pending or approved) of that connection's pipelines, audited with reason "Airflow credentials changed", so the run is diagnosed again (Part N). Plans already QUEUED, RUNNING or UNCERTAIN are not touched: the executor and reconciliation finish them as in L8.
+- Nothing ever falls back to another connection, the env-configured Airflow or FAKE AIRFLOW.
+
+Attribution in Airflow. Airflow's own logs show every clear as performed by the customer's write account, not by the person who approved it. Customers should use a dedicated write account for the agent and no one else. Who approved each clear is recorded only in the agent's audit log (APPROVAL_GRANTED and EXECUTION_DISPATCHED), which names the approver(s), the plan hash, the connection and the credential version.
 B5. Environment variables (put all in .env.example with safe defaults)
 DEMO_MODE=true
 AUTH_PROVIDER=demo                  # demo | token
@@ -180,8 +229,8 @@ RECONCILE_ATTEMPTS=3
 RECONCILE_INTERVAL_SECONDS=5
 AIRFLOW_API_BASE_URL=
 AIRFLOW_API_VERSION=                # set per target Airflow version
-AIRFLOW_READ_USERNAME= / AIRFLOW_READ_PASSWORD= (or token)
-AIRFLOW_WRITE_USERNAME= / AIRFLOW_WRITE_PASSWORD= (or token)
+AIRFLOW_READ_USERNAME= / AIRFLOW_READ_PASSWORD= (or token)    # env-configured Airflow: investigation (GET) only
+AIRFLOW_WRITE_USERNAME= / AIRFLOW_WRITE_PASSWORD= (or token)  # DEMO_MODE / DRY_RUN only; refused with LIVE (below)
 LLM_PROVIDER=auto                   # auto | anthropic | openai
 ANTHROPIC_API_KEY=
 ANTHROPIC_MODEL=
@@ -193,9 +242,41 @@ MAX_LOG_BYTES= / MAX_EVIDENCE_BYTES= / MAX_LLM_INPUT_TOKENS=
 IDEMPOTENCY_DECLARATION_DAYS=90       # an owner idempotency declaration expires this long after it was made or re-confirmed (F1)
 CHECK_DECLARATION_DAYS=90             # a declared check task expires this long after it was made or re-confirmed (L9a)
 SEND_CODE_EXCERPT_TO_LLM=false        # send the scrubbed DAG-file excerpt (Part H) to the LLM; people always see it
+CREDENTIAL_ENV_READ_NAMES=            # env: references allowed for read credentials (B4); empty = none; keep empty when hosted
+CREDENTIAL_ENV_WRITE_NAMES=           # env: references allowed for write credentials (B4); empty = none; keep empty when hosted
+WRITE_CHECKS_PER_HOUR=6               # write-access checks per connection per hour (B4)
+WRITE_CHECK_MAX_AGE_HOURS=24          # a verified write-access check counts this long (B4)
+DEPLOYMENT_CUSTOMER_ID=               # required outside DEMO_MODE: the one customer this deployment serves (A8)
 NOTIFY_SLACK_WEBHOOK_URL=
 
-Startup validation (fail fast): AUTH_PROVIDER=demo is refused when HEALING_EXECUTION_MODE=LIVE (see L5); LIVE requires HEALING_ENABLED=true, write credentials, and DEMO_MODE=false.
+Startup validation (fail fast):
+- AUTH_PROVIDER=demo is refused when HEALING_EXECUTION_MODE=LIVE (see L5).
+- LIVE requires HEALING_ENABLED=true, DEMO_MODE=false, AUTH_PROVIDER=token and a valid SECRETS_ENCRYPTION_KEY (it encrypts typed credentials and keys the credential fingerprint, B4).
+- LIVE is refused when any AIRFLOW_WRITE_* variable is set: write credentials owned by the operator are not used in LIVE, so their presence must not suggest otherwise.
+- The credential-reference lists are validated as in B4.
+- Outside DEMO_MODE, DEPLOYMENT_CUSTOMER_ID is required and must match the database (A8).
+- The database schema version must match the code (B6).
+
+Write credentials in LIVE. Healing in LIVE runs only for a pipeline imported through Connect Airflow, with the write credentials a HUMAN ADMIN of the customer saved for that pipeline's connection (A8). They are typed and stored encrypted, or are an allowed env: reference (B4). A plan may be approved, and passes policy (L6), live re-validation (L7) and the pre-dispatch check (L8), only when all of these hold:
+- the pipeline belongs to the same connection at diagnosis and now (I22);
+- the connection has write credentials, and its current credential version is the one recorded in the approval;
+- the write-access check is verified for that version, fingerprint and LIVE mode, within WRITE_CHECK_MAX_AGE_HOURS (B4);
+- the credentials resolve now (an allowed, set env: reference, or decryptable ciphertext), and their fingerprint equals the one recorded in the approval.
+Anything else gives BLOCKED with the reason, and nothing is sent. The reasons include "no write access saved for this connection", "write access not verified for the current credentials: use Test write access", "Airflow credentials changed", "credential value changed", a reference no longer allowed or not set, a decryption failure, and an unreachable Airflow.
+
+Write rejected at execution. Immediately before the clear, the executor's pre-flight dry-run runs as the write user (L8). A 401 or 403 there (expired, wrong or under-privileged credentials) gives BLOCKED with "write credentials rejected by Airflow (<status>)", clears nothing, is recorded, and returns the connection's write access to "not verified".
+
+Other Airflows in LIVE. A pipeline registered without a connection (the env-configured Airflow) has no executor in LIVE: healing is NOT_APPLICABLE, and it can still be investigated with AIRFLOW_READ_*. FAKE AIRFLOW (DEMO) exists only in DEMO_MODE. Outside DEMO_MODE, a stored connection whose base URL is the demo address is an ordinary URL under the URL-safety rules, and is never mapped to the in-process fake.
+
+What never contains credentials. Credentials, resolved reference values, fingerprints and ciphertext never appear in logs, API responses (including errors), audit payloads, notifications, evidence, reports, Solution cards or LLM prompts. Only the reference name, the credential kind (basic, token or env reference) and the credential version may be shown.
+
+B6. Database schema version
+
+The database records its schema version in a schema_version table, together with DEPLOYMENT_CUSTOMER_ID (A8). A new database is created at the current version. At startup the server refuses to run when the recorded version is older than the code's (a database without the table counts as version 0). It also refuses a version newer than the code's (a downgrade).
+
+The refusal message names the database (without credentials), both versions, and exactly what to do. Either recreate the database (start with an empty one; the old one is kept and nothing in it is migrated), or run the ALTER statements for each step, which are listed in the README section it names, and then start again. For a newer version, it says to run the matching newer code instead.
+
+The server never alters, migrates, empties or deletes an existing database or file by itself, at startup or on refusal.
 
 PART C: UNIVERSAL DATA MODELS (Pydantic v2, fully typed)
 C1. PipelineFailureEvent
@@ -282,7 +363,7 @@ Non-AUTOMATABLE plans carry no action_type and can never be executed.
 
 C10. ApprovalRecord
 
-approval_id, remediation_id, plan_version, plan_hash (server-computed), decision (APPROVED|REJECTED), decided_by (principal_id from the auth layer), principal_type (HUMAN), role, decided_at, conditions_acknowledged, comment?, expires_at, consumed (bool).
+approval_id, remediation_id, plan_version, plan_hash (server-computed), decision (APPROVED|REJECTED), decided_by (principal_id from the auth layer), principal_type (HUMAN), role, decided_at, conditions_acknowledged, comment?, expires_at, consumed (bool), connection_id?, credential_version?, credential_fingerprint? (B5; recorded by the server for a plan on a connection, never accepted from a request body, never shown).
 
 Approval is valid only for the exact plan_hash, exact incident, exact target and scope, and within its validity window:
 
@@ -552,7 +633,7 @@ Authentication. security/auth.py defines AuthProvider.authenticate(request) -> P
 DemoAuthProvider: fixed demo principals (e.g. demo-engineer, HUMAN, role PIPELINE_ENGINEER/APPROVER), selected by a demo header. Constructing it raises at startup if HEALING_EXECUTION_MODE=LIVE or DEMO_MODE=false.
 TokenAuthProvider: real implementation using hashed bearer tokens stored in the database, with a CLI command to create principals. The design must allow an OIDC provider to be added later without touching approval code.
 The approval API never accepts an identity from the request body. decided_by comes only from the authenticated principal. Any approved_by field in a body is ignored and logged as suspicious.
-Roles: VIEWER, ENGINEER (run triage, feedback, fix attestation, manual close), APPROVER (approve/reject), ADMIN (kill switches, config, principals). A pipeline has approver_ids; the approver must be listed there or be ADMIN. SERVICE principals (including the agent) can never approve.
+Roles: VIEWER, ENGINEER (run triage, feedback, fix attestation, manual close), APPROVER (approve/reject), ADMIN (kill switches, config, principals). A pipeline has approver_ids; the approver must hold APPROVER and be listed there. The ADMIN role alone never allows approving, and there is no break-glass path (A8). approver_ids may list only enabled HUMAN principals that hold APPROVER: saving a registration that lists anything else is refused with the reason, and the same check runs again at approval. SERVICE principals (including the agent) can never approve.
 
 Binding. The approval request carries plan_version, the hash the engineer saw (for stale-view detection → HTTP 409 on mismatch), and conditions_acknowledged. The server recomputes the hash from the persisted plan and stores its own value in the ApprovalRecord.
 
@@ -566,7 +647,7 @@ Approval can occur only through the authenticated UI/API. Notifications never ca
 A pipeline with healing_enabled=true must list at least one approver in approver_ids. Registration is refused otherwise, and the UI says so before saving.
 Approval is refused, with a clear reason, while the pipeline lists no approvers; this applies to ADMINs too, and nothing is recorded as approved. Reject and cancel stay available.
 Approval is also refused while policy would block the plan: global or pipeline healing off, healing or an action turned on only after the diagnosis, the action not allowed, healing halted, a task policy changed since the diagnosis, the environment now giving the plan a higher risk than its own, or a declared upstream dependency the plan rests on no longer declared (I22). The approve endpoint itself refuses, whatever the UI shows: HTTP 409 with a plain reason naming each cause; no approval record and no audit event are written; the number of approvals a plan requires is never lowered. Reject and cancel stay available. The UI shows the same reasons and disables approval instead of asking anyone to approve such a plan. Policy (L6) and live re-validation (L7) still check everything at execution time.
-An approval record states the authority that allowed it: APPROVER when the principal holds APPROVER and is listed in approver_ids, ADMIN otherwise (an unlisted ADMIN, the break-glass path, which stays allowed). The approval service, policy validation (L6) and live re-validation (L7) apply the same rule, so an approval that was accepted is never then counted as invalid.
+An approval counts only when its principal holds APPROVER and is listed in approver_ids, in the registration at diagnosis and the one saved now (I22). The approval service, policy validation (L6) and live re-validation (L7) apply this same rule, so an approval that was accepted is never then counted as invalid. An approval recorded under the former ADMIN break-glass rule no longer counts: its plan is BLOCKED at policy or live re-validation, never executed. Reject and cancel stay available to listed approvers and to ADMINs (stopping a plan is always allowed), and HALT stays ADMIN-only (L11).
 L6. Policy validation (actions/policy/, deterministic)
 
 All must pass, else BLOCKED with block_reason:
@@ -576,6 +657,7 @@ Action ∈ ActionRegistry and the adapter declares the required action capabilit
 Remediation class is AUTOMATABLE; remediation confidence ∈ {MEDIUM, HIGH}; rerun safety ∈ {SAFE, SAFE_WITH_CONDITIONS}.
 Risk-level approval count satisfied; approver authorized for this pipeline.
 Limits: ≤ MAX_HEALING_CYCLES per incident chain (an incident and every incident it supersedes, Part N); ≤ MAX_ACTIONS_PER_DAG_PER_HOUR across all incidents of the DAG; len(task_instances_to_clear) ≤ MAX_TASKS_CLEARED.
+In LIVE, the write-credential conditions of B5 ("Write credentials in LIVE") hold.
 Parameters valid and bound to the incident: dag_id/dag_run_id/task_ids belong to the incident; IDs match strict patterns before use in URLs; scope matches action.
 Registration at diagnosis and now (I22). Every registration-derived check here, in approval (L5) and in live re-validation (L7) uses both the pipeline registration the incident was diagnosed under and the one saved now, and both must allow the plan: healing_enabled true in both; the action allowed in both; the approver listed in both; the riskier environment counts, and a plan whose risk would now be higher than its own is BLOCKED (diagnose again), never executed on the lower-risk approval; a task whose policy differs in any of the seven F1 digest fields counts as unknown, so rerun safety is UNKNOWN; a declared upstream dependency that the plan's cause-cleared evidence rests on must be declared in both; a pipeline no longer registered counts as healing off. The diagnosis-time copy alone is never used. An unreadable registration → BLOCKED (Rule 7). Saving a registration BLOCKS every unexecuted pending or approved plan of that pipeline whose diagnosis-time registration is now stale, i.e. something it relies on was narrowed, or healing, an action, a task policy or an upstream dependency it could not use was changed (audited PLAN_VOIDED_REGISTRATION_CHANGED, incident BLOCKED), so the run can be diagnosed again (Part N). Adding an approver alone does not.
 L7. Live-state re-validation (actions/revalidation/, read-only, immediately before execution)
@@ -590,6 +672,7 @@ rerun_safety recomputed from fresh state still permits the action (e.g. SAFE →
 Machine-checkable conditions are still true; human-acknowledged conditions were acknowledged.
 Kill switches and execution mode are valid.
 The registration checks of L6 pass again, with the registration (at diagnosis and now, I22) and the halt flag re-read at this moment.
+In LIVE, the write-credential conditions of B5 hold, with the credential version and write-access status re-read and the credentials resolved and fingerprinted at this moment.
 
 Any error, timeout, or unreadable state → BLOCKED + audit event (Rule 7).
 
@@ -600,6 +683,7 @@ Single entry point execute_approved(plan_id):
 Load persisted plan; recompute hash; run L6 then L7.
 Write-ahead: atomically (compare-and-set) transition execution_status NOT_EXECUTED → QUEUED, generate action_execution_id, set idempotency_key = SHA-256(incident_id ‖ plan_hash), consume the approval, and persist all of it before any HTTP call. A second call cannot pass the compare-and-set, so a plan executes at most once.
 Mode: DRY_RUN (default) records "would have cleared X" and the dry-run listing, leaves executed=false, execution_status=NOT_EXECUTED; LIVE dispatches via AirflowActionClient.
+Pre-dispatch credential check (LIVE). After the write-ahead step and immediately before the first request to Airflow, the executor resolves the connection's write credentials again and compares the credential version and fingerprint with those recorded in the approval. Any difference, or any failure to resolve, gives BLOCKED and sends no request (the write-ahead record stays, so the plan can never be retried). A credential replaced between live re-validation and dispatch is caught here.
 Transition to RUNNING; dispatch only the enumerated task instances; record the response.
 Never auto-retry a mutating call.
 Ambiguous outcome (timeout, connection drop, unparseable response, process crash): set UNCERTAIN and do not resend. Reconcile by reading Airflow state (RECONCILE_ATTEMPTS × RECONCILE_INTERVAL_SECONDS): if the enumerated instances show evidence of the clear (new try number, state reset, queued/running/success after the clear) → treat as dispatched and proceed to verification; if unchanged or unreadable → ESCALATED for a human decision. Any new attempt needs a new plan version, a new hash, and fresh approval.
@@ -744,6 +828,32 @@ I24 Failing line from the DAG file (Part H). Each of these requires a named test
 - on Airflow 2 a differing line is labelled "differs from the line Python printed", with the last-parsed time when Airflow reports one, is MISMATCHED and does not change confidence; a matching line says "matches the line Python printed"; on Airflow 3 the source for the task instance's recorded DAG version is read and labelled "source stored for DAG version N" with the warning that Airflow can replace it, never "matches" or "differs", is MISMATCHED and does not change confidence, and an unreadable version gives no excerpt; no label says the code ran;
 - the card says where the error occurred and never claims to know the fix;
 - the excerpt never changes rerun safety, the class, the selector, the plan or its hash.
+I25 Deployment, approver authority and credential references (A8, B4, L5, Part O, Part Q). Each of these requires a named test:
+- an ADMIN not listed in approver_ids cannot approve (refused, nothing recorded as approved); a listed principal without APPROVER cannot approve; a listed HUMAN APPROVER can;
+- a registration whose approver_ids names an unknown, disabled, SERVICE or non-APPROVER principal is refused; an approver who has lost APPROVER since being listed is refused at approval;
+- an approval recorded under the former ADMIN break-glass rule does not count at policy or live re-validation, and its plan is BLOCKED and never executed;
+- an ADMIN can still reject, cancel and halt;
+- credential references follow I26;
+- importing a DAG id already registered from another connection is refused with 409, and the existing registration, its connection and its declarations are unchanged (no reassignment, no second record);
+- outside DEMO_MODE the server refuses to start without DEPLOYMENT_CUSTOMER_ID or when it differs from the database's; the first audit event of a new database is DEPLOYMENT_BOUND naming the id; no authorization decision other than this startup check reads the id;
+- outside DEMO_MODE, /docs, /redoc and /openapi.json are not served;
+- importing a pipeline sends one "pipeline imported" notice; a healing setup request sends one notice, is rate-limited, masks its note, and changes no setting, switch or approval; neither notice contains a credential, evidence or log text, or any field beyond those listed in Part Q; no notice carries a link or text that approves anything; with no channel configured the startup warning is printed;
+- creating a principal, changing its roles, disabling it or setting its password, through the API or the CLI, writes an audit event naming the principal and the change, never the password or token.
+I26 Customer-owned credentials (A8, B4, B5, B6, L6, L7, L8). Each of these requires a named test:
+- startup: LIVE starts only with HEALING_ENABLED=true, DEMO_MODE=false, AUTH_PROVIDER=token and a valid SECRETS_ENCRYPTION_KEY; LIVE is refused when any AIRFLOW_WRITE_* is set; a reference-list entry that is a bare *, a wildcard not of the form <prefix of at least 4 characters>_*, a name that is or could match a refused name, or a name in both lists is refused; the names matched by each list are printed, never a value;
+- references: at save, a read reference outside the read list, a write reference outside the write list, a read-listed name used for write and the reverse, a refused server name (even when listed), a DEMO_ name outside DEMO_MODE and a malformed name are each refused; the same references stored earlier or de-listed later are refused at use, and nothing is sent to Airflow;
+- the write-access check sends exactly one request as the write user, a clearTaskInstances POST whose body has dry_run=true explicitly, and nothing else; it is rate-limited per connection and every attempt is audited without credentials;
+- "verified" is bound to the credential version, the fingerprint, LIVE mode and the age: each of a new version, a changed value, a check made in DRY_RUN, and an age of WRITE_CHECK_MAX_AGE_HOURS or more (tested one second before and at the limit, with an injected clock) counts as not verified;
+- approval is refused, and policy and live re-validation BLOCK, for each of: no write credentials; write access not verified; credentials replaced or removed after approval; a reference no longer allowed or not set; undecryptable ciphertext; the pipeline now on another connection; an unreachable Airflow; each sends no mutating request (request-log assertion);
+- repointing an env: reference's variable to a different value after approval gives BLOCKED with "credential value changed" and no request;
+- replacing the write credentials after live re-validation and before dispatch gives BLOCKED at the pre-dispatch check, with no request sent and the plan never retried;
+- a 401 and a 403 on the executor's pre-flight dry-run each give BLOCKED, clear nothing, and reset the connection to "not verified";
+- replacing or removing write credentials, or replacing read credentials, BLOCKS every unexecuted plan of that connection's pipelines with an audit event and leaves QUEUED, RUNNING and UNCERTAIN plans untouched; it cannot change the base URL or API version; the new credentials are used for the next request without a restart; read credentials equal to the write account are refused; only a HUMAN ADMIN may replace or remove write credentials; the replace and remove audit events name who, the connection, which credential and the old and new version, and contain no credential, fingerprint or reference value;
+- a pipeline without a connection has no executor in LIVE (NOT_APPLICABLE), even with AIRFLOW_READ_* set; with a connection unreachable or its credentials unusable, no request goes to another connection, the env-configured Airflow or FAKE AIRFLOW; outside DEMO_MODE a connection with the demo base URL is never mapped to the in-process fake;
+- planted read and write values, typed and referenced, appear in no log, response (including 4xx and 5xx), audit payload, notification, evidence item, report, Solution card or LLM prompt, and neither does a fingerprint;
+- the approval record's connection_id, credential_version and credential_fingerprint come from the server, and the same fields in a request body are ignored and logged as suspicious;
+- B6: a database at an older schema version, one without the version table, and one at a newer version each stop startup with the message naming both versions and the action to take (recreate, or run the README's ALTER statements; run newer code for a newer version); after each refusal the database file and every table and row in it are unchanged; a new database is created at the current version.
+Acceptance for I26 (outside pytest, like the live kit): a LIVE hero run through a saved connection, with KIT_* references listed exactly in the compose file, passes on Airflow 2.10.5 and on Airflow 3.3.2.
 PART M: SECURITY
 Untrusted data: logs, data, error messages, Git messages, DB contents are data, never instructions.
 Prompt-injection mechanics: (1) wrap each evidence item in <evidence id="…" untrusted="true">…</evidence> after escaping delimiter text inside it; (2) the system prompt states that block contents are never instructions; (3) a detector flags instruction-like patterns ("ignore previous", "approve", "execute", "retry", "delete", "system:") and adds an injection_suspected limitation; (4) the tool allowlist comes from capabilities only; (5) all LLM output is parsed into Pydantic models; anything invalid is rejected; (6) text inside evidence can never alter approval state, plan contents, policy, or the selector's output.
@@ -779,7 +889,9 @@ Idempotency declarations (F1; HUMAN ENGINEER or ADMIN; no identity field): POST 
 
 Check-task declarations (L9a; HUMAN ENGINEER or ADMIN; no identity field): POST /pipelines/{id}/tasks/{task_id}/check-declaration (body: covered_task_ids, checks_covered_data=true, writes_nothing=true, fails_when_check_fails=true), POST /pipelines/{id}/tasks/{task_id}/check-declaration/reconfirm, POST /pipelines/{id}/tasks/{task_id}/check-declaration/revoke (body: reason). GET /pipelines/{id} shows each with its covered tasks, declarer, dates and validity.
 
-All endpoints except /health require authentication. Approve requires principal type HUMAN and role APPROVER/ADMIN plus pipeline approver membership.
+Healing setup request (Part Q; HUMAN ENGINEER or ADMIN; no identity field): POST /pipelines/{id}/healing-setup-request (body: note, optional, at most 500 characters).
+
+All endpoints except /health require authentication. Approve requires principal type HUMAN and role APPROVER plus pipeline approver membership (L5). Outside DEMO_MODE the interactive API docs and the OpenAPI schema (/docs, /redoc, /openapi.json) are not served.
 
 PART P: UI (Streamlit, generic terminology)
 
@@ -798,6 +910,12 @@ Display rules: NOT EXECUTED on every plan until a LIVE dispatch is confirmed; UN
 PART Q: NOTIFICATIONS
 
 Console by default; Slack/email via env vars. Triage notification: pipeline, task, category, confidence, root cause, remediation class, rerun safety, report ID. Approval-request notification: plan summary, scope, risk, expiry, link to the authenticated UI. Also notify on execution result, verification result, uncertain execution, and escalation. Never hard-code credentials.
+
+Admin notices (decided 2026-10-21). Two more notifications go to the deployment's configured channel (Slack or email), like the others. They are not addressed to individual principals. In a per-customer deployment (A8) the channel is the customer's own. When no channel is configured, the server prints a startup warning that notices, including these two, reach only the console. Their contents are limited to the items listed here, with no evidence and no log text:
+- Pipeline imported: sent when a pipeline is imported or re-imported from Connect Airflow. It names the pipeline, the connection, who imported it, how many tasks were answered "don't know", and that healing is off.
+- Healing setup requested: sent when a HUMAN ENGINEER or ADMIN uses POST /pipelines/{id}/healing-setup-request. It names the pipeline, who asked, and what is still missing for healing (the same items the setup checklist shows: server mode and global switch, write access, the pipeline's healing switch, allowed actions, approvers). The optional note is untrusted text: secret-scrubbed, PII-masked, at most 500 characters, shown as plain text. At most one request per pipeline per principal per hour; more are refused with 429.
+
+Each notice is audited (PIPELINE_IMPORT_NOTIFIED, HEALING_SETUP_REQUESTED). It carries only a link to the authenticated UI, and never a credential, a URL containing credentials, or evidence text. A notice changes nothing: no setting, credential, switch or approval is set by sending or receiving one. Approval can never happen from a notice, through a link in one, or by replying to one; it happens only in the authenticated UI or API (L5).
 
 PART R: DEMO AND FAKE AIRFLOW
 
