@@ -13,6 +13,9 @@
 The bearer token is printed exactly once at creation; only its SHA-256 hash is stored. Passwords are
 stored only as salted scrypt hashes; setting one ends that principal's existing sign-in sessions. Uses
 DATABASE_URL (default sqlite:///./triage.db).
+
+Every principal change (create, roles, disable, password) is written to the hash-chained audit log, by
+"operator (CLI)", naming the principal and the change and never the password or token (SPEC A8, I25).
 """
 
 import argparse
@@ -24,14 +27,15 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from core.config import Settings
-from core.models.enums import PrincipalType, Role
+from core.models.enums import AuditEventType, PrincipalType, Role
 from core.models.report import UniversalTriageReport
-from database.repository import Database, Repository, SqlCredentialStore, SqlPrincipalStore, redacted
+from core.remediation.audit import AuditLog
+from database.repository import Database, Repository, SqlAuditStore, SqlCredentialStore, SqlPrincipalStore, redacted
 from database.schema import SchemaVersionError, database_label, require_current
 from database.transfer import TransferError, copy_database, table_counts
 from evaluation.feedback import LABELS
 from security.secret_store import SecretStore
-from security.auth import PasswordLogin, PasswordPolicyError, create_principal
+from security.auth import OPERATOR_CLI, PasswordLogin, PasswordPolicyError, create_principal
 
 
 def _roles(raw: str) -> frozenset[Role]:
@@ -150,8 +154,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"wrote {len(cases)} labelled incident(s) to {args.out}")
         return 0
     store = SqlPrincipalStore(db)
+    audit = AuditLog(SqlAuditStore(db))
+
+    def audited(event: AuditEventType, principal_id: str, **change: object) -> None:
+        audit.record(incident_id=f"auth:{principal_id}", actor="SYSTEM", event_type=event,
+                     payload={"principal_id": principal_id, "by": OPERATOR_CLI, **change})
+
     if args.command == "create-principal":
         principal, token = create_principal(store, args.id, PrincipalType(args.type), _roles(args.roles))
+        audited(AuditEventType.PRINCIPAL_CREATED, principal.principal_id,
+                principal_type=principal.principal_type.value, roles=sorted(r.value for r in principal.roles))
         print(f"created {principal.principal_id} ({principal.principal_type.value}, "
               f"{','.join(sorted(r.value for r in principal.roles))})")
         print(f"bearer token (shown once, store it securely): {token}")
@@ -160,6 +172,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{p.principal_id}\t{p.principal_type.value}\t{','.join(sorted(r.value for r in p.roles))}")
     elif args.command == "disable-principal":
         store.update(args.id, disabled=True)
+        audited(AuditEventType.PRINCIPAL_DISABLED, args.id)
         print(f"disabled {args.id}")
     elif args.command == "set-password":
         if args.password_stdin:
@@ -174,9 +187,17 @@ def main(argv: list[str] | None = None) -> int:
         except PasswordPolicyError as exc:
             print(f"refused: {exc}", file=sys.stderr)
             return 1
+        audited(AuditEventType.PASSWORD_CHANGED, args.id, change="password set; sign-in sessions ended")
         print(f"password set for {args.id}; existing sign-in sessions were ended")
     else:
-        store.update(args.id, roles=_roles(args.roles))
+        found = store.find_by_id(args.id)
+        if found is None:
+            print(f"refused: unknown principal {args.id}", file=sys.stderr)
+            return 1
+        old, new = found.principal.roles, _roles(args.roles)
+        store.update(args.id, roles=new, by=OPERATOR_CLI)
+        audited(AuditEventType.PRINCIPAL_ROLES_CHANGED, args.id, added=sorted(r.value for r in new - old),
+                removed=sorted(r.value for r in old - new), roles=sorted(r.value for r in new))
         print(f"updated roles for {args.id}")
     return 0
 

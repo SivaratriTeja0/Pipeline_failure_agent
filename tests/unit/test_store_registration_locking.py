@@ -115,6 +115,13 @@ def test_registration_save_under_the_api_lock_does_not_deadlock_with_readers(tmp
     api, _ = guided_api(live=False, env={"DATABASE_URL": f"sqlite:///{(tmp_path / 'api.db').as_posix()}"})
     incident_id = diagnose(api)
     reg = api.get("/pipelines/sales_etl").json()
+    from core.models.enums import PrincipalType, Role
+    from security.auth import create_principal
+
+    for i in range(0, 6, 2):  # SPEC L5: approver_ids may list only real HUMAN APPROVERs
+        for n in range(5):
+            create_principal(api.container.principals, f"extra-{i}-{n}", PrincipalType.HUMAN,
+                             frozenset({Role.APPROVER}))
 
     def work(i: int) -> None:
         for n in range(5):

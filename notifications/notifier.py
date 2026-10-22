@@ -15,6 +15,7 @@ import smtplib
 from abc import ABC, abstractmethod
 from collections import deque
 from collections.abc import Mapping
+from datetime import datetime
 from email.message import EmailMessage
 from enum import Enum
 from typing import Any
@@ -37,6 +38,7 @@ class NotificationKind(str, Enum):
     VERIFICATION_RESULT = "VERIFICATION_RESULT"
     EXECUTION_UNCERTAIN = "EXECUTION_UNCERTAIN"
     ESCALATION = "ESCALATION"
+    APPROVER_SELF_ADDED = "APPROVER_SELF_ADDED"  # SPEC L5, Part Q: an ADMIN added themselves to approver_ids
 
 
 class Notification(BaseModel):
@@ -158,6 +160,24 @@ def approval_request_notification(plan: RemediationPlan, required: int, ui_base_
                 "expires_at": plan.expires_at.isoformat(), "execution_mode": plan.execution_mode.value,
                 "note": "Review and decide in the authenticated UI. This message cannot approve anything."},
         link=incident_link(ui_base_url, plan.incident_id))
+
+
+def pipeline_link(ui_base_url: str, pipeline_id: str) -> str:
+    """A link to the Pipelines page. Viewing requires authentication; nothing there approves anything."""
+    return f"{ui_base_url.rstrip('/')}/?page=Pipelines&pipeline={quote(pipeline_id)}"
+
+
+def _one_line(value: str) -> str:
+    return " ".join(str(value).split())  # no newline or other control character inside a field (Part Q)
+
+
+def approver_self_added_notification(pipeline_id: str, who: str, when: datetime, ui_base_url: str) -> Notification:
+    """SPEC Part Q: names only who, which pipeline and when; a link to the authenticated UI and nothing else."""
+    return Notification(kind=NotificationKind.APPROVER_SELF_ADDED, incident_id=f"pipeline:{pipeline_id}",
+                        title="Approver self-added",
+                        fields={"who": _one_line(who), "pipeline": _one_line(pipeline_id),
+                                "when": when.isoformat()},
+                        link=pipeline_link(ui_base_url, pipeline_id))
 
 
 def outcome_notification(kind: NotificationKind, incident_id: str, title: str, fields: dict[str, Any],

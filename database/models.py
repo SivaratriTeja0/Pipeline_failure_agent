@@ -132,6 +132,16 @@ class PrincipalRow(Base):
     created_at: Mapped[str] = mapped_column(String(40))
 
 
+class PrincipalGrantRow(Base):
+    """SPEC L5 (schema version 3): who created a principal and who last gave it each role. No row: the principal
+    predates the record and was created with the CLI (the operator)."""
+
+    __tablename__ = "principal_grants"
+
+    principal_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    data: Mapped[dict] = mapped_column(JSON)
+
+
 class CredentialRow(Base):
     """Password sign-in for HUMAN principals: a salted scrypt hash only, never the password."""
 

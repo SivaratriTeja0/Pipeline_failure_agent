@@ -129,7 +129,9 @@ def test_A_after_registering_the_message_says_an_admin_turns_healing_on_and_the_
 
 def test_B_admin_sees_every_blocking_reason_and_a_button_that_only_opens_settings(server, requests_sent):
     at = app_for(server, "Incident Details", principal="demo-admin")
-    assert next(b for b in at.button if b.label == "Accept & fix").disabled is True
+    # SPEC L5: an ADMIN never approves, so the card offers Request approval (which changes nothing) instead
+    assert not [b for b in at.button if b.label == "Accept & fix"]
+    assert [b for b in at.button if b.label == "Request approval"]
     warning = next(w.value for w in at.warning if w.value.startswith("Accept & fix is unavailable"))
     assert PIPELINE_OFF in warning  # the full reason, unchanged
     hint = " ".join(c.value for c in at.caption)

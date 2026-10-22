@@ -2,8 +2,10 @@
 
 - Identity comes only from the authenticated ``Principal`` handed in by the API layer. Identity
   fields found in a request body are discarded and logged as suspicious.
-- Only HUMAN principals with APPROVER or ADMIN, listed in the pipeline's approver_ids (or ADMIN),
-  can approve or reject. SERVICE principals (the agent included) never can.
+- Only HUMAN principals that hold APPROVER and are listed in the pipeline's approver_ids, in the registration at
+  diagnosis and the one saved now, can approve (SPEC L5, A8). The ADMIN role is never a ground for approval, in any
+  mode. Listed approvers and ADMINs may reject. SERVICE principals (the agent included) never can.
+- HIGH risk counts approvals by distinct people (actions/approval/distinct.py).
 - The hash in the ApprovalRecord is recomputed by the server from the persisted plan. The hash
   the engineer saw is used only to detect a stale view (StaleViewError -> HTTP 409).
 - Every condition must be acknowledged. HIGH risk needs HIGH_RISK_APPROVALS distinct approvers.
@@ -18,6 +20,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
+from actions.approval.distinct import countable
 from actions.lifecycle import Lifecycle
 from actions.policy.engine import declared_upstream_relied_on
 from actions.store import HealingStore, IncidentRecord, revalidated
@@ -42,6 +45,11 @@ from core.remediation.conditions import CODE_CONDITION_RULES, condition_changes
 from core.remediation.audit import AuditLog
 from core.remediation.hashing import revise_plan
 from core.remediation.risk import compute_risk_level, required_approvals
+from security.auth import PrincipalGrants
+
+ADDED_AFTER_DIAGNOSIS = ("You were added as an approver after this diagnosis: diagnose the run again to approve.")
+ADMIN_IS_NOT_APPROVAL = ("the ADMIN role does not allow approving: only a HUMAN APPROVER listed for this pipeline "
+                         "may approve (SPEC L5)")
 
 # Body keys that would claim an identity. They are never used; their presence is suspicious.
 IDENTITY_FIELDS = frozenset({
@@ -164,8 +172,10 @@ def _new_id(prefix: str) -> str:
 
 class ApprovalService:
     def __init__(self, store: HealingStore, audit: AuditLog, settings: Settings,
-                 clock: Callable[[], datetime] = utcnow, write_access: WriteAccess | None = None) -> None:
+                 clock: Callable[[], datetime] = utcnow, write_access: WriteAccess | None = None,
+                 grants: Callable[[str], PrincipalGrants] | None = None) -> None:
         self._store = store
+        self._grants = grants or (lambda principal_id: PrincipalGrants())  # SPEC L5: who created / gave APPROVER
         self.write_access = write_access  # SPEC B5: the plan's own connection's write access (LIVE)
         self._audit = audit
         self._settings = settings
@@ -201,26 +211,49 @@ class ApprovalService:
             raise ForbiddenError(f"SERVICE principal {principal.principal_id} cannot {action}")
         return principal
 
+    def approval_refusal(self, principal: Principal, plan: RemediationPlan) -> str | None:
+        """Why ``principal`` may not approve ``plan`` (SPEC L5), or None. The same rule policy (L6) and the live
+        re-check (L7) apply: a HUMAN holding APPROVER, listed at diagnosis and now. Never ADMIN alone."""
+        if principal.principal_type is not PrincipalType.HUMAN:
+            return f"SERVICE principal {principal.principal_id} can never approve"
+        registration = self._registration(plan)
+        if principal.has_role(Role.APPROVER) and principal.principal_id in registration.approver_ids:
+            return None
+        current = self._store.current_registration(registration.pipeline_id)
+        if (principal.has_role(Role.APPROVER) and current is not None
+                and principal.principal_id in current.approver_ids):
+            return ADDED_AFTER_DIAGNOSIS
+        if principal.has_role(Role.ADMIN):
+            return f"{principal.principal_id}: {ADMIN_IS_NOT_APPROVAL}"
+        if not principal.has_role(Role.APPROVER):
+            return f"{principal.principal_id} lacks the APPROVER role"
+        return f"{principal.principal_id} is not an approver for pipeline {registration.pipeline_id}"
+
     def _require_approver(self, principal: Principal | None, plan: RemediationPlan, action: str) -> Principal:
         human = self._require_human(principal, plan, action)
-        if not human.can_approve:
-            self._life.record(plan.incident_id, AuditEventType.AUTH_FAILURE,
-                              {"action": action, "principal_id": human.principal_id, "reason": "missing role"},
-                              remediation_id=plan.remediation_id)
-            raise ForbiddenError(f"{human.principal_id} lacks the APPROVER or ADMIN role")
         registration = self._registration(plan)
-        if human.principal_id not in registration.approver_ids and not human.has_role(Role.ADMIN):
+        if not registration.approver_ids:  # the plain reason first, for everyone (ADMINs too, SPEC L5)
+            raise PlanStateError(f"pipeline {registration.pipeline_id} lists no approvers; an ADMIN must add at least "
+                                 "one on Register Pipeline before any plan can be approved")
+        refusal = self.approval_refusal(human, plan)
+        if refusal is not None:
             self._life.record(plan.incident_id, AuditEventType.AUTH_FAILURE,
-                              {"action": action, "principal_id": human.principal_id,
-                               "reason": "not an approver for this pipeline"}, remediation_id=plan.remediation_id)
-            raise ForbiddenError(f"{human.principal_id} is not an approver for pipeline {registration.pipeline_id}")
+                              {"action": action, "principal_id": human.principal_id, "reason": refusal},
+                              remediation_id=plan.remediation_id)
+            raise ForbiddenError(refusal)
         return human
 
+    def _require_rejecter(self, principal: Principal | None, plan: RemediationPlan, action: str) -> Principal:
+        """Stopping a plan is always allowed to a listed approver and to an ADMIN (SPEC L5)."""
+        human = self._require_human(principal, plan, action)
+        if human.has_role(Role.ADMIN) or self.approval_refusal(human, plan) is None:
+            return human
+        return self._require_approver(principal, plan, action)
+
     @staticmethod
-    def _authority(approver: Principal, registration: PipelineRegistration) -> Role:
-        """The role that allowed this decision (SPEC L5): APPROVER when listed for the pipeline, else the ADMIN
-        break-glass path. Policy (L6) and re-validation (L7) count an approval by the same rule."""
-        if approver.has_role(Role.APPROVER) and approver.principal_id in registration.approver_ids:
+    def _authority(principal: Principal, registration: PipelineRegistration) -> Role:
+        """The role a decision was taken under: APPROVER for a listed approver; ADMIN only for an ADMIN's reject."""
+        if principal.has_role(Role.APPROVER) and principal.principal_id in registration.approver_ids:
             return Role.APPROVER
         return Role.ADMIN
 
@@ -262,18 +295,25 @@ class ApprovalService:
             raise PlanStateError(f"cannot {action}: plan is {plan.approval_status.value}")
 
     def valid_approvals(self, plan: RemediationPlan, now: datetime | None = None) -> list[ApprovalRecord]:
-        """APPROVED, unconsumed, unexpired records bound to this exact version and recomputed hash."""
+        """APPROVED, unconsumed, unexpired records bound to this exact version and recomputed hash, taken under
+        APPROVER (a record of the former ADMIN break-glass rule never counts), counted as distinct people (L5)."""
         now = now or self._clock()
         current_hash = compute_plan_hash(plan)
         seen: set[str] = set()
         out: list[ApprovalRecord] = []
         for record in self._store.approvals_for(plan.remediation_id):
-            if (record.decision is ApprovalDecision.APPROVED and record.plan_version == plan.plan_version
-                    and record.plan_hash == current_hash and not record.consumed and not record.is_expired(now)
-                    and record.decided_by not in seen):
+            if (record.decision is ApprovalDecision.APPROVED and record.role is Role.APPROVER
+                    and record.plan_version == plan.plan_version and record.plan_hash == current_hash
+                    and not record.consumed and not record.is_expired(now) and record.decided_by not in seen):
                 seen.add(record.decided_by)
                 out.append(record)
-        return out
+        return countable(out, self._grants)
+
+    def _recorded_by(self, plan: RemediationPlan, principal_id: str, now: datetime) -> bool:
+        current_hash = compute_plan_hash(plan)
+        return any(r.decided_by == principal_id and r.decision is ApprovalDecision.APPROVED
+                   and r.plan_version == plan.plan_version and r.plan_hash == current_hash and not r.consumed
+                   and not r.is_expired(now) for r in self._store.approvals_for(plan.remediation_id))
 
     # ------------------------------------------------------------------ operations
 
@@ -323,7 +363,7 @@ class ApprovalService:
             raise ApprovalError(f"unknown conditions acknowledged: {sorted(acknowledged - required_ids)}")
         if required_ids - acknowledged:
             raise ApprovalError(f"every condition must be acknowledged; missing {sorted(required_ids - acknowledged)}")
-        if any(r.decided_by == approver.principal_id for r in self.valid_approvals(plan, now)):
+        if self._recorded_by(plan, approver.principal_id, now):
             raise PlanStateError(f"{approver.principal_id} already approved this plan version")
         # SPEC B5 (LIVE): bound to the connection's write access as it is now; refused (nothing recorded) otherwise
         incident = self._store.get_incident(plan.incident_id)
@@ -372,7 +412,7 @@ class ApprovalService:
                body: Mapping[str, Any] | None = None) -> RemediationPlan:
         plan = self._plan(remediation_id)
         self._scrub_body(body or {}, plan, principal)
-        approver = self._require_approver(principal, plan, "reject")
+        approver = self._require_rejecter(principal, plan, "reject")
         if not reason or not reason.strip():
             raise ApprovalError("a rejection reason is required")
         self._require_open(plan, "reject")

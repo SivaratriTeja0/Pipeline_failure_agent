@@ -8,7 +8,9 @@ Role checks happen here and again inside the healing services (defence in depth)
   POST /triage                           ENGINEER or ADMIN (HUMAN or SERVICE, e.g. an agent account)
   POST /pipelines/register               ENGINEER or ADMIN; enabling healing requires a HUMAN ADMIN
   POST /feedback, fix-applied, close     HUMAN ENGINEER or ADMIN
-  approve / reject                       HUMAN APPROVER or ADMIN, listed as pipeline approver (or ADMIN)
+  approve                                HUMAN APPROVER listed as pipeline approver (at diagnosis and now); never
+                                         ADMIN alone (SPEC L5)
+  reject                                 a listed approver, or a HUMAN ADMIN
   cancel                                 HUMAN ENGINEER, APPROVER or ADMIN
   POST /admin/healing/halt               HUMAN ADMIN
   POST /airflow-connections, /test, onboarding  ENGINEER or ADMIN; write credentials: HUMAN ADMIN only
@@ -42,6 +44,7 @@ from api.connections import ConnectionRequestError, RateLimiter
 from api.container import FAKE_AIRFLOW_LABEL, AppContainer
 from api.metrics import CONTENT_TYPE, render_metrics
 from api.webhooks import SIGNATURE_HEADER, verify_webhook
+from notifications.notifier import approver_self_added_notification
 from core.evidence.conventions import BASIS_INFERRED, cause_cleared_basis
 from core.evidence.explorer import build_evidence_view
 from core.evidence.integrity import IntegrityStatus, check_integrity, recorded_digests
@@ -537,7 +540,12 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         if (changes_healing or changes_approvers) and not (
                 principal.principal_type is PrincipalType.HUMAN and principal.has_role(Role.ADMIN)):
             raise HTTPException(403, "enabling healing or changing approvers requires a HUMAN ADMIN")
+        problems = approver_problems(body.approver_ids)
+        if problems:  # SPEC L5: only enabled HUMAN principals holding APPROVER; nothing is saved otherwise
+            raise HTTPException(422, "approver_ids may list only enabled HUMAN principals that hold APPROVER: "
+                                     + "; ".join(problems) + ". Nothing was saved.")
         c.repo.save_pipeline(body, principal.principal_id)
+        record_approver_change(existing, body, principal)
         c.audit.record(incident_id=f"pipeline:{body.pipeline_id}", actor=principal.audit_actor,
                        event_type=AuditEventType.PIPELINE_REGISTERED,
                        payload={"healing_enabled": body.healing_enabled,
@@ -548,6 +556,42 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
             with c.lock:  # SPEC F1: a digested policy change voids plans resting on that task's declaration
                 orch.registration_changed(existing, body, principal)
         return {"pipeline_id": body.pipeline_id, "registered_by": principal.principal_id}
+
+    def approver_problems(approver_ids: list[str]) -> list[str]:
+        problems = []
+        for approver_id in dict.fromkeys(approver_ids):
+            try:
+                found = c.auth.lookup(approver_id)
+                stored = c.principals.find_by_id(approver_id) if found is None else None
+            except Exception as exc:  # noqa: BLE001 - fail closed: nothing is saved
+                raise HTTPException(503, "the principal store is unavailable; nothing was saved") from exc
+            if found is None:
+                problems.append(f"{approver_id} is disabled" if stored is not None and stored.disabled
+                                else f"{approver_id} is unknown")
+            elif found.principal_type is not PrincipalType.HUMAN:
+                problems.append(f"{approver_id} is a SERVICE principal (SERVICE principals never approve)")
+            elif not found.has_role(Role.APPROVER):
+                problems.append(f"{approver_id} does not hold APPROVER")
+        return problems
+
+    def record_approver_change(existing: PipelineRegistration | None, body: PipelineRegistration,
+                               principal: Principal) -> None:
+        """SPEC L5, Part Q: every change to approver_ids is audited; an ADMIN adding themselves also sends one
+        notice through the configured channel, naming only who, which pipeline and when."""
+        before = existing.approver_ids if existing is not None else []
+        added = [a for a in body.approver_ids if a not in before]
+        removed = [a for a in before if a not in body.approver_ids]
+        if not added and not removed:
+            return
+        self_added = principal.principal_id in added
+        when = c.clock()
+        c.audit.record(incident_id=f"pipeline:{body.pipeline_id}", actor=principal.audit_actor,
+                       event_type=AuditEventType.APPROVERS_CHANGED,
+                       payload={"by": principal.principal_id, "pipeline_id": body.pipeline_id, "added": added,
+                                "removed": removed, "self_added": self_added})
+        if self_added and principal.has_role(Role.ADMIN):
+            c.notifier.send(approver_self_added_notification(body.pipeline_id, principal.principal_id, when,
+                                                             c.ui_base_url))
 
     def pipeline_view(reg: PipelineRegistration) -> dict[str, Any]:
         """The registration plus each owner idempotency declaration as the Pipelines page shows it (SPEC F1)."""
@@ -852,8 +896,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                     and plan.execution_status is ExecutionStatus.NOT_EXECUTED):
                 reg = c.store.effective_registration(c.store.get_incident(plan.incident_id))
                 view = plan_view(plan)
-                view["caller_may_approve"] = principal.can_approve and (
-                    principal.principal_id in reg.approver_ids or principal.has_role(Role.ADMIN))
+                view["caller_may_approve"] = approve_refusal(principal, plan) is None
                 out.append(view)
         return out
 
@@ -894,9 +937,8 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
             raise HTTPException(404, f"no solution card for incident {incident_id}")
         plan = c.store.get_plan(card.remediation_id) if card.remediation_id else None
         action = primary_action_for(card.fix_type, record.state, incident_id, plan)
-        reg = c.store.effective_registration(record)  # diagnosis-time AND current settings, as approval/policy use
-        may_approve = principal.can_approve and (principal.principal_id in reg.approver_ids
-                                                 or principal.has_role(Role.ADMIN))
+        refusal = approve_refusal(principal, plan) if plan is not None else "no plan to approve"
+        may_approve = refusal is None  # the same rule the approve endpoint, policy and the live re-check apply
         pending = (plan is not None and plan.approval_status is ApprovalStatus.PENDING
                    and plan.execution_status is ExecutionStatus.NOT_EXECUTED)
         if action is not None and action.label == "Accept & fix" and not may_approve:
@@ -906,10 +948,19 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         links, links_note = airflow_links(record, card)
         return {"card": card.model_copy(update={"primary_action": action}).model_dump(mode="json"),
                 "incident_state": record.state.value, "caller_may_approve": bool(may_approve),
+                "approve_refusal": refusal if plan is not None else None,
                 "plan": plan_view(plan) if plan is not None and pending else None,
                 "dry_run": c.settings.healing_execution_mode.value == "DRY_RUN",
                 "healing_off_reasons": healing_off,
                 "airflow_links": [link.model_dump() for link in links], "airflow_links_note": links_note}
+
+    def approve_refusal(principal: Principal, plan: RemediationPlan) -> str | None:
+        """Why this caller may not approve the plan (SPEC L5), or None; e.g. added as an approver after the
+        diagnosis. Display only: the approve endpoint decides."""
+        try:
+            return c.orchestrator_for_incident(plan.incident_id).approvals.approval_refusal(principal, plan)
+        except Exception:  # noqa: BLE001 - shown as not allowed; the endpoint decides and fails closed
+            return "approval cannot be checked now"
 
     def blocking_reasons(record, plan, *, pending: bool) -> list[str]:
         """The same reasons the approve endpoint refuses on (SPEC L5, I22), shown so nobody is asked to approve a plan

@@ -1536,8 +1536,9 @@ def solution_card(api: TriageApi, incident_id: str, report: dict[str, Any]) -> N
         if action is None:
             return
         label = action["label"]
-        if label == "Accept & fix":
-            # Decision 5: nobody is asked to approve a plan that would be blocked; the reason is shown instead.
+        if label in ("Accept & fix", "Request approval"):
+            # Decision 5: nobody is asked to approve (or to ask for approval of) a plan that would be blocked; the
+            # reason is shown instead. An ADMIN, who never approves (SPEC L5), still sees it and can set up healing.
             blocked_by = solution.get("healing_off_reasons") or []
             if blocked_by:
                 st.warning("Accept & fix is unavailable: " + "; ".join(blocked_by) + ".", icon=":material/block:")
@@ -1553,16 +1554,20 @@ def solution_card(api: TriageApi, incident_id: str, report: dict[str, Any]) -> N
                     else:
                         st.caption("Ask an admin to change the pipeline's healing settings in Register Pipeline. "
                                    + after)
-            if st.button("Accept & fix", type="primary", icon=":material/build_circle:", disabled=bool(blocked_by),
-                         help="Unavailable while the plan would be blocked" if blocked_by else None):
-                accept_dialog(api, solution)
-        elif label == "Request approval":
-            st.caption("You are not an approver for this pipeline.")
-            if st.button("Request approval", type="primary", icon=":material/notifications:"):
-                result = call(api.post, action["endpoint"], {})
-                if result:
-                    st.success(f"Approvers notified: {', '.join(result['notified']) or 'none listed'}. "
-                               "Nothing runs until one of them approves.")
+            if label == "Accept & fix":
+                if st.button("Accept & fix", type="primary", icon=":material/build_circle:",
+                             disabled=bool(blocked_by),
+                             help="Unavailable while the plan would be blocked" if blocked_by else None):
+                    accept_dialog(api, solution)
+            else:
+                # why this person cannot approve (e.g. added as an approver after the diagnosis), from the server
+                st.caption(solution.get("approve_refusal") or "You are not an approver for this pipeline.")
+                # asking the approvers to look changes nothing, so it stays available (Decision 5)
+                if st.button("Request approval", type="primary", icon=":material/notifications:"):
+                    result = call(api.post, action["endpoint"], {})
+                    if result:
+                        st.success(f"Approvers notified: {', '.join(result['notified']) or 'none listed'}. "
+                                   "Nothing runs until one of them approves.")
         elif label == "I applied the fix":
             with st.form("fix-applied", border=False):
                 note = st.text_area("What did you change?", placeholder="Restored crm.orders.amount_usd in the "

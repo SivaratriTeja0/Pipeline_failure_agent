@@ -122,8 +122,8 @@ class LiveStateRevalidator:
                 check("approver_lookup", False, f"auth provider unavailable: {exc}")
                 continue
             still_ok = (principal is not None and principal.principal_type is PrincipalType.HUMAN
-                        and principal.can_approve
-                        and (principal.principal_id in registration.approver_ids or principal.has_role(Role.ADMIN)))
+                        and principal.has_role(Role.APPROVER) and approval.role is Role.APPROVER
+                        and principal.principal_id in registration.approver_ids)  # SPEC L5: never ADMIN alone
             check(f"approver_still_authorized:{approval.decided_by}", still_ok,
                   f"{approval.decided_by} no longer holds an approving role for this pipeline")
 

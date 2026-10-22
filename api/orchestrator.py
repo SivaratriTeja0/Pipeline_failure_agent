@@ -163,7 +163,7 @@ class HealingOrchestrator:
                                   check_declarations=store.get_check_declaration)
         # SPEC B5: in LIVE, approval, policy, the live re-check and dispatch use this connection's own write access
         self.write_access = write_access
-        self.approvals = ApprovalService(store, audit, settings, clock, write_access=write_access)
+        self.approvals = ApprovalService(store, audit, settings, clock, write_access=write_access, grants=auth.grants)
         self._life = Lifecycle(store, audit)
         self._executor = None if backend is None else HealingExecutor(
             store=store, audit=audit, settings=settings,
@@ -171,7 +171,7 @@ class HealingOrchestrator:
             revalidator=LiveStateRevalidator(adapter, auth, settings, clock, declarations=store.get_declaration),
             backend=backend, reader=adapter,
             verifier=Verifier(adapter, settings, clock=clock, sleep=sleep, check_declarations=self._declared_checks),
-            clock=clock, sleep=sleep, write_access=write_access)
+            clock=clock, sleep=sleep, write_access=write_access, grants=auth.grants)
 
     @property
     def adapter(self) -> PipelineAdapter:

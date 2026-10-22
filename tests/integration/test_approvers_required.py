@@ -6,8 +6,9 @@ approvals and blocked the plan after the screen had accepted it. Now:
 
 - registration with healing on and no approvers is refused;
 - approval is refused while the pipeline lists no approvers (ADMINs too); reject stays available;
-- the approval record states the authority actually used (APPROVER if listed, else ADMIN), so the approval
-  service, policy and live re-validation agree for every role combination;
+- only a listed HUMAN APPROVER approves (SPEC L5, since 2026-10-22): the former ADMIN break-glass path is gone, so
+  an unlisted ADMIN is refused, with or without APPROVER; the approval service, policy and live re-validation agree
+  for every role combination;
 - policy blocks an older registration without approvers (approvers_configured), shown as "healing is off".
 """
 
@@ -55,9 +56,15 @@ def test_approval_is_refused_while_no_approvers_are_listed_even_for_an_admin_and
     solution = card_of(api, incident_id, who="human-admin")
     assert any("no approvers" in reason for reason in solution["healing_off_reasons"])
 
-    refused = accept(api, solution, who="human-admin")
-    assert refused.status_code == 409 and "no approvers" in refused.text
     remediation_id = solution["card"]["remediation_id"]
+    # the ADMIN's card offers "Request approval" (SPEC L5: an ADMIN never approves); the endpoint refuses anyway
+    assert solution["card"]["primary_action"]["label"] == "Request approval"
+    plan_view = solution["plan"]
+    body = {"plan_version": plan_view["plan"]["plan_version"], "displayed_plan_hash": plan_view["server_plan_hash"],
+            "conditions_acknowledged": [c["condition_id"] for c in plan_view["plan"]["conditions"]]}
+    for who in ("human-admin", "alice"):  # the plain reason first, for everyone
+        refused = api.post(f"/remediation/{remediation_id}/approve", who=who, json=body)
+        assert refused.status_code == 409 and "no approvers" in refused.text
     assert api.container.store.approvals_for(remediation_id) == []
     assert api.get(f"/remediation/{remediation_id}").json()["plan"]["approval_status"] == "PENDING"
     assert events(api, incident_id, E.APPROVAL_GRANTED) == [] and api.state.clears() == []
@@ -70,8 +77,8 @@ def test_approval_is_refused_while_no_approvers_are_listed_even_for_an_admin_and
 @pytest.mark.parametrize("name, roles, listed, outcome, role", [
     ("alice", (Role.ENGINEER, Role.APPROVER), True, "approved", Role.APPROVER),
     ("both-listed", (Role.APPROVER, Role.ADMIN), True, "approved", Role.APPROVER),
-    ("both-unlisted", (Role.APPROVER, Role.ADMIN), False, "approved", Role.ADMIN),  # the rehearsal's case
-    ("human-admin", (Role.ADMIN,), False, "approved", Role.ADMIN),
+    ("both-unlisted", (Role.APPROVER, Role.ADMIN), False, "refused", None),  # the rehearsal's case (was: approved)
+    ("human-admin", (Role.ADMIN,), False, "refused", None),  # was: approved under ADMIN break-glass
     ("carol", (Role.APPROVER,), False, "refused", None),
 ])
 def test_approval_service_policy_and_revalidation_agree_for_every_role(name, roles, listed, outcome, role):

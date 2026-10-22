@@ -161,6 +161,10 @@ class AppContainer:
                                        session_ttl_minutes=settings.session_ttl_minutes)
             self.auth = TokenAuthProvider(self.principals, sessions=self.login)
         self.notifier = notifier or build_notifier(e)
+        if not (e.get("NOTIFY_SLACK_WEBHOOK_URL") or e.get("NOTIFY_SMTP_HOST")):
+            _log.warning("notices_console_only", extra={  # SPEC Part Q
+                "detail": "no Slack or email channel is configured: notices, including approver self-added and "
+                          "healing setup requested, reach only the console"})
         self.ui_base_url = e.get("UI_BASE_URL") or "http://localhost:8501"
         self.llm_budget: LLMBudget | None = None
         if provider is None and settings.llm_backend is not None:

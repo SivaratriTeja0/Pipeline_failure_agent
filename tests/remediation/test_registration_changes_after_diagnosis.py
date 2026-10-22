@@ -432,7 +432,7 @@ def _voided(api, incident_id):
 
 
 @pytest.mark.parametrize("change", [
-    {"healing_enabled": False}, {"allowed_actions": ["RETRY_FAILED_DAG_RUN"]}, {"approver_ids": ["bob"]},
+    {"healing_enabled": False}, {"allowed_actions": ["RETRY_FAILED_DAG_RUN"]}, {"approver_ids": ["human-approver"]},
     {"environment": "production"}])
 def test_registration_narrowed_while_awaiting_approval_voids_the_plan_audited(change):
     from tests.integration.test_guided_fix import card_of, diagnose, guided_api

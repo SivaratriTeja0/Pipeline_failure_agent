@@ -607,10 +607,10 @@ def test_I26_no_credential_resolved_value_or_fingerprint_appears_anywhere(caplog
 # ---------------------------------------------------------------- B6: the new table needs schema version 2
 
 
-def test_the_schema_version_is_2_for_the_credential_state_table():
+def test_the_credential_state_table_needs_schema_version_2_or_later():
     from database.schema import SCHEMA_VERSION
 
-    assert SCHEMA_VERSION == 2
+    assert SCHEMA_VERSION >= 2
 
 
 def test_credential_binding_is_immutable():

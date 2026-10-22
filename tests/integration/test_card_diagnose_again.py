@@ -111,7 +111,9 @@ def test_diagnose_again_on_a_blocked_incident_opens_a_new_incident_that_supersed
     assert new != old and incident(server, new)["incident_state"] == "AWAITING_APPROVAL"
     assert at.sidebar.radio[0].value == "Incident Details"
     # the new incident is diagnosed under the new settings, so its plan can be approved (through the normal path)
-    assert next(b for b in at.button if b.label == "Accept & fix").disabled is False
+    # (an ADMIN never approves, SPEC L5: the admin's card asks the approvers instead)
+    label = "Request approval" if principal == "demo-admin" else "Accept & fix"
+    assert next(b for b in at.button if b.label == label).disabled is False
 
 
 @pytest.mark.parametrize("principal", ["demo-viewer", "demo-approver-2"])

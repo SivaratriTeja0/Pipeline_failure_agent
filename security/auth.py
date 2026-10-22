@@ -26,7 +26,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 from typing import Protocol
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from core.config import ExecutionMode, Settings
 from core.logging_setup import get_logger
@@ -107,6 +107,10 @@ class AuthProvider(ABC):
         Raises AuthProviderUnavailableError if the backend cannot be consulted.
         """
 
+    def grants(self, principal_id: str) -> "PrincipalGrants":
+        """Who created the principal and gave its roles (SPEC L5). Fixed principals: the operator's."""
+        return PrincipalGrants()
+
 
 # ----------------------------------------------------------------------------- demo
 
@@ -154,6 +158,27 @@ def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+OPERATOR_CLI = "operator (CLI)"  # SPEC L5, A8: who created a principal or gave a role, when the CLI did it
+
+
+class PrincipalGrants(BaseModel):
+    """SPEC L5 (distinct people for HIGH risk): who created a principal and who last gave it each role. A principal
+    without a record predates it and was created with the CLI, so it counts as OPERATOR_CLI."""
+
+    model_config = ConfigDict(frozen=True)
+
+    created_by: str = OPERATOR_CLI
+    role_granted_by: dict[str, str] = Field(default_factory=dict)  # role value -> who gave it
+
+    def granted(self, role: Role) -> str:
+        return self.role_granted_by.get(role.value, OPERATOR_CLI)
+
+    def after_roles_change(self, old: frozenset[Role], new: frozenset[Role], by: str) -> "PrincipalGrants":
+        grants = {r: g for r, g in self.role_granted_by.items() if Role(r) in new}
+        grants.update({r.value: by for r in new - old})
+        return self.model_copy(update={"role_granted_by": grants})
+
+
 class StoredPrincipal(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -175,10 +200,24 @@ class PrincipalStore(ABC):
         """Look a principal up by id. Stores that cannot must fail closed (raise)."""
         raise LookupError(f"{type(self).__name__} does not support lookup by principal id")
 
+    def grants(self, principal_id: str) -> PrincipalGrants:
+        """Who created the principal and gave its roles (OPERATOR_CLI when nothing else is recorded)."""
+        return PrincipalGrants()
+
+    def record_grants(self, principal_id: str, grants: PrincipalGrants) -> None:
+        raise LookupError(f"{type(self).__name__} does not record grants")
+
 
 class InMemoryPrincipalStore(PrincipalStore):
     def __init__(self) -> None:
         self._by_hash: dict[str, StoredPrincipal] = {}
+        self._grants: dict[str, PrincipalGrants] = {}
+
+    def grants(self, principal_id: str) -> PrincipalGrants:
+        return self._grants.get(principal_id, PrincipalGrants())
+
+    def record_grants(self, principal_id: str, grants: PrincipalGrants) -> None:
+        self._grants[principal_id] = grants
 
     def add(self, stored: StoredPrincipal) -> None:
         if any(s.principal.principal_id == stored.principal.principal_id for s in self._by_hash.values()):
@@ -194,11 +233,15 @@ class InMemoryPrincipalStore(PrincipalStore):
     def find_by_id(self, principal_id: str) -> StoredPrincipal | None:
         return next((s for s in self._by_hash.values() if s.principal.principal_id == principal_id), None)
 
-    def update(self, principal_id: str, *, roles: frozenset[Role] | None = None, disabled: bool | None = None) -> None:
-        """Change a principal's roles or disable it (ADMIN operation; Phase 5 exposes it)."""
+    def update(self, principal_id: str, *, roles: frozenset[Role] | None = None, disabled: bool | None = None,
+               by: str = OPERATOR_CLI) -> None:
+        """Change a principal's roles or disable it. A role newly given is recorded as given by ``by``."""
         for token_hash, stored in self._by_hash.items():
             if stored.principal.principal_id == principal_id:
                 principal = stored.principal if roles is None else stored.principal.model_copy(update={"roles": roles})
+                if roles is not None:
+                    self._grants[principal_id] = self.grants(principal_id).after_roles_change(
+                        stored.principal.roles, roles, by)
                 self._by_hash[token_hash] = StoredPrincipal(
                     principal=principal, token_hash=token_hash,
                     disabled=stored.disabled if disabled is None else disabled)
@@ -211,13 +254,20 @@ def create_principal(
     principal_id: str,
     principal_type: PrincipalType,
     roles: frozenset[Role],
+    *,
+    created_by: str = OPERATOR_CLI,
+    granted_by: str | None = None,
 ) -> tuple[Principal, str]:
-    """Create a principal and return it with its raw bearer token. Only the hash is stored."""
+    """Create a principal and return it with its raw bearer token. Only the hash is stored. Who created it, and who
+    gave its roles (``granted_by``, default the creator), are recorded (SPEC L5)."""
     token = secrets.token_urlsafe(32)
     principal = Principal(
         principal_id=principal_id, principal_type=principal_type, roles=roles, auth_method="token"
     )
     store.add(StoredPrincipal(principal=principal, token_hash=hash_token(token)))
+    giver = granted_by or created_by
+    store.record_grants(principal_id, PrincipalGrants(created_by=created_by,
+                                                      role_granted_by={r.value: giver for r in roles}))
     return principal, token
 
 
@@ -475,6 +525,13 @@ class TokenAuthProvider(AuthProvider):
         if stored is None or stored.disabled:
             return None
         return stored.principal
+
+    def grants(self, principal_id: str) -> PrincipalGrants:
+        try:
+            return self._store.grants(principal_id)
+        except Exception as exc:  # backend failure must fail closed
+            _log.error("auth_store_unavailable", extra={"error": type(exc).__name__})
+            raise AuthProviderUnavailableError("principal store unavailable") from exc
 
     def lookup(self, principal_id: str) -> Principal | None:
         try:

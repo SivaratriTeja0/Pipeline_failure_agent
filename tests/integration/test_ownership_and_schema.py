@@ -93,6 +93,7 @@ def make_version_zero_with_history(url: str) -> list[dict]:
     with db.engine.begin() as conn:
         conn.execute(text("DROP TABLE schema_version"))
         conn.execute(text("DROP TABLE airflow_connection_credentials"))  # added in schema version 2
+        conn.execute(text("DROP TABLE principal_grants"))  # added in schema version 3
     db.engine.dispose()
     return before
 
@@ -279,7 +280,7 @@ def test_the_readme_statements_upgrade_a_version_zero_database_and_deployment_bo
     assert verify_audit_chain(container.audit_store.all()).valid
 
 
-def test_a_version_1_database_is_refused_and_the_readme_step_to_2_upgrades_it(tmp_path):
+def test_a_version_1_database_is_refused_and_the_readme_steps_upgrade_it(tmp_path):
     """Schema version 2 added the connections' credential versions and write-access checks (SPEC B4)."""
     from database.schema import SCHEMA_VERSION
 
@@ -299,8 +300,9 @@ def test_a_version_1_database_is_refused_and_the_readme_step_to_2_upgrades_it(tm
     db = Database(url)
     store_backend.track(db)
     with db.engine.begin() as conn:
-        for statement in readme_upgrade_statements(1, "acme"):
-            conn.execute(text(statement))
+        for step in range(1, SCHEMA_VERSION):  # 1 -> 2, then any later steps
+            for statement in readme_upgrade_statements(step, "acme"):
+                conn.execute(text(statement))
     db.engine.dispose()
     container = start(url, DEPLOYMENT_CUSTOMER_ID="acme")
     assert container.connections.repo.credential_state("conn-000000000001").credential_version == 0
@@ -390,6 +392,7 @@ def test_the_readme_states_role_only_separation_and_the_operator_limit():
     assert "DEPLOYMENT_CUSTOMER_ID" in readme
     json.dumps(readme_upgrade_statements(0, "acme"))  # the documented statements parse
     json.dumps(readme_upgrade_statements(1, "acme"))
+    json.dumps(readme_upgrade_statements(2, "acme"))
 
 
 def test_no_test_can_open_the_repositorys_own_database():

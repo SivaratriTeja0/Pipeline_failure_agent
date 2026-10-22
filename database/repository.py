@@ -38,6 +38,7 @@ from core.models.report import UniversalTriageReport
 from core.remediation.audit import AuditStore
 from database.schema import has_tables, initialise_new
 from database.models import (
+    PrincipalGrantRow,
     AirflowConnectionCredentialRow,
     AirflowConnectionRow,
     AirflowConnectionWebRow,
@@ -61,7 +62,9 @@ from database.models import (
     SolutionCardRow,
 )
 from security.auth import (
+    OPERATOR_CLI,
     CredentialStore,
+    PrincipalGrants,
     PrincipalStore,
     StoredCredential,
     StoredPrincipal,
@@ -445,12 +448,35 @@ class SqlPrincipalStore(PrincipalStore):
             row = s.get(PrincipalRow, principal_id)
             return _stored(row) if row else None
 
-    def update(self, principal_id: str, *, roles: frozenset[Role] | None = None, disabled: bool | None = None) -> None:
+    def grants(self, principal_id: str) -> PrincipalGrants:
+        with self._db.session() as s:
+            row = s.get(PrincipalGrantRow, principal_id)
+            return PrincipalGrants() if row is None else PrincipalGrants.model_validate(row.data)
+
+    def record_grants(self, principal_id: str, grants: PrincipalGrants) -> None:
+        with self._db.session() as s:
+            self._put_grants(s, principal_id, grants)
+
+    @staticmethod
+    def _put_grants(s: Session, principal_id: str, grants: PrincipalGrants) -> None:
+        row = s.get(PrincipalGrantRow, principal_id)
+        if row is None:
+            s.add(PrincipalGrantRow(principal_id=principal_id, data=grants.model_dump(mode="json")))
+        else:
+            row.data = grants.model_dump(mode="json")
+
+    def update(self, principal_id: str, *, roles: frozenset[Role] | None = None, disabled: bool | None = None,
+               by: str = OPERATOR_CLI) -> None:
+        """Change roles or disable. A role newly given is recorded as given by ``by`` (SPEC L5)."""
         with self._db.session() as s:
             row = s.get(PrincipalRow, principal_id)
             if row is None:
                 raise KeyError(principal_id)
             if roles is not None:
+                old = frozenset(Role(r) for r in row.roles)
+                grant_row = s.get(PrincipalGrantRow, principal_id)
+                current = PrincipalGrants() if grant_row is None else PrincipalGrants.model_validate(grant_row.data)
+                self._put_grants(s, principal_id, current.after_roles_change(old, roles, by))
                 row.roles = sorted(r.value for r in roles)
             if disabled is not None:
                 row.disabled = disabled

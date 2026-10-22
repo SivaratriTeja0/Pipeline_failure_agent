@@ -9,6 +9,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+from actions.approval.distinct import countable
 from actions.registry import ActionRegistry
 from core.config import Settings
 from core.models.base import PIPELINE_ID_RE, RUN_ID_RE, TASK_ID_RE
@@ -29,6 +30,7 @@ from core.models.remediation import ACTION_SCOPE, ApprovalRecord, RemediationPla
 from core.remediation.plan_builder import PRECONDITION_CHECKS
 from core.remediation.risk import compute_risk_level, required_approvals
 from core.taxonomy.categories import FailureCategory
+from security.auth import PrincipalGrants
 
 
 class Check(BaseModel):
@@ -62,6 +64,9 @@ class PolicyContext(BaseModel):
     # Declared (registration) upstream dependencies the plan's cause-cleared evidence rests on (I22): each must still
     # be declared, in the registration at diagnosis and now.
     relied_declared_upstream: list[DeclaredDependency] = Field(default_factory=list)
+    # SPEC L5: who created each approver and gave them APPROVER (distinct people for HIGH risk). A principal missing
+    # here counts as the operator's (CLI), as one created before the record existed.
+    approver_grants: dict[str, PrincipalGrants] = Field(default_factory=dict)
 
 
 def declared_upstream_relied_on(plan: RemediationPlan, evidence: list[EvidenceItem]) -> list[DeclaredDependency]:
@@ -122,18 +127,21 @@ class PolicyEngine:
         # approvals
         current_hash = compute_plan_hash(plan)
         valid: dict[str, ApprovalRecord] = {}
-        for record in approvals:
-            if (record.decision is ApprovalDecision.APPROVED and record.plan_version == plan.plan_version
-                    and record.plan_hash == current_hash and not record.consumed and not record.is_expired(now)
-                    and (record.decided_by in registration.approver_ids or record.role is Role.ADMIN)):
+        for record in approvals:  # SPEC L5: a listed APPROVER only; a former ADMIN break-glass record never counts
+            if (record.decision is ApprovalDecision.APPROVED and record.role is Role.APPROVER
+                    and record.plan_version == plan.plan_version and record.plan_hash == current_hash
+                    and not record.consumed and not record.is_expired(now)
+                    and record.decided_by in registration.approver_ids):
                 valid.setdefault(record.decided_by, record)
+        valid = {r.decided_by: r for r in countable(list(valid.values()),
+                                                     lambda p: ctx.approver_grants.get(p, PrincipalGrants()))}
         derived_risk = compute_risk_level(registration.environment, plan.recovery_scope) if plan.recovery_scope \
             else plan.risk_level
         required = max(required_approvals(plan.risk_level, s.high_risk_approvals),
                        required_approvals(derived_risk, s.high_risk_approvals))
         check("approval_status", plan.approval_status is ApprovalStatus.APPROVED, plan.approval_status.value)
         check("approvals_sufficient", len(valid) >= required,
-              f"{len(valid)} valid distinct approval(s) for this version and hash; {required} required "
+              f"{len(valid)} valid approval(s) by distinct people for this version and hash; {required} required "
               f"(risk {plan.risk_level.value}/{derived_risk.value})")
 
         # limits

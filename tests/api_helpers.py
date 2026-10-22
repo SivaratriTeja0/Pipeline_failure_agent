@@ -43,8 +43,9 @@ def public_resolver(host: str, port: int) -> list[str]:
     return ["93.184.216.34"]
 
 
-# Listed approvers for the demo pipeline: every APPROVER principal (HUMAN and SERVICE) plus alice.
-LISTED = ["alice", pid(PrincipalType.HUMAN, Role.APPROVER), pid(PrincipalType.SERVICE, Role.APPROVER)]
+# Listed approvers for the demo pipeline: the HUMAN APPROVER principal plus alice. SPEC L5: approver_ids may list
+# only enabled HUMAN principals holding APPROVER (a SERVICE approver is refused at registration).
+LISTED = ["alice", pid(PrincipalType.HUMAN, Role.APPROVER)]
 
 
 @dataclass

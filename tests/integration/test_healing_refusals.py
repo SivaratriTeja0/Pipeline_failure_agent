@@ -189,9 +189,13 @@ def test_unauthenticated_cannot_approve():
     never_cleared(h)
 
 
-def test_admin_may_approve_without_listing():
+def test_admin_cannot_approve_without_listing():
+    """SPEC L5 (2026-10-22): the ADMIN role is never a ground for approval (was: ADMIN may approve unlisted)."""
     h = build()
-    assert h.approve("root").incident_state is IncidentState.RESOLVED
+    with pytest.raises(ForbiddenError, match="ADMIN role does not allow approving"):
+        h.approve("root")
+    assert h.store.approvals_for(h.plan.remediation_id) == []
+    never_cleared(h)
 
 
 def test_identity_in_request_body_is_ignored_and_logged():

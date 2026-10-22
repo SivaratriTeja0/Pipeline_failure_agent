@@ -85,8 +85,10 @@ class HealingExecutor:
         clock: Callable[[], datetime] = utcnow,
         sleep: Callable[[float], None],
         write_access: WriteAccess | None = None,
+        grants: Callable[[str], Any] | None = None,
     ) -> None:
         self._store = store
+        self._grants = grants  # SPEC L5: who created each approver and gave them APPROVER (distinct people)
         self._write_access = write_access  # SPEC B5: the plan's own connection's write access (LIVE)
         self._audit = audit
         self._settings = settings
@@ -256,7 +258,9 @@ class HealingExecutor:
                                 actions_for_dag_last_hour=self._store.actions_for_dag_last_hour(
                                     plan.target.dag_id if plan.target else "", now),
                                 halted=self._store.is_halted(), task_id=incident.event.task_id,
-                                relied_declared_upstream=relied)
+                                relied_declared_upstream=relied,
+                                approver_grants={} if self._grants is None else
+                                {a.decided_by: self._grants(a.decided_by) for a in approvals})
             decision = self._policy.validate(plan, approvals, registration, ctx, now)
             # SPEC B5 (LIVE): the counted approvals' write access must still hold, resolved and fingerprinted now
             counted = [a for a in approvals if a.approval_id in decision.approval_ids]

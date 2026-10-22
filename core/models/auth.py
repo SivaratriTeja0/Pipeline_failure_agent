@@ -19,10 +19,9 @@ class Principal(StrictModel):
 
     @property
     def can_approve(self) -> bool:
-        """SERVICE principals (including the agent) can never approve."""
-        return self.principal_type is PrincipalType.HUMAN and bool(
-            self.roles & {Role.APPROVER, Role.ADMIN}
-        )
+        """HUMAN principals holding APPROVER (SPEC L5). SERVICE principals (the agent included) never can, and the
+        ADMIN role alone never allows approving. Approving a plan also needs the pipeline to list the principal."""
+        return self.principal_type is PrincipalType.HUMAN and Role.APPROVER in self.roles
 
     @property
     def audit_actor(self) -> str:

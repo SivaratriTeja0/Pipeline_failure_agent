@@ -462,9 +462,16 @@ sequenceDiagram
 - **VIEWER:** reads.
 - **ENGINEER:** triage, feedback, fix attestation, manual close.
 - **APPROVER:** approve and reject, for pipelines that list them in `approver_ids`.
-- **ADMIN:** kill switches and configuration; can also approve without being listed (the break-glass path, recorded as role ADMIN).
+- **ADMIN:** kill switches, configuration and approver lists; can reject, cancel and halt. The ADMIN role never allows approving, in any mode, DRY_RUN included, and there is no break-glass path.
 
-A pipeline with healing on must list at least one approver: registration is refused otherwise, and no plan of a pipeline without approvers can be approved (ADMINs included; reject and cancel still work). An approval record states the authority that allowed it (APPROVER when listed, else ADMIN), and the approval service, policy and live re-check count approvals by the same rule.
+Only an active HUMAN principal that holds APPROVER and is listed in the pipeline's `approver_ids`, in the registration the incident was diagnosed under and the one saved now, may approve. The approval service, policy and the live re-check apply the same rule; an approval recorded under the former ADMIN break-glass rule never counts, so its plan is blocked.
+
+- **Approver lists.** `approver_ids` may list only enabled HUMAN principals holding APPROVER; saving a registration that lists anyone else (unknown, disabled, SERVICE, or without APPROVER) is refused with the reason, and an approver who lost APPROVER since is refused at approval. Every change to the list is audited (`APPROVERS_CHANGED`: who, added, removed, `self_added`). An ADMIN may add themselves only while holding APPROVER; doing so also sends one "approver self-added" notice naming who, which pipeline and when.
+- **Added after the diagnosis.** An approver added after a diagnosis cannot approve that incident's plan; the Solution card and the refusal say: "You were added as an approver after this diagnosis: diagnose the run again to approve."
+- **Distinct people for HIGH risk.** The `HIGH_RISK_APPROVALS` approvals must come from distinct people as far as the server can tell: two approvers who were both given APPROVER by the same principal count once, and so does an approver who created another approver's account or gave them APPROVER. Each principal records who created it and who last gave it each role. The agent cannot prove that two accounts are two people; this stops one ADMIN from creating two approver accounts and approving alone. Grants made with the CLI are the operator's: audited, and covered by the [Deployment model](#deployment-model).
+- **Principal changes are audited.** Creating a principal, changing its roles, disabling it or setting its password, with the CLI or the API, writes an audit event under `auth:<principal>` naming the change, never a password or token.
+
+A pipeline with healing on must list at least one approver: registration is refused otherwise, and no plan of a pipeline without approvers can be approved (reject and cancel still work).
 
 SERVICE principals, including any agent account, can **never** approve.
 
@@ -936,8 +943,8 @@ Run with `uvicorn api.main:app`. All endpoints except `/health` require authenti
 | `POST /feedback` | HUMAN ENGINEER or ADMIN |
 | `POST /webhooks/failure` | HMAC signature |
 | `GET /incidents/{id}/remediation`, `GET /remediation/{id}`, `GET /remediation/{id}/verification`, `GET /approvals/pending` | any |
-| `POST /remediation/{id}/approve` | HUMAN APPROVER listed for the pipeline, or ADMIN. Body: `plan_version`, `displayed_plan_hash`, `conditions_acknowledged`, `comment`; no identity. Returns 409 for a stale hash or version and 410 once expired. |
-| `POST /remediation/{id}/reject` | same as approve; requires `reason` |
+| `POST /remediation/{id}/approve` | HUMAN APPROVER listed for the pipeline at diagnosis and now; never ADMIN alone. Body: `plan_version`, `displayed_plan_hash`, `conditions_acknowledged`, `comment`; no identity. Returns 409 for a stale hash or version and 410 once expired. |
+| `POST /remediation/{id}/reject` | a listed HUMAN APPROVER, or a HUMAN ADMIN; requires `reason` |
 | `POST /remediation/{id}/cancel` | HUMAN ENGINEER, APPROVER or ADMIN; requires `reason` |
 | `POST /incidents/{id}/fix-applied`, `POST /incidents/{id}/manual-close` | HUMAN ENGINEER or ADMIN; requires `note` |
 | `GET /incidents/{id}/audit`, `GET /audit/verify` | any |
@@ -1260,6 +1267,17 @@ CREATE TABLE airflow_connection_credentials (
     data JSON NOT NULL
 );
 UPDATE schema_version SET version = 2 WHERE id = 1;
+```
+
+**From version 2 to 3** (who created each principal and who gave it each role, SPEC L5). Principals that existed
+before this step count as created and granted by the operator with the CLI.
+
+```sql
+CREATE TABLE principal_grants (
+    principal_id VARCHAR(128) NOT NULL PRIMARY KEY,
+    data JSON NOT NULL
+);
+UPDATE schema_version SET version = 3 WHERE id = 1;
 ```
 
 ## Adding a new platform

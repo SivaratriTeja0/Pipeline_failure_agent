@@ -4,7 +4,7 @@ class, and pipeline-approver membership for approve/reject."""
 import pytest
 
 from core.models.enums import PrincipalType, Role
-from tests.api_helpers import MATRIX, build_api, pid
+from tests.api_helpers import LISTED, MATRIX, build_api, pid
 
 H, S = PrincipalType.HUMAN, PrincipalType.SERVICE
 V, E, A, AD = Role.VIEWER, Role.ENGINEER, Role.APPROVER, Role.ADMIN
@@ -19,7 +19,8 @@ RULES = {
     "read": lambda t, r: True,
     "triage": lambda t, r: r in (E, AD),
     "human_engineer": lambda t, r: t is H and r in (E, AD),
-    "approve": lambda t, r: t is H and r in (A, AD),     # human-approver is listed; ADMIN needs no listing
+    "approve": lambda t, r: t is H and r is A,           # human-approver is listed; ADMIN never approves (L5)
+    "reject": lambda t, r: t is H and r in (A, AD),      # a listed approver, or an ADMIN (stopping is allowed)
     "cancel": lambda t, r: t is H and r in (E, A, AD),
     "halt": lambda t, r: t is H and r is AD,
 }
@@ -73,10 +74,12 @@ def test_register_matrix_and_enabling_healing_needs_human_admin(ptype, role):
     api = build_api()
     from demo.scenarios.registrations import SALES_ETL
 
-    plain = SALES_ETL.model_copy(update={"healing_enabled": False}).model_dump(mode="json")
+    # SPEC L5: approver_ids must name real HUMAN APPROVERs (SALES_ETL lists the DEMO_MODE principals)
+    plain = SALES_ETL.model_copy(update={"healing_enabled": False, "approver_ids": LISTED}).model_dump(mode="json")
     status = api.post("/pipelines/register", who=pid(ptype, role), json=plain).status_code
     assert status == (201 if role in (E, AD) else 403)
-    healing = SALES_ETL.model_copy(update={"healing_enabled": True, "pipeline_id": "sales_etl_2"}).model_dump(mode="json")
+    healing = SALES_ETL.model_copy(update={"healing_enabled": True, "pipeline_id": "sales_etl_2",
+                                           "approver_ids": LISTED}).model_dump(mode="json")
     status = api.post("/pipelines/register", who=pid(ptype, role), json=healing).status_code
     assert status == (201 if (ptype is H and role is AD) else 403)
 
@@ -110,9 +113,13 @@ def test_unlisted_human_approver_cannot_approve_or_reject():
 
 
 def test_service_principal_listed_as_approver_still_cannot_approve():
+    """A registration saved before L5 refused SERVICE approvers may still list one: it can still never approve."""
     api = build_api(live=True)
     _, view = api.hero_plan()
     rid = view["plan"]["remediation_id"]
+    for reg in (api.container.repo.get_pipeline("sales_etl"),):  # written straight to the store, as legacy data
+        api.container.repo.save_pipeline(reg.model_copy(update={"approver_ids": [*reg.approver_ids,
+                                                                                 "service-approver"]}), "legacy")
     assert "service-approver" in api.get("/pipelines/sales_etl").json()["approver_ids"]
     assert api.post(f"/remediation/{rid}/approve", who="service-approver", json=api.approval_body(view)).status_code == 403
     assert api.state.clears() == []
@@ -123,7 +130,7 @@ def test_reject_matrix(ptype, role):
     api = build_api()
     _, view = api.hero_plan()
     r = api.post(f"/remediation/{view['plan']['remediation_id']}/reject", who=pid(ptype, role), json={"reason": "no"})
-    assert r.status_code == (200 if RULES["approve"](ptype, role) else 403)
+    assert r.status_code == (200 if RULES["reject"](ptype, role) else 403)
 
 
 @pytest.mark.parametrize("ptype,role", MATRIX)
