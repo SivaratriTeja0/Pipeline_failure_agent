@@ -2,7 +2,8 @@
 
 Configuration comes from the environment (and a local .env file if present). Startup fails fast on
 unsafe combinations (core.config.validate_startup): e.g. AUTH_PROVIDER=demo with LIVE execution or
-with DEMO_MODE=false, or LIVE without HEALING_ENABLED, write credentials and DEMO_MODE=false.
+with DEMO_MODE=false; LIVE without HEALING_ENABLED, DEMO_MODE=false and a valid SECRETS_ENCRYPTION_KEY, or LIVE with
+any AIRFLOW_WRITE_* set. Outside DEMO_MODE, /docs, /redoc and /openapi.json are not served.
 """
 
 from pathlib import Path

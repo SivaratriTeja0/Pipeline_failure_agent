@@ -927,7 +927,7 @@ real incidents.
 
 ## API
 
-Run with `uvicorn api.main:app`. All endpoints except `/health` require authentication; the webhook authenticates with HMAC instead.
+Run with `uvicorn api.main:app`. All endpoints except `/health` require authentication; the webhook authenticates with HMAC instead. The interactive API docs and the OpenAPI schema (`/docs`, `/redoc`, `/openapi.json`) are served only in DEMO_MODE; outside it they return 404.
 
 | Endpoint | Who may call it |
 |---|---|
@@ -962,7 +962,7 @@ Run with `uvicorn api.main:app`. All endpoints except `/health` require authenti
 | `POST /incidents/{id}/recheck` | HUMAN ENGINEER or ADMIN |
 | `POST /remediation/{id}/request-approval` | any HUMAN; notifies approvers, changes nothing |
 
-Interactive docs: `http://localhost:8000/docs`.
+Interactive docs (DEMO_MODE only): `http://localhost:8000/docs`.
 
 ## UI
 

@@ -224,7 +224,11 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         if rechecker is not None:
             rechecker.stop()
 
-    app = FastAPI(title="Pipeline Failure Triage & Human-Approved Self-Healing", version=API_VERSION, lifespan=lifespan)
+    # SPEC Part O: outside DEMO_MODE the interactive API docs and the OpenAPI schema are not served
+    docs = container.settings.demo_mode
+    app = FastAPI(title="Pipeline Failure Triage & Human-Approved Self-Healing", version=API_VERSION, lifespan=lifespan,
+                  docs_url="/docs" if docs else None, redoc_url="/redoc" if docs else None,
+                  openapi_url="/openapi.json" if docs else None)
     app.state.container = container
     c = container
 
