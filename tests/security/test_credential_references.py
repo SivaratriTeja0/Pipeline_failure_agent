@@ -183,7 +183,7 @@ def test_every_setting_the_server_reads_is_always_refused_even_when_listed():
 # ---------------------------------------------------------------- matched names printed at startup
 
 
-def test_startup_logs_the_names_each_list_matches_and_never_a_value():
+def test_startup_logs_the_names_each_list_matches_and_never_a_value(tmp_path):
     records: list[logging.LogRecord] = []
 
     class Keep(logging.Handler):
@@ -194,8 +194,9 @@ def test_startup_logs_the_names_each_list_matches_and_never_a_value():
     logger = logging.getLogger("api.container")
     logger.addHandler(handler)
     try:
-        env = {**VALUES, **LISTS}
-        AppContainer(settings(**LISTS), env)
+        db = {"DATABASE_URL": f"sqlite:///{(tmp_path / 'startup.db').as_posix()}"}  # never the default triage.db
+        env = {**VALUES, **LISTS, **db}
+        AppContainer(settings(**LISTS, **db), env)
     finally:
         logger.removeHandler(handler)
     found = [r for r in records if r.getMessage() == "credential_reference_names"]
@@ -291,7 +292,8 @@ def test_the_secret_store_checks_the_purpose_at_seal_and_at_unseal():
 
 
 def test_a_reference_delisted_after_save_is_refused_at_use_and_nothing_is_sent(tmp_path):
-    db = {"DATABASE_URL": f"sqlite:///{(tmp_path / 'refs.db').as_posix()}"}
+    db = {"DATABASE_URL": f"sqlite:///{(tmp_path / 'refs.db').as_posix()}",
+          "DEPLOYMENT_CUSTOMER_ID": "test-deployment"}  # the restart serves the same customer (SPEC A8)
     first = api_with({**LISTS, **db})
     cid = connect(first, **READ).json()["connection_id"]
 
@@ -307,7 +309,8 @@ def test_a_reference_delisted_after_save_is_refused_at_use_and_nothing_is_sent(t
 
 
 def test_a_reference_whose_variable_is_unset_after_save_is_refused_at_use_and_nothing_is_sent(tmp_path):
-    db = {"DATABASE_URL": f"sqlite:///{(tmp_path / 'refs.db').as_posix()}"}
+    db = {"DATABASE_URL": f"sqlite:///{(tmp_path / 'refs.db').as_posix()}",
+          "DEPLOYMENT_CUSTOMER_ID": "test-deployment"}  # the restart serves the same customer (SPEC A8)
     first = api_with({**LISTS, **db})
     cid = connect(first, **READ).json()["connection_id"]
     recorder = Recorder()
@@ -437,7 +440,8 @@ def test_planted_referenced_values_never_reach_error_responses_logs_or_the_audit
     for lg in loggers:
         lg.addHandler(keep)
     try:
-        db = {"DATABASE_URL": f"sqlite:///{(tmp_path / 'planted.db').as_posix()}"}
+        db = {"DATABASE_URL": f"sqlite:///{(tmp_path / 'planted.db').as_posix()}",
+              "DEPLOYMENT_CUSTOMER_ID": "test-deployment"}  # the restart serves the same customer (SPEC A8)
         api = api_with({**LISTS, **planted, **db})
         texts = []
         ok = connect(api, **READ)

@@ -1033,6 +1033,11 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         except (OnboardingError, ValidationError) as exc:
             raise HTTPException(422, str(exc)) from exc
         existing = c.repo.get_pipeline(body.pipeline_id)
+        if existing is not None and existing.connection_id and existing.connection_id != connection_id:
+            # SPEC A8: a pipeline belongs to the connection it was imported from; another Airflow with the same
+            # DAG id (staging and production often share them) never takes it over
+            raise HTTPException(409, f"pipeline {body.pipeline_id} belongs to another connection "
+                                     f"({existing.connection_id}); nothing was changed")
         if existing is not None:  # keep who may approve, what is allowed and the declared upstream dependencies;
             # healing is switched off again
             reg = reg.model_copy(update={"approver_ids": existing.approver_ids,

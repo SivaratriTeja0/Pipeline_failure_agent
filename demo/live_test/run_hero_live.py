@@ -303,7 +303,7 @@ class Agent:
                  "HEALING_EXECUTION_MODE": self.mode, "AIRFLOW_ALLOWED_HOSTS": "recorder",
                  "VERIFY_POLL_SECONDS": "5", "VERIFY_TIMEOUT_SECONDS": "420", "RECONCILE_INTERVAL_SECONDS": "5",
                  "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "", "ALLOW_LIVE_LLM": "false",
-                 "DATABASE_URL": "sqlite:////data/triage.db"}
+                 "DATABASE_URL": "sqlite:////data/triage.db", "DEPLOYMENT_CUSTOMER_ID": "live-kit"}
         if self.rehearsal:
             fixed["MAX_HEALING_CYCLES"] = str(REHEARSAL_MAX_HEALING_CYCLES)
         return {**fixed, **self.reference_lists()}

@@ -35,6 +35,7 @@ from core.safety.check_declaration import CheckTaskDeclaration
 from core.safety.declaration import IdempotencyDeclaration
 from core.models.report import UniversalTriageReport
 from core.remediation.audit import AuditStore
+from database.schema import has_tables, initialise_new
 from database.models import (
     AirflowConnectionRow,
     AirflowConnectionWebRow,
@@ -95,7 +96,11 @@ class Database:
         self.engine: Engine = create_engine(url, **kwargs)
         self.dialect = self.engine.dialect.name
         self._sessions = sessionmaker(self.engine, expire_on_commit=False)
-        Base.metadata.create_all(self.engine)
+        # SPEC B6: only a new, empty database gets tables (at the current schema version). An existing one is
+        # opened as it is, never altered; its version is checked by database.schema.require_current.
+        if not has_tables(self.engine):
+            Base.metadata.create_all(self.engine)
+            initialise_new(self.engine)
 
     @contextmanager
     def session(self) -> Iterator[Session]:

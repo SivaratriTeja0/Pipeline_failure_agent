@@ -11,6 +11,7 @@ The Generic adapter (manual evidence, investigation only) is always available.
 """
 
 import os
+import re
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -34,7 +35,7 @@ from core.config import AuthProviderName, ConfigurationError, Settings, validate
 from core.incidents.dedup import IncidentIndex
 from core.logging_setup import get_logger
 from core.models.base import utcnow
-from core.models.enums import LLMMode
+from core.models.enums import AuditEventType, LLMMode
 from core.models.pipeline import PipelineRegistration
 from core.remediation.audit import AuditLog
 from database.repository import (
@@ -46,12 +47,30 @@ from database.repository import (
     SqlHealingStore,
     SqlPrincipalStore,
 )
+from database.schema import SCHEMA_VERSION, SchemaVersionError, bind_customer, database_label, require_current
 from notifications.notifier import Notifier, build_notifier
 from security.auth import AuthProvider, DemoAuthProvider, PasswordLogin, TokenAuthProvider
 from security.credential_refs import CredentialReferenceError, ReferencePolicy
 from security.url_safety import UnsafeUrlError, check_web_url
 
 _log = get_logger(__name__)
+_CUSTOMER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+DEMO_CUSTOMER = "demo"
+
+
+def deployment_customer(settings: Settings) -> str:
+    """SPEC A8: the one customer this deployment serves. Required outside DEMO_MODE; a DEMO_MODE deployment without
+    one is bound to "demo", so its database can never later be served to a customer."""
+    customer = settings.deployment_customer_id
+    if not customer:
+        if settings.demo_mode:
+            return DEMO_CUSTOMER
+        raise ConfigurationError("DEPLOYMENT_CUSTOMER_ID is required outside DEMO_MODE: the one customer this "
+                                 "deployment serves (SPEC A8)")
+    if not _CUSTOMER_ID.fullmatch(customer):
+        raise ConfigurationError("DEPLOYMENT_CUSTOMER_ID must be 1 to 64 ASCII letters, digits, '.', '_' or '-', "
+                                 "starting with a letter or digit")
+    return customer
 
 FAKE_AIRFLOW_LABEL = "FAKE AIRFLOW (DEMO)"
 
@@ -121,12 +140,15 @@ class AppContainer:
         self.env = e
         self.clock = clock
         self.lock = threading.RLock()  # serializes state-changing operations within this process
+        customer = deployment_customer(settings)  # SPEC A8: checked before the database is opened or created
         self.db = Database(settings.database_url)
+        self._check_deployment(customer)  # SPEC B6 and A8: nothing is written before both checks pass
         self.repo = Repository(self.db)
         self.cards = CardRepository(self.db)
         self.store = SqlHealingStore(self.db)
         self.audit_store = SqlAuditStore(self.db)
         self.audit = AuditLog(self.audit_store, clock=clock)
+        self._record_deployment_bound(customer)
         self.principals = SqlPrincipalStore(self.db)
         # Password sign-in exists only with the token provider; demo auth has fixed principals and no login.
         self.login: PasswordLogin | None = None
@@ -163,6 +185,30 @@ class AppContainer:
         from api.connections import ConnectionManager
 
         self.connections = ConnectionManager(self, resolver=url_resolver, transport=connection_transport)
+
+    def _check_deployment(self, customer: str) -> None:
+        """SPEC B6: the schema version must be this build's; A8: the database must belong to this customer.
+        Either refusal leaves the database exactly as it was. A database's first start binds it."""
+        label = database_label(self.settings.database_url)
+        try:
+            _, bound = require_current(self.db, label)
+        except SchemaVersionError as exc:
+            raise ConfigurationError(str(exc)) from exc
+        if bound and bound != customer:
+            raise ConfigurationError(
+                f"the database {label} belongs to customer {bound!r}, but this deployment is {customer!r} "
+                "(DEPLOYMENT_CUSTOMER_ID). Nothing was changed. Point DATABASE_URL at this customer's own database, "
+                "or correct DEPLOYMENT_CUSTOMER_ID.")
+        if not bound:
+            bind_customer(self.db, customer)
+
+    def _record_deployment_bound(self, customer: str) -> None:
+        """A8: the audit chain names the customer. First event of a new database; appended (never inserted
+        earlier) at the first start of a database upgraded with the README's statements."""
+        if any(e.event_type is AuditEventType.DEPLOYMENT_BOUND for e in self.audit_store.for_incident("deployment")):
+            return
+        self.audit.record(incident_id="deployment", actor="SYSTEM", event_type=AuditEventType.DEPLOYMENT_BOUND,
+                          payload={"customer_id": customer, "schema_version": SCHEMA_VERSION})
 
     def build_orchestrator(self, adapter: PipelineAdapter, backend: RemediationExecutor | None) -> HealingOrchestrator:
         """Every orchestrator shares the one store, audit chain, auth provider and approval rules."""

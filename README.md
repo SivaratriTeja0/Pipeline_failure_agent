@@ -14,7 +14,7 @@ Evidence-driven · human-controlled · security-conscious · auditable · determ
 - **How healing works:** [Remediation classes](#remediation-classes-and-eligibility) · [Action selection](#deterministic-action-selection) · [Recovery scope](#recovery-scope) · [Remediation confidence](#remediation-confidence) · [Approval](#approval-workflow-and-auth-providers) · [Policy and live re-validation](#policy-and-live-re-validation) · [Executor](#executor-write-ahead-and-idempotency) · [Verification](#verification-and-its-limits-state-only) · [Re-investigation](#re-investigation-and-cycle-limit) · [Kill switches](#kill-switches-and-modes)
 - **Security and Airflow setup:** [Security model](#security-model) · [Airflow least-privilege roles](#airflow-least-privilege-roles) · [Validating against a real Airflow](#validating-against-a-real-airflow) · [Generic onboarding](#generic-platform-onboarding)
 - **Using it:** [Guided fix for Ravi](#guided-fix-for-ravi) · [API](#api) · [UI](#ui) · [Demos (hero step by step)](#demos) · [Evaluation](#evaluation)
-- **Setup:** [Installation](#installation) · [Environment variables](#environment-variables) · [Running locally](#running-locally) · [Running tests](#running-tests)
+- **Setup:** [Installation](#installation) · [Environment variables](#environment-variables) · [Running locally](#running-locally) · [Running tests](#running-tests) · [Deployment model](#deployment-model) · [Database schema versions](#database-schema-versions)
 - **Extending and status:** [Adding a new platform](#adding-a-new-platform) · [Limitations](#limitations) · [Roadmap](#roadmap)
 
 ---
@@ -1087,6 +1087,7 @@ All variables are listed in `.env.example` with safe defaults.
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | (empty), (none) | `OPENAI_MODEL` is required whenever the OpenAI provider is used; there is no default model name |
 | `ANTHROPIC_FALLBACKS` | on | `off` disables server-side refusal fallbacks |
 | `WEBHOOK_SECRET` | (empty) | HMAC secret for `/webhooks/failure` |
+| `DEPLOYMENT_CUSTOMER_ID` | (empty) | Required outside DEMO_MODE: the one customer this deployment serves. Recorded in the database; the server refuses a database recorded for another customer ([Deployment model](#deployment-model)) |
 | `SECRETS_ENCRYPTION_KEY` | (empty) | Fernet key for stored connection credentials (`python -m api.cli generate-secrets-key`). Without it only listed `env:` references are accepted |
 | `CREDENTIAL_ENV_READ_NAMES` | (empty) | `env:` names a read credential may reference: exact names or `PREFIX_*` (prefix of at least 4 characters). Server settings are always refused. Keep empty when hosting for a customer |
 | `CREDENTIAL_ENV_WRITE_NAMES` | (empty) | The same, for write credentials. A name may not be on both lists |
@@ -1154,6 +1155,59 @@ pytest tests/eval                             # every Part R scenario, the evalu
 ```
 
 On a laptop, keep the machine awake for the whole suite run: standby or sleep pauses the tests (the per-test timeout counts running time only), and a test that passed its timeout only because the machine slept is reported as `TEST PAUSED`, not as a hang (the note never changes a test's result or the exit code).
+
+## Deployment model
+
+One deployment serves one customer (SPEC A8). Deployments share no database, encryption key, secrets, notification
+channels or principals. A hosted product that serves several customers from one deployment is out of scope.
+
+Within one deployment, users are separated only by role (VIEWER, ENGINEER, APPROVER, ADMIN), not by ownership: every
+principal can see every connection, pipeline and incident of that deployment, and any ENGINEER can use any of its
+connections. Connections, pipelines and incidents have no owner.
+
+- `DEPLOYMENT_CUSTOMER_ID` names the customer. It is required outside DEMO_MODE: 1 to 64 ASCII letters, digits, `.`,
+  `_` or `-`, starting with a letter or digit. The database records it at its first start, and the audit chain
+  records it as `DEPLOYMENT_BOUND`.
+- The server refuses to start on a database recorded for another customer. A DEMO_MODE database without an id is
+  recorded as `demo`, so it can never later be served to a customer. This check prevents mistakes, such as pointing
+  one customer's deployment at another customer's database. It does not prevent attacks: someone with server access
+  can change the database or the environment. The id is used for nothing else.
+- A pipeline belongs to the Airflow connection it was imported from. Importing the same DAG id from another
+  connection (staging and production often share DAG ids) is refused with 409 and changes nothing.
+- Server access cannot be technically excluded. Every principal change, from the API or the CLI, is audited. In
+  particular, an operator of a self-hosted deployment with CLI access can give themselves the APPROVER role and add
+  themselves to approver_ids: that is audited and visible to the customer's admin, but not prevented.
+
+## Database schema versions
+
+The database records its schema version and its customer in a `schema_version` table (SPEC B6). A new, empty
+database is created at the current version. The server, and every `python -m api.cli` command, refuses to work on a
+database at another version, with a message that names both versions and what to do. They never create, alter,
+migrate, empty or delete anything in an existing database. `python -m api.cli db-check` shows the version and the
+customer.
+
+To continue after a refusal, either:
+- start with a new, empty database (point `DATABASE_URL` at it; the old one is kept and nothing in it is migrated), or
+- stop the server, back up the database, run the statements below for each step from the database's version to the
+  current one, and start again. On the first start after an upgrade, the server appends `DEPLOYMENT_BOUND` to the
+  audit chain; earlier events are never rewritten.
+
+The statements work on SQLite and PostgreSQL. Replace `<DEPLOYMENT_CUSTOMER_ID>` with this deployment's id and
+`<NOW>` with the current time in ISO 8601 (for example `2026-10-21T09:00:00+00:00`).
+
+**From version 0 to 1** (a database created before schema versions existed). These statements add only the version
+table and assume the rest of the database matches this build. If the server or `db-check` then reports a database
+error, start with a new database instead.
+
+```sql
+CREATE TABLE schema_version (
+    id INTEGER NOT NULL PRIMARY KEY,
+    version INTEGER NOT NULL,
+    customer_id VARCHAR(64) NOT NULL,
+    created_at VARCHAR(40) NOT NULL
+);
+INSERT INTO schema_version (id, version, customer_id, created_at) VALUES (1, 1, '<DEPLOYMENT_CUSTOMER_ID>', '<NOW>');
+```
 
 ## Adding a new platform
 

@@ -64,7 +64,8 @@ class Demo:
         fake = create_fake_airflow(self.state)
         env = {"DATABASE_URL": "sqlite://", "AUTH_PROVIDER": "token", "HEALING_ENABLED": "true",
                "HEALING_EXECUTION_MODE": "LIVE" if live else "DRY_RUN", "DEMO_MODE": "false" if live else "true",
-               "SECRETS_ENCRYPTION_KEY": SecretStore.generate_key(), "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": ""}
+               "SECRETS_ENCRYPTION_KEY": SecretStore.generate_key(), "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "",
+               "DEPLOYMENT_CUSTOMER_ID": "demo-scenarios"}  # SPEC A8: required outside DEMO_MODE
         if live:  # placeholders only the in-process fake ever receives
             env.update(AIRFLOW_WRITE_USERNAME="fake-writer (DEMO)", AIRFLOW_WRITE_PASSWORD="fake-only (DEMO)")
         read = TestClient(fake, base_url="http://fake-airflow")

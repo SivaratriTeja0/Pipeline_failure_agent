@@ -92,7 +92,8 @@ def build_api(*, live: bool = False, env: dict[str, str] | None = None, scenario
     base = {"DATABASE_URL": pinned or store_backend.database_url(), "HEALING_ENABLED": "true",
             "AUTH_PROVIDER": "demo" if demo_auth else "token",
             "HEALING_EXECUTION_MODE": "LIVE" if live else "DRY_RUN", "DEMO_MODE": "false" if live else "true",
-            "UI_BASE_URL": "https://triage-ui.example.internal"}
+            "UI_BASE_URL": "https://triage-ui.example.internal",
+            "DEPLOYMENT_CUSTOMER_ID": "test-deployment"}  # SPEC A8: required outside DEMO_MODE
     if live:
         base.update(FAKE_WRITE_ENV)
     full_env = {**base, **(env or {})}

@@ -49,6 +49,38 @@ def _install_sdk_guards() -> list[str]:
 GUARDED_SDK_CLIENTS = _install_sdk_guards()
 
 
+# ---------------------------------------------------------------- never the developer's own database
+
+class DeveloperDatabaseInTest(AssertionError):
+    """A test tried to open the repository's own triage.db (the default DATABASE_URL)."""
+
+
+def _install_developer_database_guard() -> str:
+    """3. No test may open the repository's triage.db, the default DATABASE_URL: a test that forgets to set
+    DATABASE_URL fails before the file is touched (it is the developer's own data)."""
+    from pathlib import Path
+
+    from sqlalchemy.engine import make_url
+
+    from database import repository
+
+    forbidden = (Path(__file__).resolve().parents[1] / "triage.db").resolve()
+    original = repository.Database.__init__
+
+    def guarded(self, url, *args, **kwargs):
+        parsed = make_url(repository.engine_url(url))
+        if parsed.get_backend_name() == "sqlite" and parsed.database and parsed.database != ":memory:":
+            if Path(parsed.database).resolve() == forbidden:
+                raise DeveloperDatabaseInTest("a test opened the repository's triage.db; give it its own DATABASE_URL")
+        original(self, url, *args, **kwargs)
+
+    repository.Database.__init__ = guarded
+    return str(forbidden)
+
+
+GUARDED_DEVELOPER_DATABASE = _install_developer_database_guard()
+
+
 # ---------------------------------------------------------------- TEST_STORE (tests/store_backend.py)
 
 import pytest  # noqa: E402

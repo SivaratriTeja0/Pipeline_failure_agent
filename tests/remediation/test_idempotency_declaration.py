@@ -291,7 +291,8 @@ def test_I21_the_demo_clock_cannot_be_used_outside_demo_mode():
     from api.container import AppContainer, DemoClock
     from core.config import Settings
 
-    env = {"DATABASE_URL": "sqlite://", "DEMO_MODE": "false", "AUTH_PROVIDER": "token"}
+    env = {"DATABASE_URL": "sqlite://", "DEMO_MODE": "false", "AUTH_PROVIDER": "token",
+           "DEPLOYMENT_CUSTOMER_ID": "test-deployment"}  # SPEC A8: required outside DEMO_MODE
     with pytest.raises(Exception, match="DEMO CLOCK"):
         AppContainer(Settings.from_env(env), env, clock=DemoClock())
     real = AppContainer(Settings.from_env(env), {**env, "AIRFLOW_API_BASE_URL": "https://airflow.example.com"})

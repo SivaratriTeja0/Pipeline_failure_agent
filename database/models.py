@@ -183,8 +183,8 @@ class AirflowConnectionRow(Base):
 
 
 class AirflowConnectionWebRow(Base):
-    """A connection's browser address when it differs from its API address (Phase 2.4). A table of its own, so
-    databases created before it gain it through create_all without a migration. Shown only as links."""
+    """A connection's browser address when it differs from its API address (Phase 2.4). Shown only as links.
+    (Existing databases are no longer given new tables at startup: SPEC B6, see database/schema.py.)"""
 
     __tablename__ = "airflow_connection_web"
 
@@ -224,3 +224,15 @@ class SolutionCardRow(Base):
     investigation_cycle: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[str] = mapped_column(String(40))
     data: Mapped[dict] = mapped_column(JSON)
+
+
+class SchemaVersionRow(Base):
+    """SPEC B6: one row, the schema version of this database and the customer it belongs to (A8). Created with a
+    new database; never created or altered on an existing one (the README lists the statements for each step)."""
+
+    __tablename__ = "schema_version"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    version: Mapped[int] = mapped_column(Integer)
+    customer_id: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[str] = mapped_column(String(40))

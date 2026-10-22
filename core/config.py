@@ -108,6 +108,7 @@ class Settings(BaseModel):
     llm_max_output_tokens: int = Field(default=4000, gt=0)
     webhook_secret_present: bool = False
     database_url: str = "sqlite:///./triage.db"
+    deployment_customer_id: str = ""  # SPEC A8: required outside DEMO_MODE; checked against the database at startup
     max_log_bytes: int = Field(default=200_000, ge=1)
     max_evidence_bytes: int = Field(default=50_000, ge=1)
     max_llm_input_tokens: int = Field(default=50_000, ge=1)
@@ -164,6 +165,7 @@ class Settings(BaseModel):
             llm_max_output_tokens=_int(e.get("LLM_MAX_OUTPUT_TOKENS"), 4000, "LLM_MAX_OUTPUT_TOKENS"),
             webhook_secret_present=bool(e.get("WEBHOOK_SECRET")),
             database_url=e.get("DATABASE_URL") or "sqlite:///./triage.db",
+            deployment_customer_id=e.get("DEPLOYMENT_CUSTOMER_ID", ""),
             max_log_bytes=_int(e.get("MAX_LOG_BYTES"), 200_000, "MAX_LOG_BYTES"),
             max_evidence_bytes=_int(e.get("MAX_EVIDENCE_BYTES"), 50_000, "MAX_EVIDENCE_BYTES"),
             max_llm_input_tokens=_int(e.get("MAX_LLM_INPUT_TOKENS"), 50_000, "MAX_LLM_INPUT_TOKENS"),

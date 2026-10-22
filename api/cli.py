@@ -27,6 +27,7 @@ from core.config import Settings
 from core.models.enums import PrincipalType, Role
 from core.models.report import UniversalTriageReport
 from database.repository import Database, Repository, SqlCredentialStore, SqlPrincipalStore, redacted
+from database.schema import SchemaVersionError, database_label, require_current
 from database.transfer import TransferError, copy_database, table_counts
 from evaluation.feedback import LABELS
 from security.secret_store import SecretStore
@@ -97,7 +98,8 @@ def main(argv: list[str] | None = None) -> int:
     export = sub.add_parser("export-labelled", help="write human-labelled incidents as JSONL evaluation cases")
     export.add_argument("--out", required=True, type=Path)
     sub.add_parser("generate-secrets-key", help="print a new Fernet key for SECRETS_ENCRYPTION_KEY")
-    sub.add_parser("db-check", help="connect to DATABASE_URL, create missing tables, print row counts")
+    sub.add_parser("db-check", help="connect to DATABASE_URL, check its schema version, print row counts "
+                                    "(never creates or alters tables in an existing database)")
     copy = sub.add_parser("copy-db", help="copy all tables from another database into an empty DATABASE_URL")
     copy.add_argument("--from", dest="source", required=True, help="source URL, e.g. sqlite:///./triage.db")
     args = parser.parse_args(argv)
@@ -126,11 +128,17 @@ def main(argv: list[str] | None = None) -> int:
     db = _open(url, "DATABASE_URL")
     if db is None:
         return 1
+    if args.command == "db-check" and not db.ping():
+        print(f"cannot reach {redacted(url)}", file=sys.stderr)
+        return 1
+    try:  # SPEC B6: every command works only on a database at this build's schema version; nothing is changed
+        version, customer = require_current(db, database_label(url))
+    except SchemaVersionError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 1
     if args.command == "db-check":
-        if not db.ping():
-            print(f"cannot reach {redacted(url)}", file=sys.stderr)
-            return 1
-        print(f"connected: {redacted(url)} ({db.dialect})")
+        print(f"connected: {redacted(url)} ({db.dialect}), schema version {version}, "
+              f"customer {customer or '(not bound yet: bound at the first server start)'}")
         for name, n in table_counts(db).items():
             print(f"  {name:<14} {n}")
         return 0
