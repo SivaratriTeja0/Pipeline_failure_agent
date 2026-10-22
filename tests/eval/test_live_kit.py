@@ -1,4 +1,4 @@
-"""The optional live-test kit: its safety guards and the throwaway DAG's fail-once logic (no Docker needed)."""
+"""The optional live-test kit: the throwaway DAG's fail-once logic (no Docker needed)."""
 
 import importlib.util
 import logging
@@ -8,32 +8,8 @@ from pathlib import Path
 import pytest
 
 from core.evidence.conventions import parse_markers
-from demo.live_test.run_live_hero import Refused, check_environment
 
 REPO = Path(__file__).resolve().parents[2]
-LIVE = {"AIRFLOW_API_BASE_URL": "http://localhost:8080", "AIRFLOW_READ_USERNAME": "triage_reader",
-        "AIRFLOW_READ_PASSWORD": "r", "AIRFLOW_WRITE_USERNAME": "triage_writer", "AIRFLOW_WRITE_PASSWORD": "w",
-        "HEALING_ENABLED": "true", "HEALING_EXECUTION_MODE": "LIVE", "DEMO_MODE": "false", "AUTH_PROVIDER": "token"}
-
-
-def test_live_runner_accepts_only_a_fully_configured_local_live_setup():
-    assert check_environment(LIVE).healing_execution_mode.value == "LIVE"
-
-
-@pytest.mark.parametrize("override", [
-    {"AIRFLOW_API_BASE_URL": "https://airflow.prod.example.com"},
-    {"AIRFLOW_API_BASE_URL": ""},
-    {"AIRFLOW_WRITE_PASSWORD": ""},
-    {"AIRFLOW_WRITE_USERNAME": "triage_reader"},
-    {"HEALING_EXECUTION_MODE": "DRY_RUN"},
-    {"AUTH_PROVIDER": "demo"},
-    {"HEALING_ENABLED": "false"},
-])
-def test_live_runner_refuses_unsafe_or_incomplete_setups(override):
-    with pytest.raises(Refused):
-        check_environment({**LIVE, **override})
-
-
 DAGS = REPO / "demo/live_test/dags"
 
 

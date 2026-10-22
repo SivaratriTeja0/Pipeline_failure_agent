@@ -26,6 +26,8 @@ RUN = "scheduled__2026-10-08T00:00:00+00:00"
 ANSWERS = {t: {"writes": "upsert", "repeat_safe": "yes", "state": "none", "overlap": "not_allowed"}
            for t in ("extract", "load", "publish")}
 PUBLIC_HOST = "https://airflow.ravi.example"
+GUIDED_READER = {"username": "ravi-reader", "password": "reader-password-123"}  # check-no-secrets: allow (deliberate fake test data)
+GUIDED_WRITER = {"username": "ravi-writer", "password": "writer-password-456"}  # check-no-secrets: allow (deliberate fake test data)
 TYPE_ERROR = "TypeError: unsupported operand type(s) for +: 'NoneType' and 'int'"
 AUTH_ERROR = 'psycopg2.OperationalError: FATAL: password authentication failed for user "etl_reader"'
 
@@ -67,13 +69,12 @@ def guided_api(*, live: bool = True, provider=None, scenario: str = "hero_transi
     api.container.connections._transport = api.container.fake_read_http._transport
     base = PUBLIC_HOST if live else "http://fake-airflow"
     created = api.post("/airflow-connections", who="human-engineer", json={
-        "name": "Ravi's Airflow", "base_url": base, "environment": "production",
-        "username": "ravi-reader", "password": "reader-password-123"})  # check-no-secrets: allow (deliberate fake test data)
+        "name": "Ravi's Airflow", "base_url": base, "environment": "production", **GUIDED_READER})
     assert created.status_code == 201, created.text
     cid = created.json()["connection_id"]
     # an ADMIN adds separate write credentials (DRY_RUN still only asks Airflow for a dry-run listing)
     r = api.client.put(f"/airflow-connections/{cid}/write-credentials", headers=api.h("human-admin"),
-                       json={"username": "ravi-writer", "password": "writer-password-456"})  # check-no-secrets: allow (deliberate fake test data)
+                       json=GUIDED_WRITER)
     assert r.status_code == 200, r.text
     dags = api.get(f"/airflow-connections/{cid}/dags").json()["dags"]
     assert {d["pipeline_id"]: d["task_ids"] for d in dags}["sales_etl"] == ["extract", "load", "publish"]
@@ -83,7 +84,19 @@ def guided_api(*, live: bool = True, provider=None, scenario: str = "hero_transi
     reg = api.get("/pipelines/sales_etl").json()
     reg.update(healing_enabled=True, approver_ids=LISTED, allowed_actions=["RETRY_FAILED_TASK", "RETRY_FAILED_DAG_RUN"])
     assert api.post("/pipelines/register", who="human-admin", json=reg).status_code == 201
+    if live:  # SPEC B4: verified only once a pipeline's DAG run can be previewed as the write user
+        checked = api.post(f"/airflow-connections/{cid}/test-write", who="human-admin")
+        assert checked.status_code == 200 and checked.json()["status"] == "verified", checked.text
+    # the only non-GET requests of setup are the write-access check's previews (SPEC B4: dry_run=true, fixed)
+    setup = api.state.mutating_requests()
+    assert all(r.path.endswith("/clearTaskInstances") and r.body.get("dry_run") is True for r in setup), setup
+    api.setup_mutations = len(setup)
     return api, cid
+
+
+def mutating_after_setup(api) -> list:
+    """Non-GET requests sent after guided_api's setup (whose only ones are write-access previews)."""
+    return api.state.mutating_requests()[api.setup_mutations:]
 
 
 def diagnose(api, task: str = "load") -> str:

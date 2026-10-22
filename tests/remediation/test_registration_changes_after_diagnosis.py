@@ -226,16 +226,16 @@ def test_policy_differs_on_exactly_the_seven_f1_digest_fields():
 def _on_live_recheck(h, monkeypatch, change) -> None:
     """Run ``change`` just before the second registration read of an execution: after policy, before the live
     re-check (the executor reads once for policy, once for the live re-check)."""
-    real = h.store.effective_registration
+    real = h.store.current_registration
     calls = {"n": 0}
 
-    def effective(incident):
+    def current(pipeline_id):  # each stage reads the current registration once, then combines it (I22)
         calls["n"] += 1
         if calls["n"] == 2:
             change()
-        return real(incident)
+        return real(pipeline_id)
 
-    monkeypatch.setattr(h.store, "effective_registration", effective)
+    monkeypatch.setattr(h.store, "current_registration", current)
 
 
 @STORES

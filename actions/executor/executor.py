@@ -8,8 +8,10 @@ Single entry point ``execute_approved(remediation_id)``:
 3. write-ahead: atomic compare-and-set NOT_EXECUTED -> QUEUED with action_execution_id,
    idempotency_key = SHA-256(incident_id || plan_hash), approvals consumed - persisted before any
    HTTP call, so a plan executes at most once;
-4. DRY_RUN records what would be cleared and calls nothing mutating; LIVE dispatches once through
-   the platform's RemediationExecutor, never auto-retried;
+4. DRY_RUN records what would be cleared and calls nothing mutating; LIVE re-resolves the connection's write
+   credentials and compares their version and fingerprint with the approval's (SPEC B5, L8: any difference ->
+   BLOCKED, nothing sent, never retried), then dispatches once through the platform's RemediationExecutor, never
+   auto-retried;
 5. an ambiguous outcome is UNCERTAIN and is reconciled by reading state, never resent;
 6. a confirmed dispatch is verified (L9).
 
@@ -26,10 +28,11 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from actions.lifecycle import Lifecycle
-from actions.policy.engine import PolicyContext, PolicyEngine, declared_upstream_relied_on
+from actions.policy.engine import PolicyContext, PolicyDecision, PolicyEngine, declared_upstream_relied_on
 from actions.revalidation.revalidator import LiveStateRevalidator
 from actions.store import HealingStore, StoreError, revalidated
 from actions.verification.verifier import Verifier, VerificationResult
+from actions.write_access import CredentialBinding, WriteAccess, credential_checks, live_credential_problems
 from adapters.base.interfaces import AdapterError, DispatchOutcome, PipelineAdapter, RemediationExecutor
 from core.config import Settings
 from core.logging_setup import get_logger
@@ -81,8 +84,10 @@ class HealingExecutor:
         verifier: Verifier,
         clock: Callable[[], datetime] = utcnow,
         sleep: Callable[[float], None],
+        write_access: WriteAccess | None = None,
     ) -> None:
         self._store = store
+        self._write_access = write_access  # SPEC B5: the plan's own connection's write access (LIVE)
         self._audit = audit
         self._settings = settings
         self._policy = policy
@@ -187,7 +192,10 @@ class HealingExecutor:
 
         if queued.execution_mode is ExecutionMode.DRY_RUN:
             return self._dry_run(queued)
-        return self._dispatch(queued)
+        binding = self._pre_dispatch_check(queued, approval_ids)
+        if isinstance(binding, ExecutionReport):
+            return binding
+        return self._dispatch(queued, binding)
 
     def _prepare(self, plan: RemediationPlan) -> "ExecutionReport | tuple[RemediationPlan, str, list[str]]":
         """Approval, expiry, hash, policy, live re-validation and the write-ahead. Returns a report when the plan
@@ -206,7 +214,8 @@ class HealingExecutor:
         try:
             # I22: the diagnosis-time registration AND the current one must both allow it (a switch turned off later
             # wins); never the diagnosis-time copy alone. Unreadable -> BLOCKED (Rule 7).
-            registration = self._store.effective_registration(incident)
+            current = self._store.current_registration(incident.event.pipeline_id)  # one read (its connection, B5)
+            registration = self._store.effective_registration(incident, current)
             relied = declared_upstream_relied_on(plan, incident.evidence)
         except Exception as exc:
             return self._block(plan, f"pipeline registration unreadable: {type(exc).__name__}: {exc}",
@@ -249,6 +258,11 @@ class HealingExecutor:
                                 halted=self._store.is_halted(), task_id=incident.event.task_id,
                                 relied_declared_upstream=relied)
             decision = self._policy.validate(plan, approvals, registration, ctx, now)
+            # SPEC B5 (LIVE): the counted approvals' write access must still hold, resolved and fingerprinted now
+            counted = [a for a in approvals if a.approval_id in decision.approval_ids]
+            checks = decision.checks + self._credential_checks(registration, current, counted)
+            decision = PolicyDecision(allowed=all(c.passed for c in checks), checks=checks,
+                                      approval_ids=decision.approval_ids)
         except Exception as exc:
             return self._block(plan, f"policy validation error: {type(exc).__name__}: {exc}",
                                AuditEventType.POLICY_BLOCKED)
@@ -263,9 +277,11 @@ class HealingExecutor:
         # ---------------------------------------------------------- L7 live re-validation
         self._life.move(plan.incident_id, IncidentState.REVALIDATING, remediation_id=remediation_id)
         try:  # re-read the registration and the halt flag: either may have changed since policy (I22)
-            registration = self._store.effective_registration(incident)
+            current = self._store.current_registration(incident.event.pipeline_id)
+            registration = self._store.effective_registration(incident, current)
             halted = self._store.is_halted()
             fresh = self._policy.registration_checks(plan, registration, ctx.model_copy(update={"halted": halted}))
+            fresh += self._credential_checks(registration, current, used)  # resolved and fingerprinted again (L7)
         except Exception as exc:
             return self._block(plan, f"pipeline registration unreadable at the live re-check: "
                                      f"{type(exc).__name__}: {exc}", AuditEventType.REVALIDATION_BLOCKED)
@@ -300,6 +316,50 @@ class HealingExecutor:
                                                "changed); nothing was dispatched by this call")
         return queued, key, decision.approval_ids
 
+    def _credential_checks(self, registration: Any, current: Any, approvals: list[ApprovalRecord]) -> list:
+        """``registration`` is the effective one (its connection is the diagnosis-time connection, I22)."""
+        return credential_checks(self._settings, self._write_access,
+                                 diagnosis_connection=registration.connection_id,
+                                 current_connection=current.connection_id if current is not None else None,
+                                 approvals=approvals)
+
+    def _pre_dispatch_check(self, plan: RemediationPlan,
+                            approval_ids: list[str]) -> "CredentialBinding | None | ExecutionReport":
+        """SPEC B5, L8: after the write-ahead and immediately before the first request to Airflow, resolve the
+        connection's write credentials again and compare version and fingerprint with the consumed approvals. Any
+        difference, or any failure, is BLOCKED: nothing is sent, and the write-ahead record stays, so the plan can
+        never be retried."""
+        try:
+            incident = self._store.get_incident(plan.incident_id)
+            current = self._store.current_registration(incident.event.pipeline_id)
+            diagnosed = self._store.effective_registration(incident, current)
+            consumed = [a for a in self._store.approvals_for(plan.remediation_id) if a.approval_id in approval_ids]
+            binding, problems = live_credential_problems(
+                self._settings, self._write_access, diagnosis_connection=diagnosed.connection_id,
+                current_connection=current.connection_id if current is not None else None, approvals=consumed,
+                probe=False)
+            if not consumed:
+                problems = [*problems, "the consumed approvals could not be read"]
+        except Exception as exc:  # Rule 7
+            binding, problems = None, [f"pre-dispatch credential check failed ({type(exc).__name__})"]
+        if not problems:
+            return binding
+        reason = "pre-dispatch credential check: " + "; ".join(problems) + "; nothing was sent"
+        _log.warning("execution_blocked", extra={"remediation_id": plan.remediation_id, "reason": reason})
+        try:
+            plan = self._save(plan, execution_status=ExecutionStatus.BLOCKED, block_reason=reason,
+                              execution_completed_at=self._clock())
+        except Exception:
+            _log.error("queued_plan_left_for_reconciliation", extra={"remediation_id": plan.remediation_id})
+        self._record_quietly(plan, AuditEventType.EXECUTION_BLOCKED,
+                             {"reason": reason, "stage": "pre_dispatch", "nothing_sent": True})
+        try:
+            self._life.move_if_legal(plan.incident_id, IncidentState.BLOCKED, reason=reason,
+                                     remediation_id=plan.remediation_id)
+        except Exception:
+            _log.error("incident_state_unrecorded", extra={"remediation_id": plan.remediation_id})
+        return ExecutionReport(remediation_id=plan.remediation_id, outcome="BLOCKED", detail=reason, plan=plan)
+
     def _refuse_moved_on(self, plan: RemediationPlan, reason: str) -> ExecutionReport:
         """This call does nothing because the persisted plan moved on. Audited; the plan is not touched."""
         _log.warning("execution_refused_plan_moved_on", extra={"remediation_id": plan.remediation_id})
@@ -330,7 +390,7 @@ class HealingExecutor:
 
     # ------------------------------------------------------------------ LIVE
 
-    def _dispatch(self, plan: RemediationPlan) -> ExecutionReport:
+    def _dispatch(self, plan: RemediationPlan, binding: CredentialBinding | None = None) -> ExecutionReport:
         plan = self._save(plan, execution_status=ExecutionStatus.RUNNING, execution_started_at=self._clock())
         try:
             outcome = self._backend.dispatch(plan)
@@ -347,6 +407,12 @@ class HealingExecutor:
                             remediation_id=plan.remediation_id)
             return self.reconcile(plan.remediation_id)
         if not outcome.accepted:
+            if outcome.credentials_rejected is not None and self._write_access is not None:
+                try:  # SPEC B5: the connection's write access is no longer verified
+                    self._write_access.credentials_rejected(outcome.credentials_rejected)
+                except Exception as exc:
+                    _log.error("write_access_reset_failed", extra={"remediation_id": plan.remediation_id,
+                                                                   "error": type(exc).__name__})
             if not outcome.sent:
                 plan = self._save(plan, execution_status=ExecutionStatus.BLOCKED, execution_result=result,
                                   block_reason=f"nothing was cleared: {outcome.detail}",
@@ -370,7 +436,10 @@ class HealingExecutor:
         self._life.record(plan.incident_id, AuditEventType.EXECUTION_DISPATCHED,
                           {"action_execution_id": plan.action_execution_id,
                            "cleared": [t.model_dump() for t in outcome.cleared],
-                           "listing_matches_plan": outcome.listing_matches_plan},
+                           "listing_matches_plan": outcome.listing_matches_plan,
+                           # SPEC B4 attribution: which connection and credential version (never the fingerprint)
+                           **({"connection_id": binding.connection_id,
+                               "credential_version": binding.credential_version} if binding else {})},
                           remediation_id=plan.remediation_id)
         self._life.move(plan.incident_id, IncidentState.VERIFYING, reason="dispatch confirmed",
                         remediation_id=plan.remediation_id)

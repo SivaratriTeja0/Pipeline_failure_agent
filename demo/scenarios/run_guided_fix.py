@@ -66,8 +66,6 @@ class Demo:
                "HEALING_EXECUTION_MODE": "LIVE" if live else "DRY_RUN", "DEMO_MODE": "false" if live else "true",
                "SECRETS_ENCRYPTION_KEY": SecretStore.generate_key(), "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "",
                "DEPLOYMENT_CUSTOMER_ID": "demo-scenarios"}  # SPEC A8: required outside DEMO_MODE
-        if live:  # placeholders only the in-process fake ever receives
-            env.update(AIRFLOW_WRITE_USERNAME="fake-writer (DEMO)", AIRFLOW_WRITE_PASSWORD="fake-only (DEMO)")
         read = TestClient(fake, base_url="http://fake-airflow")
         self.container = AppContainer(
             Settings.from_env(env), env, clock=self.clock, sleep=self.clock.sleep,
@@ -109,6 +107,9 @@ class Demo:
         reg.update(healing_enabled=True, approver_ids=["alice"],
                    allowed_actions=["RETRY_FAILED_TASK", "RETRY_FAILED_DAG_RUN"])
         self.call("POST", "/pipelines/register", "root", reg)
+        if self.live:  # SPEC B4: one dry-run preview as the write user, now that a DAG run can be previewed
+            check = self.call("POST", f"/airflow-connections/{cid}/test-write", "root")
+            self.say(f"  write access: {check['status']} ({check['detail']})")
         runs = self.call("GET", f"/airflow-connections/{cid}/failed-runs")
         for run in runs["items"]:
             self.say(f"  failed run {run['dag_run_id']}: tasks {run['failed_tasks']}, incident exists "

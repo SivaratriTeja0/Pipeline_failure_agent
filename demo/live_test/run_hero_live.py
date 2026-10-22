@@ -40,6 +40,7 @@ Only the local Airflow on 127.0.0.1 is ever contacted. Nothing here talks to a s
 """
 
 import argparse
+import base64
 import getpass
 import json
 import os
@@ -317,14 +318,14 @@ class Agent:
     def start(self) -> None:
         run(["docker", "rm", "-f", self.name], check=False)
         # KIT_* variables are what the connection's env: references name (SPEC B4: listed exactly, per purpose).
-        # AIRFLOW_WRITE_* is set only for the current LIVE startup guard; no reference names it.
+        # No AIRFLOW_WRITE_*: LIVE refuses it (SPEC B5); write access is the connection's own. LIVE needs a valid
+        # SECRETS_ENCRYPTION_KEY (it keys the credential fingerprint): a fresh one per run, never written anywhere.
         if self.airflow_tokens:
-            env = {"KIT_READ_TOKEN": self.airflow_tokens[0], "KIT_WRITE_TOKEN": self.airflow_tokens[1],
-                   "AIRFLOW_WRITE_TOKEN": self.airflow_tokens[1]}
+            env = {"KIT_READ_TOKEN": self.airflow_tokens[0], "KIT_WRITE_TOKEN": self.airflow_tokens[1]}
         else:
             env = {"KIT_READ_USERNAME": self.reader[0], "KIT_READ_PASSWORD": self.reader[1],
-                   "KIT_WRITE_USERNAME": self.writer[0], "KIT_WRITE_PASSWORD": self.writer[1],
-                   "AIRFLOW_WRITE_USERNAME": self.writer[0], "AIRFLOW_WRITE_PASSWORD": self.writer[1]}
+                   "KIT_WRITE_USERNAME": self.writer[0], "KIT_WRITE_PASSWORD": self.writer[1]}
+        env["SECRETS_ENCRYPTION_KEY"] = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii")
         fixed = self.fixed_env()
         args = ["docker", "run", "-d", "--rm", "--name", self.name, "--network", self.network,
                 "-p", "127.0.0.1:8100:8000"]

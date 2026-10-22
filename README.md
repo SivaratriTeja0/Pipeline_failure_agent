@@ -533,7 +533,7 @@ After a LIVE dispatch the verifier polls with the read client every `VERIFY_POLL
 |---|---|---|
 | `HEALING_ENABLED` | `false` | Global: nothing executes |
 | pipeline `healing_enabled` | `false` | Per pipeline; enabling it requires a HUMAN ADMIN |
-| `HEALING_EXECUTION_MODE` | `DRY_RUN` | `LIVE` dispatches; it requires `HEALING_ENABLED=true`, write credentials, `DEMO_MODE=false` and token auth |
+| `HEALING_EXECUTION_MODE` | `DRY_RUN` | `LIVE` dispatches; it requires `HEALING_ENABLED=true`, `DEMO_MODE=false`, token auth and a valid `SECRETS_ENCRYPTION_KEY`, and is refused while any `AIRFLOW_WRITE_*` is set: in LIVE, write access comes only from each connection's own write credentials ([Write access in LIVE](#write-access-in-live)) |
 | `POST /admin/healing/halt` | (not set) | ADMIN only: blocks every pending plan immediately; the flag persists in the database |
 
 Real execution requires all three switches to be changed deliberately. Startup fails fast on unsafe combinations.
@@ -574,15 +574,51 @@ A real (billed) LLM is never used by accident:
 
 ## Airflow least-privilege roles
 
-| Client | Env vars | Airflow role |
+| Client | Credentials | Airflow role |
 |---|---|---|
-| `AirflowReadClient` | `AIRFLOW_READ_*` | **Viewer**, which is read-only |
-| `AirflowActionClient` (Airflow 3.x) | `AIRFLOW_WRITE_TOKEN` | With the default SimpleAuthManager the narrowest role that can clear is **user** (viewer gets 403). It can also trigger runs and delete DAG runs (verified). For production use the FAB auth manager with a custom per-DAG role. |
-| `AirflowActionClient` | `AIRFLOW_WRITE_*` | A dedicated role (e.g. `TriageClear`) for clearing task instances: `can_edit` on DAGs, DAG Runs and Task Instances, plus `can_read` on DAGs, DAG Runs, Task Instances and Task Logs. Airflow 2.10 maps the clear endpoint to edit on both DAG Runs and Task Instances (verified on 2.10.5), and it has no narrower clear-only permission. That role could also change run or task state through other endpoints, so the action client refuses every request except `POST .../clearTaskInstances`. Scope it to the DAGs you onboard where possible. **Never Admin.** |
+| `AirflowReadClient` | the connection's read credentials (or `AIRFLOW_READ_*` for the env-configured Airflow) | **Viewer**, which is read-only |
+| `AirflowActionClient` (Airflow 3.x) | the connection's write credentials (a token) | With the default SimpleAuthManager the narrowest role that can clear is **user** (viewer gets 403). It can also trigger runs and delete DAG runs (verified). For production use the FAB auth manager with a custom per-DAG role. |
+| `AirflowActionClient` | the connection's write credentials, saved by a HUMAN ADMIN (`AIRFLOW_WRITE_*` only in DRY_RUN and DEMO_MODE) | A dedicated role (e.g. `TriageClear`) for clearing task instances: `can_edit` on DAGs, DAG Runs and Task Instances, plus `can_read` on DAGs, DAG Runs, Task Instances and Task Logs. Airflow 2.10 maps the clear endpoint to edit on both DAG Runs and Task Instances (verified on 2.10.5), and it has no narrower clear-only permission. That role could also change run or task state through other endpoints, so the action client refuses every request except `POST .../clearTaskInstances`. Scope it to the DAGs you onboard where possible. **Never Admin.** |
 
 > **The write role is broader than the agent uses, on both Airflow lines** (live permission probe, [docs/airflow_compat.md](docs/airflow_compat.md#permission-names-and-the-permission-probe)): with the write credentials Airflow 2.10.5 also allows pausing DAGs and marking task or run states; Airflow 3.3.2's `user` role also allows triggering runs and deleting DAG runs. Variables, Connections and Pools are denied on both. The agent's action client refuses everything except `POST …/clearTaskInstances` (verified live: it was the write user's only request), but anyone holding the credentials could do more. Narrow it with DAG-level permissions for the onboarded DAGs only, and keep the credentials in the agent's secret store.
 
 **Checked when you save write access.** The write account must be a different account from the read account: Connect Airflow refuses write credentials with the same token or username (case ignored), and an `env:` reference that is not set on the server. In LIVE, saving write access (or pressing **Test write access**) asks Airflow, as the write user, for one `clearTaskInstances` preview with `dry_run=true` (fixed in code) for the latest run of an imported pipeline. Airflow only lists what it would clear. A 401 or 403 refuses the save with the reason; no imported pipeline, no run or Airflow unreachable saves it marked "not verified". In DRY_RUN nothing but GET is sent, so write access is saved as "not verified in DRY_RUN".
+
+### Write access in LIVE
+
+In LIVE, healing runs only for a pipeline imported through Connect Airflow, with the write credentials a HUMAN ADMIN
+of the customer saved for that pipeline's connection (SPEC A8, B5). The operator's `AIRFLOW_WRITE_*` variables are
+never used in LIVE, and LIVE refuses to start while any of them is set. A pipeline registered without a connection
+(the env-configured Airflow) has no executor in LIVE: it can still be investigated with `AIRFLOW_READ_*`.
+
+- **Credential version.** Each connection has a credential version, generated by the server. Replacing the read
+  credentials (`PUT /airflow-connections/{id}/read-credentials`, ENGINEER or ADMIN), or replacing or removing the
+  write credentials (`PUT` or `DELETE /airflow-connections/{id}/write-credentials`, HUMAN ADMIN), gives the connection
+  a new version. It is audited (`AIRFLOW_CREDENTIALS_REPLACED`, `AIRFLOW_CREDENTIALS_REMOVED`) with who, the
+  connection, which credential, and the old and new version, never a credential. Every unexecuted plan of the
+  connection's pipelines is then BLOCKED ("Airflow credentials changed"), so the run is diagnosed again; plans already
+  queued, running or uncertain are left to the executor. The base URL and API version never change: another Airflow
+  is a new connection. New credentials are used for the next request without a restart.
+- **Verified write access.** **Test write access** (and saving write access) sends Airflow one dry-run preview as the
+  write user, at most `WRITE_CHECKS_PER_HOUR` times per connection per hour (more get 429); every attempt is audited
+  (`WRITE_ACCESS_CHECKED`). A success is "verified" only while all four still hold: the same credential version, the
+  same credential values (a keyed fingerprint, below), the server in LIVE, and less than
+  `WRITE_CHECK_MAX_AGE_HOURS` since the check. Connect Airflow shows the status and the reason.
+- **Fingerprint.** The server keeps an HMAC-SHA256 of the resolved username, password and token, under a key derived
+  from `SECRETS_ENCRYPTION_KEY`, so an `env:` reference whose value changed on the server is noticed. It is never
+  shown, logged or returned, and it cannot be used to recover a credential.
+- **Bound to the approval.** An approval records the connection, its credential version and the fingerprint, from
+  the server (the same fields in a request body are ignored and logged as suspicious). Approval is refused, and
+  policy, the live re-check and the check immediately before dispatch block, when the pipeline is now on another
+  connection, there is no write access, it is not verified, the credentials were replaced or their value changed
+  ("credential value changed"), a reference is no longer allowed or not set, the ciphertext cannot be decrypted, or
+  Airflow is unreachable. Nothing is sent to Airflow in any of these cases, and a plan blocked just before dispatch is
+  never retried.
+- **Rejected at execution.** A 401 or 403 on the executor's pre-flight dry-run blocks the plan ("write credentials
+  rejected by Airflow (401)"), clears nothing, and returns the connection to "not verified".
+- **Attribution.** Airflow's own logs show every clear as done by the write account. Who approved it is in the
+  agent's audit log only (`APPROVAL_GRANTED`, `EXECUTION_DISPATCHED` name the approver(s), the connection and the
+  credential version). Use a dedicated write account for the agent and no one else.
 
 The REST API must allow the auth backend you use. On 2.x: `AIRFLOW__API__AUTH_BACKENDS=airflow.api.auth.backend.basic_auth` (or a token backend). On 3.x the REST API accepts only a JWT from `POST /auth/token` (24 h by default). The agent never calls that endpoint (it is a POST and the read client is GET-only), so supply the tokens through `env:` references and renew them before they expire. The exact permission names vary between Airflow versions; check them against your version's access-control documentation. The live-test kit creates both users this way (`demo/live_test/setup_users.sh`).
 
@@ -624,7 +660,7 @@ The runner (`demo/live_test/run_hero_live.py`):
 
 **Permission probe.** A one-time probe with the write credentials ran on 2026-10-12. Its results are in `demo/live_test/results/permission_probe_2026-10-12.json` and summarised under [Airflow least-privilege roles](#airflow-least-privilege-roles). The code that performed it was removed afterwards, because SPEC L2 forbids code that pauses DAGs, triggers or deletes runs, marks states or sets Variables/Connections anywhere in the repository. To repeat it, follow the manual checklist in [docs/airflow_compat.md](docs/airflow_compat.md#repeating-the-permission-probe-by-hand).
 
-The older interactive kit (`python -m demo.live_test.run_live_hero <dag_run_id>`, where you approve by typing the plan-hash prefix) still works against the 2.10.5 compose file. The DAGs now start on their own, so there is no need to trigger them.
+The older interactive kit (`demo.live_test.run_live_hero`) was removed: it approved with the operator's `AIRFLOW_WRITE_*` credentials, which LIVE now refuses ([Write access in LIVE](#write-access-in-live)). `run_hero_live.py` covers the same run through a connection.
 
 ## Generic platform onboarding
 
@@ -682,8 +718,9 @@ customer then types the credentials, which are stored encrypted.
 - A reference is checked when it is saved and again when it is used. One that is no longer listed, or whose
   variable is not set, is refused with the variable's name (never its value), and nothing is sent to Airflow.
 
-Write credentials are separate and optional, and only a HUMAN ADMIN can set them
-(`PUT /airflow-connections/{id}/write-credentials`). Connecting read access never enables healing.
+Write credentials are separate and optional, and only a HUMAN ADMIN can set, replace or remove them
+(`PUT` or `DELETE /airflow-connections/{id}/write-credentials`). Connecting read access never enables healing. See
+[Write access in LIVE](#write-access-in-live).
 
 **URL safety (the server fetches user-supplied URLs).**
 - Only http and https; the URL may carry no credentials, query or fragment.
@@ -909,7 +946,9 @@ Run with `uvicorn api.main:app`. All endpoints except `/health` require authenti
 | `GET /metrics` | any; Prometheus text format (counts and durations only: no incident text, evidence or identities) |
 | `POST /admin/healing/halt` | HUMAN ADMIN |
 | `POST /airflow-connections`, `POST /airflow-connections/{id}/test`, `POST /airflow-connections/{id}/pipelines` | ENGINEER or ADMIN (credentials sealed; never returned) |
-| `PUT /airflow-connections/{id}/write-credentials` | HUMAN ADMIN |
+| `PUT /airflow-connections/{id}/write-credentials`, `DELETE /airflow-connections/{id}/write-credentials` | HUMAN ADMIN; a new credential version, unexecuted plans of the connection BLOCKED |
+| `PUT /airflow-connections/{id}/read-credentials` | ENGINEER or ADMIN; credentials only (never the URL or API version); a new credential version, unexecuted plans BLOCKED |
+| `POST /airflow-connections/{id}/test-write` | HUMAN ADMIN; LIVE only sends one dry-run preview; at most `WRITE_CHECKS_PER_HOUR` per connection (429 beyond) |
 | `GET /airflow-connections`, `GET /airflow-connections/{id}/dags`, `GET /airflow-connections/{id}/failed-runs` | any (failed runs rate-limited) |
 | `POST /triage` with `airflow_ref` (Diagnose) | ENGINEER or ADMIN; the failure is built server-side, read-only |
 | `GET /incidents/{id}/solution`, `GET /incidents/{id}/progress` | any |
@@ -1077,7 +1116,7 @@ All variables are listed in `.env.example` with safe defaults.
 | `RECONCILE_ATTEMPTS`, `RECONCILE_INTERVAL_SECONDS` | `3`, `5` | Reconciliation after an uncertain dispatch |
 | `AIRFLOW_API_BASE_URL`, `AIRFLOW_API_VERSION` | (empty), `v1` | Real Airflow: `v1` for Airflow 2.x, `v2` for Airflow 3.x (token auth only); both verified live, see [docs/airflow_compat.md](docs/airflow_compat.md) |
 | `AIRFLOW_READ_USERNAME/PASSWORD/TOKEN` | (empty) | Read client (Viewer) |
-| `AIRFLOW_WRITE_USERNAME/PASSWORD/TOKEN` | (empty) | Action client (clear only); required for LIVE |
+| `AIRFLOW_WRITE_USERNAME/PASSWORD/TOKEN` | (empty) | Action client for the env-configured Airflow, DRY_RUN and DEMO_MODE only. LIVE refuses to start while any is set: it uses each connection's own write credentials |
 | `LLM_PROVIDER` | `auto` | `auto`: Anthropic if `ANTHROPIC_API_KEY` is set, else OpenAI if `OPENAI_API_KEY` is set, else MOCK. `anthropic` / `openai` force one (startup fails if its key is missing) |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | (empty), `claude-opus-5-5` | No key, or no `ALLOW_LIVE_LLM=true`, means `llm_mode=MOCK` |
 | `ALLOW_LIVE_LLM` | `false` | Explicit opt-in for real (billed) LLM calls; see [Cost guardrails](#cost-guardrails) |
@@ -1088,7 +1127,9 @@ All variables are listed in `.env.example` with safe defaults.
 | `ANTHROPIC_FALLBACKS` | on | `off` disables server-side refusal fallbacks |
 | `WEBHOOK_SECRET` | (empty) | HMAC secret for `/webhooks/failure` |
 | `DEPLOYMENT_CUSTOMER_ID` | (empty) | Required outside DEMO_MODE: the one customer this deployment serves. Recorded in the database; the server refuses a database recorded for another customer ([Deployment model](#deployment-model)) |
-| `SECRETS_ENCRYPTION_KEY` | (empty) | Fernet key for stored connection credentials (`python -m api.cli generate-secrets-key`). Without it only listed `env:` references are accepted |
+| `SECRETS_ENCRYPTION_KEY` | (empty) | Fernet key for stored connection credentials (`python -m api.cli generate-secrets-key`); it also keys the credential fingerprint. Required in LIVE. Without it only listed `env:` references are accepted |
+| `WRITE_CHECKS_PER_HOUR` | `6` | Write-access checks per connection per hour (LIVE); more get HTTP 429 and send nothing |
+| `WRITE_CHECK_MAX_AGE_HOURS` | `24` | A verified write-access check counts this long |
 | `CREDENTIAL_ENV_READ_NAMES` | (empty) | `env:` names a read credential may reference: exact names or `PREFIX_*` (prefix of at least 4 characters). Server settings are always refused. Keep empty when hosting for a customer |
 | `CREDENTIAL_ENV_WRITE_NAMES` | (empty) | The same, for write credentials. A name may not be on both lists |
 | `AIRFLOW_ALLOWED_HOSTS` | (empty) | Comma-separated hosts that may resolve to private addresses (loopback also needs DEMO_MODE) |
@@ -1207,6 +1248,18 @@ CREATE TABLE schema_version (
     created_at VARCHAR(40) NOT NULL
 );
 INSERT INTO schema_version (id, version, customer_id, created_at) VALUES (1, 1, '<DEPLOYMENT_CUSTOMER_ID>', '<NOW>');
+```
+
+**From version 1 to 2** (credential versions and write-access checks of Airflow connections, SPEC B4). Connections
+stored before this step start at credential version 0 with write access not verified: in LIVE, press **Test write
+access** on each connection before approving a plan.
+
+```sql
+CREATE TABLE airflow_connection_credentials (
+    connection_id VARCHAR(32) NOT NULL PRIMARY KEY,
+    data JSON NOT NULL
+);
+UPDATE schema_version SET version = 2 WHERE id = 1;
 ```
 
 ## Adding a new platform

@@ -192,6 +192,16 @@ class AirflowConnectionWebRow(Base):
     web_url: Mapped[str] = mapped_column(String(2048))
 
 
+class AirflowConnectionCredentialRow(Base):
+    """A connection's credential version and its last write-access check (SPEC B4, B5; schema version 2). The data
+    holds no credential: the version is a counter and the check keeps a keyed fingerprint, never shown."""
+
+    __tablename__ = "airflow_connection_credentials"
+
+    connection_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    data: Mapped[dict] = mapped_column(JSON)
+
+
 class IdempotencyDeclarationRow(Base):
     """The current owner idempotency declaration of one task (SPEC F1). Its history (declare, re-confirm, revoke)
     is in the hash-chained audit log; this row is the state that rerun safety reads when it is used."""

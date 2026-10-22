@@ -134,6 +134,8 @@ class DispatchOutcome(BaseModel):
     ``sent``: False only when the mutating request certainly never reached the platform.
     ``preflight``: the platform's own non-mutating listing of what the action would touch.
     ``listing_matches_plan``: whether the platform's listing equals the approved enumerated set.
+    ``credentials_rejected``: the status (401 or 403) when the platform refused the write credentials on the
+    non-mutating pre-flight; nothing was cleared.
     """
 
     accepted: bool
@@ -144,6 +146,8 @@ class DispatchOutcome(BaseModel):
     listing_matches_plan: bool | None = None
     detail: str = ""
     raw_response: dict[str, Any] | None = None
+    # The platform refused the write credentials (401 or 403) before anything was cleared (SPEC B5)
+    credentials_rejected: int | None = None
 
 
 class RemediationExecutor(ABC):

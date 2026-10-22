@@ -3,6 +3,7 @@
 import pytest
 
 from core.config import AuthProviderName, ConfigurationError, ExecutionMode, Settings, validate_startup
+from security.secret_store import SecretStore
 
 
 def test_safe_defaults():
@@ -20,8 +21,7 @@ LIVE_OK = {
     "HEALING_ENABLED": "true",
     "DEMO_MODE": "false",
     "AUTH_PROVIDER": "token",
-    "AIRFLOW_WRITE_USERNAME": "w",
-    "AIRFLOW_WRITE_PASSWORD": "p",
+    "SECRETS_ENCRYPTION_KEY": SecretStore.generate_key(),  # SPEC B5: LIVE needs a valid key, no AIRFLOW_WRITE_*
 }
 
 
@@ -37,7 +37,8 @@ def test_live_with_everything_deliberately_set_is_accepted():
         ({"AUTH_PROVIDER": "demo"}, "AUTH_PROVIDER=demo"),
         ({"HEALING_ENABLED": "false"}, "HEALING_ENABLED"),
         ({"DEMO_MODE": "true"}, "DEMO_MODE"),
-        ({"AIRFLOW_WRITE_PASSWORD": ""}, "AIRFLOW_WRITE"),
+        ({"AIRFLOW_WRITE_PASSWORD": "p"}, "AIRFLOW_WRITE_"),  # SPEC B5: refused in LIVE (was: required)
+        ({"SECRETS_ENCRYPTION_KEY": ""}, "SECRETS_ENCRYPTION_KEY"),
     ],
 )
 def test_live_refuses_unsafe_combinations(override, msg):

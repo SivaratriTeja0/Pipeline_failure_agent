@@ -92,6 +92,7 @@ def make_version_zero_with_history(url: str) -> list[dict]:
     before = [e.model_dump(mode="json") for e in SqlAuditStore(db).all()]
     with db.engine.begin() as conn:
         conn.execute(text("DROP TABLE schema_version"))
+        conn.execute(text("DROP TABLE airflow_connection_credentials"))  # added in schema version 2
     db.engine.dispose()
     return before
 
@@ -259,13 +260,16 @@ def readme_upgrade_statements(from_version: int, customer_id: str) -> list[str]:
 
 
 def test_the_readme_statements_upgrade_a_version_zero_database_and_deployment_bound_is_appended(tmp_path):
+    from database.schema import SCHEMA_VERSION
+
     url = reopenable_url(tmp_path)
     before = make_version_zero_with_history(url)
     db = Database(url)  # an existing database: opened as it is, nothing created
     store_backend.track(db)
     with db.engine.begin() as conn:
-        for statement in readme_upgrade_statements(0, "acme"):
-            conn.execute(text(statement))
+        for step in range(SCHEMA_VERSION):  # every step, in order
+            for statement in readme_upgrade_statements(step, "acme"):
+                conn.execute(text(statement))
     db.engine.dispose()
 
     container = start(url, DEPLOYMENT_CUSTOMER_ID="acme")
@@ -273,6 +277,33 @@ def test_the_readme_statements_upgrade_a_version_zero_database_and_deployment_bo
     assert events[: len(before)] == before  # earlier events are never rewritten
     assert events[len(before)]["event_type"] == "DEPLOYMENT_BOUND" and len(events) == len(before) + 1
     assert verify_audit_chain(container.audit_store.all()).valid
+
+
+def test_a_version_1_database_is_refused_and_the_readme_step_to_2_upgrades_it(tmp_path):
+    """Schema version 2 added the connections' credential versions and write-access checks (SPEC B4)."""
+    from database.schema import SCHEMA_VERSION
+
+    url = reopenable_url(tmp_path)
+    make_version_zero_with_history(url)
+    db = Database(url)
+    store_backend.track(db)
+    with db.engine.begin() as conn:
+        for statement in readme_upgrade_statements(0, "acme"):
+            conn.execute(text(statement))
+    db.engine.dispose()
+    before = snapshot(url, tmp_path)
+    with pytest.raises(ConfigurationError) as err:
+        start(url, DEPLOYMENT_CUSTOMER_ID="acme")
+    assert "schema version 1" in str(err.value) and f"needs version {SCHEMA_VERSION}" in str(err.value)
+    assert snapshot(url, tmp_path) == before
+    db = Database(url)
+    store_backend.track(db)
+    with db.engine.begin() as conn:
+        for statement in readme_upgrade_statements(1, "acme"):
+            conn.execute(text(statement))
+    db.engine.dispose()
+    container = start(url, DEPLOYMENT_CUSTOMER_ID="acme")
+    assert container.connections.repo.credential_state("conn-000000000001").credential_version == 0
 
 
 def test_opening_an_existing_database_never_creates_tables(tmp_path):
@@ -358,6 +389,7 @@ def test_the_readme_states_role_only_separation_and_the_operator_limit():
             ) in readme
     assert "DEPLOYMENT_CUSTOMER_ID" in readme
     json.dumps(readme_upgrade_statements(0, "acme"))  # the documented statements parse
+    json.dumps(readme_upgrade_statements(1, "acme"))
 
 
 def test_no_test_can_open_the_repositorys_own_database():

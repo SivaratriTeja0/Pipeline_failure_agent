@@ -21,7 +21,7 @@ from core.remediation.solution_card import MAX_STEPS, TEST_RUN_STEP, build_solut
 from core.config import ExecutionMode
 from core.taxonomy.categories import FailureCategory
 from demo.fake_airflow.state import simulate_test_run
-from tests.integration.test_guided_fix import AUTH_ERROR, TYPE_ERROR, card_of, concluded, diagnose, guided_api, set_error
+from tests.integration.test_guided_fix import mutating_after_setup, AUTH_ERROR, TYPE_ERROR, card_of, concluded, diagnose, guided_api, set_error
 
 FIX_NOTE = {"note": "guarded None amounts"}
 
@@ -88,7 +88,7 @@ def test_recheck_with_no_newer_run_says_so_and_changes_nothing():
         assert check["summary"].startswith("Not confirmed yet: No run of load newer than the failure")
         assert response["incident_state"] == "AWAITING_FIX_CONFIRMATION" and response["plan_id"] is None
     assert api.get(f"/incidents/{incident_id}/remediation").json()["plans"] == []
-    assert api.state.mutating_requests() == []
+    assert mutating_after_setup(api) == []
     rechecks = [e for e in audit_kinds(api, incident_id) if e.event_type is AuditEventType.RECHECK_COMPLETED]
     assert len(rechecks) == 2 and all(e.payload["found"].startswith("No run of load") for e in rechecks)
     progress = api.get(f"/incidents/{incident_id}/progress").json()
@@ -109,7 +109,7 @@ def test_recheck_with_a_later_successful_run_proposes_a_rerun_that_still_needs_a
     assert response["incident_state"] == "AWAITING_APPROVAL" and response["plan_id"]
     plan = api.get(f"/remediation/{response['plan_id']}").json()["plan"]
     assert plan["approval_status"] == "PENDING" and plan["execution_status"] == "NOT_EXECUTED"
-    assert plan["executed"] is False and api.state.mutating_requests() == []
+    assert plan["executed"] is False and mutating_after_setup(api) == []
 
 
 def test_a_successful_run_from_before_the_failure_is_not_proof():
@@ -183,7 +183,7 @@ def test_auto_recheck_only_reads_within_its_window_and_never_executes():
     assert confirmed[0]["verdict"] == "CONFIRMED" and confirmed[0]["incident_state"] == "AWAITING_APPROVAL"
     plans = api.get(f"/incidents/{incident_id}/remediation").json()["plans"]
     assert len(plans) == 1 and plans[0]["plan"]["approval_status"] == "PENDING"
-    assert api.state.mutating_requests() == []
+    assert mutating_after_setup(api) == []
     assert not any(e.event_type is AuditEventType.APPROVAL_GRANTED for e in audit_kinds(api, incident_id))
     assert sweeper.sweep_once() == []  # nothing is awaiting confirmation any more
 

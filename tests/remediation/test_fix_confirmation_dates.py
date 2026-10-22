@@ -29,7 +29,8 @@ from core.remediation.fix_confirmation import (
 )
 from demo.fake_airflow.state import simulate_test_run
 from tests.factories import evidence
-from tests.integration.test_guided_fix import TYPE_ERROR, concluded, diagnose, guided_api, set_error
+from tests.integration.test_guided_fix import (TYPE_ERROR, concluded, diagnose, guided_api, mutating_after_setup,
+                                              set_error)
 
 FIXTURES = Path(__file__).resolve().parents[1] / "contract" / "fixtures"
 FIX_NOTE = {"note": "guarded None amounts"}
@@ -231,7 +232,7 @@ def test_older_and_unreadable_runs_do_not_confirm_and_the_recheck_says_why(label
     said = " ".join([check["found"], *check["still_unknown"]])
     assert run_id in said and reason in said, said
     assert api.get(f"/incidents/{incident_id}/remediation").json()["plans"] == []
-    assert api.state.mutating_requests() == []
+    assert mutating_after_setup(api) == []
 
 
 def test_the_fix_condition_must_be_acknowledged_and_llm_wording_cannot_change_it():

@@ -12,6 +12,8 @@ Role checks happen here and again inside the healing services (defence in depth)
   cancel                                 HUMAN ENGINEER, APPROVER or ADMIN
   POST /admin/healing/halt               HUMAN ADMIN
   POST /airflow-connections, /test, onboarding  ENGINEER or ADMIN; write credentials: HUMAN ADMIN only
+  PUT /airflow-connections/{id}/read-credentials  ENGINEER or ADMIN (new credential version; blocks open plans)
+  PUT / DELETE /airflow-connections/{id}/write-credentials  HUMAN ADMIN (new credential version; blocks open plans)
   POST /incidents/{id}/recheck           HUMAN ENGINEER or ADMIN (read-only re-check of an attested fix)
   POST /remediation/{id}/request-approval  any HUMAN (notifies approvers; changes nothing)
 
@@ -315,7 +317,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                 "cause_cleared": cause_cleared,
                 "approvals_required": required,
                 "valid_approvals": len(orch.approvals.valid_approvals(plan)) if orch else 0,
-                "approval_records": [a.model_dump(mode="json") for a in approvals],
+                "approval_records": [a.public_view() for a in approvals],  # never the credential fingerprint
                 "executed": plan.executed, "not_executed_banner": not plan.executed}
 
     def dry_run_complete(record: Any) -> bool:
@@ -912,7 +914,11 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
     def blocking_reasons(record, plan, *, pending: bool) -> list[str]:
         """The same reasons the approve endpoint refuses on (SPEC L5, I22), shown so nobody is asked to approve a plan
         that would be blocked (Decision 5)."""
-        return approval_blocking_reasons(c.settings, c.store, record, plan if pending else None)
+        try:  # SPEC B5: the plan's own connection's write access (LIVE)
+            write_access = c.orchestrator_for_incident(record.incident_id).write_access
+        except Exception:  # noqa: BLE001 - an unbuildable connection: the reasons say no write access
+            write_access = None
+        return approval_blocking_reasons(c.settings, c.store, record, plan if pending else None, write_access)
 
     def airflow_links(record, card: SolutionCard) -> tuple[list[PlatformLink], str | None]:
         """Phase 2.4: pages in the person's own Airflow that help with this incident. Built by code from the
@@ -999,6 +1005,20 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         return {**view.model_dump(mode="json"), "write_check": check.model_dump(),
                 "note": "Write credentials stored. Healing still needs HEALING_ENABLED, the pipeline's healing switch "
                         "(HUMAN ADMIN) and an approval for every plan."}
+
+    @app.delete("/airflow-connections/{connection_id}/write-credentials")
+    def remove_write_credentials(connection_id: str, principal: Principal = human_admin) -> dict[str, Any]:
+        """SPEC B4: a new credential version; every unexecuted plan of the connection's pipelines is BLOCKED."""
+        with c.lock:
+            return c.connections.remove_write_credentials(connection_id, principal).model_dump(mode="json")
+
+    @app.put("/airflow-connections/{connection_id}/read-credentials")
+    def set_read_credentials(connection_id: str, body: Credentials, principal: Principal = engineer) -> dict[str, Any]:
+        """SPEC B4: credentials only (the base URL and API version never change: another Airflow is a new
+        connection). A new credential version; every unexecuted plan of the connection's pipelines is BLOCKED."""
+        with c.lock:
+            return c.connections.set_read_credentials(connection_id, body.model_dump(), principal).model_dump(
+                mode="json")
 
     @app.post("/airflow-connections/{connection_id}/test-write")
     def test_write_access(connection_id: str, principal: Principal = human_admin) -> dict[str, Any]:

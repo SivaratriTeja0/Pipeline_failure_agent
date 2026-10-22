@@ -258,6 +258,15 @@ class ApprovalRecord(StrictModel):
     comment: str | None = None
     expires_at: AwareDatetime
     consumed: bool = False
+    # SPEC B5/C10: the write access the approval is bound to (LIVE, a plan on a connection). Recorded by the server,
+    # never accepted from a request body; the fingerprint is never shown (see public_view).
+    connection_id: str | None = None
+    credential_version: int | None = Field(default=None, ge=0)
+    credential_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$", repr=False)
+
+    def public_view(self) -> dict:
+        """What the API may show: everything but the credential fingerprint."""
+        return self.model_dump(mode="json", exclude={"credential_fingerprint"})
 
     @field_validator("role")
     @classmethod

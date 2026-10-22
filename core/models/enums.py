@@ -391,6 +391,11 @@ class AuditEventType(str, Enum):
     PASSWORD_CHANGED = "PASSWORD_CHANGED"
     # Phase 7: guided fix (X6)
     AIRFLOW_CONNECTED = "AIRFLOW_CONNECTED"
+    # SPEC B4: customer-owned credentials. Never a credential, reference value or fingerprint in the payload.
+    WRITE_ACCESS_CHECKED = "WRITE_ACCESS_CHECKED"  # every write-access check attempt, refused or not
+    AIRFLOW_CREDENTIALS_REPLACED = "AIRFLOW_CREDENTIALS_REPLACED"
+    AIRFLOW_CREDENTIALS_REMOVED = "AIRFLOW_CREDENTIALS_REMOVED"
+    PLAN_VOIDED_CREDENTIALS_CHANGED = "PLAN_VOIDED_CREDENTIALS_CHANGED"  # an unexecuted plan blocked by a change
     DEPLOYMENT_BOUND = "DEPLOYMENT_BOUND"  # SPEC A8: the database is bound to this deployment's customer
     DIAGNOSE_REQUESTED = "DIAGNOSE_REQUESTED"
     SOLUTION_CARD_GENERATED = "SOLUTION_CARD_GENERATED"

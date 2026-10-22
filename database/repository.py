@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from actions.store import ExecutionRecord, HealingStore, IncidentRecord, StoreError, revalidated
+from actions.write_access import WriteCheckRecord
 from core.models.audit import AuditEvent
 from core.models.auth import Principal
 from core.models.base import utcnow
@@ -37,6 +38,7 @@ from core.models.report import UniversalTriageReport
 from core.remediation.audit import AuditStore
 from database.schema import has_tables, initialise_new
 from database.models import (
+    AirflowConnectionCredentialRow,
     AirflowConnectionRow,
     AirflowConnectionWebRow,
     ApprovalRow,
@@ -598,9 +600,66 @@ class StoredConnection(BaseModel):
     write_secret: str | None = None
 
 
+class CredentialState(BaseModel):
+    """SPEC B4: a connection's credential version (new on every replacement or removal, never reused) and its last
+    write-access check. A connection stored before schema version 2 has version 0 and no check."""
+
+    credential_version: int = 0
+    write_check: WriteCheckRecord | None = None
+
+
+_KEEP: Any = object()
+
+
 class ConnectionRepository:
     def __init__(self, db: Database) -> None:
         self._db = db
+
+    def credential_state(self, connection_id: str) -> CredentialState:
+        with self._db.session() as s:
+            row = s.get(AirflowConnectionCredentialRow, connection_id)
+            return CredentialState() if row is None else CredentialState.model_validate(row.data)
+
+    def _put_state(self, s: Session, connection_id: str, state: CredentialState) -> None:
+        row = s.get(AirflowConnectionCredentialRow, connection_id)
+        data = state.model_dump(mode="json")
+        if row is None:
+            s.add(AirflowConnectionCredentialRow(connection_id=connection_id, data=data))
+        else:
+            row.data = data
+
+    def set_write_check(self, connection_id: str, credential_version: int, check: WriteCheckRecord | None) -> bool:
+        """Record a check for ``credential_version``; refused (False) when the version moved on meanwhile."""
+        with self._db.session() as s:
+            row = s.get(AirflowConnectionCredentialRow, connection_id)
+            state = CredentialState() if row is None else CredentialState.model_validate(row.data)
+            if state.credential_version != credential_version:
+                return False
+            self._put_state(s, connection_id, state.model_copy(update={"write_check": check}))
+            return True
+
+    def replace_credentials(self, connection_id: str, *, expected_version: int, read_secret: str = _KEEP,
+                            read_auth: str = _KEEP, write_secret: str | None = _KEEP,
+                            write_check: WriteCheckRecord | None = None) -> int:
+        """Replace or remove credentials and move to a new credential version, in one transaction. Refused when the
+        version is no longer ``expected_version`` (another change won). Returns the new version."""
+        with self._db.session() as s:
+            row = s.get(AirflowConnectionRow, connection_id)
+            if row is None:
+                raise StoreError(f"unknown connection {connection_id}")
+            state_row = s.get(AirflowConnectionCredentialRow, connection_id)
+            state = CredentialState() if state_row is None else CredentialState.model_validate(state_row.data)
+            if state.credential_version != expected_version:
+                raise StoreError("the connection's credentials changed meanwhile; reload and try again")
+            if read_secret is not _KEEP:
+                row.read_secret = read_secret
+            if read_auth is not _KEEP:
+                row.read_auth = read_auth
+            if write_secret is not _KEEP:
+                row.write_secret = write_secret
+            new_version = expected_version + 1
+            self._put_state(s, connection_id, CredentialState(credential_version=new_version, write_check=write_check))
+            return new_version
 
     @staticmethod
     def _stored(row: AirflowConnectionRow, web_url: str | None) -> StoredConnection:
@@ -613,6 +672,8 @@ class ConnectionRepository:
 
     def save(self, view: AirflowConnectionView, read_secret: str) -> None:
         with self._db.session() as s:
+            s.add(AirflowConnectionCredentialRow(connection_id=view.connection_id,
+                                                 data=CredentialState(credential_version=1).model_dump(mode="json")))
             s.add(AirflowConnectionRow(connection_id=view.connection_id, name=view.name, base_url=view.base_url,
                                        api_version=view.api_version, environment=view.environment,
                                        read_auth=view.read_auth, read_secret=read_secret, write_secret=None,

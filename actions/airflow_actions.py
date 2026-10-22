@@ -237,7 +237,12 @@ class AirflowRemediationExecutor(RemediationExecutor):
         try:
             preview = self._client.clear_task_instances(
                 dag_id, ClearTaskInstancesBody(dry_run=True, dag_run_id=plan.target.dag_run_id, task_ids=task_ids))
-        except (ClearNotSentError, ClearAmbiguousError, ClearRejectedError) as exc:
+        except ClearRejectedError as exc:
+            if exc.status in (401, 403):  # SPEC B5: expired, wrong or under-privileged write credentials
+                return DispatchOutcome(accepted=False, sent=False, credentials_rejected=exc.status,
+                                       detail=f"write credentials rejected by Airflow ({exc.status}); nothing cleared")
+            return DispatchOutcome(accepted=False, sent=False, detail=f"dry-run listing failed; nothing cleared: {exc}")
+        except (ClearNotSentError, ClearAmbiguousError) as exc:
             return DispatchOutcome(accepted=False, sent=False, detail=f"dry-run listing failed; nothing cleared: {exc}")
         if not self._matches(plan, preview):
             _log.warning("clear_listing_mismatch", extra={"remediation_id": plan.remediation_id})

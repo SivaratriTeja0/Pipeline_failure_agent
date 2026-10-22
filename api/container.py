@@ -2,8 +2,9 @@
 
 Airflow wiring (read side always GET-only; write side only through actions/):
 - AIRFLOW_API_BASE_URL set  -> real AirflowReadClient (AIRFLOW_READ_*); the action client is built only
-                               when AIRFLOW_WRITE_* credentials exist (without them healing is
-                               NOT_APPLICABLE for Airflow pipelines).
+                               when AIRFLOW_WRITE_* credentials exist and the mode is DRY_RUN. In LIVE the
+                               env-configured Airflow has no executor (healing NOT_APPLICABLE): LIVE healing
+                               runs only through a connection's own write access (SPEC B5).
 - unset and DEMO_MODE=true  -> FAKE AIRFLOW (DEMO) served in-process (scenario FAKE_AIRFLOW_SCENARIO),
                                labeled everywhere.
 - unset otherwise           -> Airflow pipelines cannot be triaged (503).
@@ -23,6 +24,7 @@ from pydantic import BaseModel
 
 from actions.airflow_actions import AirflowActionConfig, build_airflow_executor
 from actions.store import StoreError
+from actions.write_access import WriteAccess
 from adapters.airflow.adapter import AirflowAdapter
 from adapters.airflow.client import AirflowReadClient, AirflowReadConfig
 from adapters.base.interfaces import PipelineAdapter, RemediationExecutor
@@ -210,12 +212,15 @@ class AppContainer:
         self.audit.record(incident_id="deployment", actor="SYSTEM", event_type=AuditEventType.DEPLOYMENT_BOUND,
                           payload={"customer_id": customer, "schema_version": SCHEMA_VERSION})
 
-    def build_orchestrator(self, adapter: PipelineAdapter, backend: RemediationExecutor | None) -> HealingOrchestrator:
-        """Every orchestrator shares the one store, audit chain, auth provider and approval rules."""
+    def build_orchestrator(self, adapter: PipelineAdapter, backend: RemediationExecutor | None,
+                           write_access: WriteAccess | None = None) -> HealingOrchestrator:
+        """Every orchestrator shares the one store, audit chain, auth provider and approval rules. A connection's
+        orchestrator also gets that connection's write access (SPEC B5)."""
         return HealingOrchestrator(
             adapter=adapter, provider=self.provider, settings=self.settings, audit=self.audit, store=self.store,
             auth=self.auth, backend=backend, clock=self.clock, sleep=self._sleep, notifier=self.notifier,
-            report_sink=self.repo.save_report, card_sink=self.cards.save, ui_base_url=self.ui_base_url)
+            report_sink=self.repo.save_report, card_sink=self.cards.save, ui_base_url=self.ui_base_url,
+            write_access=write_access)
 
     # ------------------------------------------------------------------ airflow
 
@@ -253,7 +258,9 @@ class AppContainer:
                                  max_log_bytes=self.settings.max_evidence_bytes, clock=self.clock)
         write_config = AirflowActionConfig.from_env(e).model_copy(update={"base_url": base_url, "api_version": version})
         backend: RemediationExecutor | None = None
-        if write_http is not None or self.settings.airflow_write_credentials_present:
+        live = self.settings.healing_execution_mode.value == "LIVE"
+        if not live and (write_http is not None or self.settings.airflow_write_credentials_present):
+            # SPEC B5: never in LIVE. A pipeline without a connection has no executor there (NOT_APPLICABLE).
             backend = build_airflow_executor(write_config, http=write_http)
         return adapter, backend
 

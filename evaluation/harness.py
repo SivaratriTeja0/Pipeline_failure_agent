@@ -31,10 +31,13 @@ from demo.fake_airflow.app import create_app
 from demo.fake_airflow.state import FakeAirflowState, load_scenario
 from demo.scenarios.registrations import ORDERS_ETL, SALES_ETL
 from demo.scenarios.run_triage import DEMO_NOW, FAILURE_PAYLOADS
+from demo.fake_airflow.write_access import FAKE_CONNECTION_ID, FakeVerifiedWriteAccess
 from security.auth import InMemoryPrincipalStore, TokenAuthProvider, create_principal
+from security.secret_store import SecretStore
 
 HERO_RUN = "scheduled__2026-10-08T00:00:00+00:00"
-FAKE_WRITE_ENV = {"AIRFLOW_WRITE_USERNAME": "fake-writer (DEMO)", "AIRFLOW_WRITE_PASSWORD": "fake-only (DEMO)"}
+# SPEC B5: LIVE refuses AIRFLOW_WRITE_* and needs a valid key; write access is FAKE AIRFLOW (DEMO)'s connection
+LIVE_ENV = {"DEMO_MODE": "false", "AUTH_PROVIDER": "token", "SECRETS_ENCRYPTION_KEY": SecretStore.generate_key()}
 APPROVERS = ["alice", "bob"]
 PRINCIPALS = {
     "alice": (PrincipalType.HUMAN, frozenset({Role.ENGINEER, Role.APPROVER})),
@@ -108,8 +111,8 @@ class World:
         self.clock = Clock()
         adapter = adapter_factory(self.clock) if adapter_factory else None
         self.scenario = scenario
-        base = {"HEALING_ENABLED": "true", "HEALING_EXECUTION_MODE": ExecutionMode.LIVE.value, "DEMO_MODE": "false",
-                "AUTH_PROVIDER": "token", **FAKE_WRITE_ENV, **(env or {})}
+        base = {"HEALING_ENABLED": "true", "HEALING_EXECUTION_MODE": ExecutionMode.LIVE.value, **LIVE_ENV,
+                **(env or {})}
         self.settings = Settings.from_env(base)
         principal_store = InMemoryPrincipalStore()
         self.auth = TokenAuthProvider(principal_store)
@@ -143,11 +146,13 @@ class World:
         self.adapter = adapter
         default = ORDERS_ETL if scenario == "multi_failure" else SALES_ETL
         self.registration = (registration or default).model_copy(
-            update={"healing_enabled": True, "approver_ids": APPROVERS})
+            update={"healing_enabled": True, "approver_ids": APPROVERS,
+                    "connection_id": (registration or default).connection_id or FAKE_CONNECTION_ID})
         self.store.save_registration(self.registration)  # registered before any triage, as the API requires
-        self.orch =HealingOrchestrator(adapter=adapter, provider=self.provider, settings=self.settings,
+        self.orch = HealingOrchestrator(adapter=adapter, provider=self.provider, settings=self.settings,
                                         audit=self.audit, store=self.store, auth=self.auth, backend=backend,
-                                        clock=self.clock, sleep=self.clock.sleep)
+                                        clock=self.clock, sleep=self.clock.sleep,
+                                        write_access=FakeVerifiedWriteAccess(self.registration.connection_id))
         self.triage = None
         self.first_triage = None
         self.first_card = None

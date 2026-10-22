@@ -26,9 +26,11 @@ from core.models.remediation import compute_plan_hash
 from core.remediation.audit import AuditLog
 from demo.fake_airflow.app import create_app
 from demo.fake_airflow.state import load_scenario
+from demo.fake_airflow.write_access import FAKE_CONNECTION_ID, FakeVerifiedWriteAccess
 from demo.scenarios.registrations import SALES_ETL
 from demo.scenarios.run_triage import DEMO_NOW, FAILURE_PAYLOADS
 from security.auth import DemoAuthProvider, InMemoryPrincipalStore, TokenAuthProvider, create_principal
+from security.secret_store import SecretStore
 
 
 class _Clock:
@@ -52,9 +54,9 @@ def run(live: bool = False) -> str:
     state = load_scenario("hero_transient_network")
     state.sim_clock = clock
     env = {"HEALING_ENABLED": "true", "HEALING_EXECUTION_MODE": "LIVE" if live else "DRY_RUN"}
-    if live:
+    if live:  # SPEC B5: LIVE needs a valid key and refuses AIRFLOW_WRITE_*; write access is the fake connection's
         env.update({"DEMO_MODE": "false", "AUTH_PROVIDER": "token",
-                    "AIRFLOW_WRITE_USERNAME": "fake-writer (DEMO)", "AIRFLOW_WRITE_PASSWORD": "fake-only (DEMO)"})
+                    "SECRETS_ENCRYPTION_KEY": SecretStore.generate_key()})
     settings = Settings.from_env(env)
     if live:
         principals = InMemoryPrincipalStore()
@@ -75,8 +77,9 @@ def run(live: bool = False) -> str:
     audit = AuditLog(clock=clock)
     store = InMemoryHealingStore()
     orch = HealingOrchestrator(adapter=adapter, provider=MockLLMProvider(scripted_triage), settings=settings,
-                               audit=audit, store=store, auth=auth, backend=backend, clock=clock, sleep=clock.sleep)
-    registration = SALES_ETL.model_copy(update={"healing_enabled": True})
+                               audit=audit, store=store, auth=auth, backend=backend, clock=clock, sleep=clock.sleep,
+                               write_access=FakeVerifiedWriteAccess())
+    registration = SALES_ETL.model_copy(update={"healing_enabled": True, "connection_id": FAKE_CONNECTION_ID})
     store.save_registration(registration)  # registered before any triage, as POST /pipelines/register does
     event = adapter.normalize_failure({"dag_id": "sales_etl", "dag_run_id": "scheduled__2026-10-08T00:00:00+00:00",
                                        "state": "failed", "environment": "production",

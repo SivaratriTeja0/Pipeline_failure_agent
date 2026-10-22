@@ -5,8 +5,15 @@ Each connection gets its own GET-only read client and AirflowAdapter, built on a
 approval service. An executor (the only mutating client, built in actions/) exists for a connection only
 after a HUMAN ADMIN stored separate write credentials; connecting read access never enables healing.
 
-Credentials are sealed by ``security.secret_store`` and unsealed only here, when a client is built. They
-never appear in responses, audit payloads, logs, notifications or LLM prompts.
+Credentials are sealed by ``security.secret_store`` and unsealed only here: the read client when it is built, the
+write client at each request (so replaced credentials are used for the next request without a restart). They never
+appear in responses, audit payloads, logs, notifications or LLM prompts.
+
+Customer-owned write access (SPEC A8, B4, B5): every replacement or removal of a connection's credentials gives it a
+new credential version and BLOCKS every unexecuted plan of its pipelines. The write-access check (LIVE only, one
+dry-run preview as the write user) is rate-limited per connection, audited on every attempt, and recorded with the
+credential version, a keyed fingerprint of the resolved values, the mode and the time. ``ConnectionWriteAccess`` is
+what approval, policy, the live re-check and the pre-dispatch check use (actions/write_access.py).
 
 DEMO MODE: the base URL ``http://fake-airflow`` maps to the in-process FAKE AIRFLOW (DEMO), labeled.
 """
@@ -15,6 +22,8 @@ import secrets as _secrets
 import threading
 import time
 from collections import defaultdict, deque
+from collections.abc import Callable, Generator
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -24,12 +33,21 @@ from adapters.airflow.adapter import AirflowAdapter
 from adapters.airflow.client import AirflowReadClient, AirflowReadConfig
 from adapters.airflow.safe_http import build_guarded_client, client_auth
 from adapters.base.interfaces import AdapterError, RemediationExecutor
-from actions.store import StoreError
+from actions.lifecycle import Lifecycle
+from actions.store import StoreError, revalidated
+from actions.write_access import (
+    NO_WRITE_ACCESS,
+    NOT_VERIFIED,
+    CredentialBinding,
+    WriteAccessView,
+    WriteCheckRecord,
+    write_access_status,
+)
 from api.orchestrator import HealingOrchestrator
 from core.evidence.integrity import IntegrityStatus, check_integrity, recorded_digests
 from core.logging_setup import get_logger
 from core.models.auth import Principal
-from core.models.enums import AuditEventType, ExecutionMode
+from core.models.enums import ApprovalStatus, AuditEventType, ExecutionMode, ExecutionStatus, IncidentState
 from core.models.guided import AirflowConnectionView
 from core.remediation.outcome import ended_by_dry_run_only
 from database.repository import ConnectionRepository, StoredConnection
@@ -74,6 +92,79 @@ class RateLimiter:
             return True
 
 
+class ClockRateLimiter:
+    """Sliding-window limit per key on the server's clock (so an injected clock moves the window in tests)."""
+
+    def __init__(self, limit: int, window: timedelta, clock: Callable[[], datetime]) -> None:
+        self._limit, self._window, self._clock = limit, window, clock
+        self._hits: dict[str, deque[datetime]] = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def allow(self, key: str) -> bool:
+        now = self._clock()
+        with self._lock:
+            hits = self._hits[key]
+            while hits and now - hits[0] >= self._window:
+                hits.popleft()
+            if len(hits) >= self._limit:
+                return False
+            hits.append(now)
+            return True
+
+
+class _ResolvingAuth(httpx.Auth):
+    """Write-client auth that resolves the connection's stored write credentials at each request (SPEC B4: replaced
+    credentials are used for the next request without a restart). Raises before sending if they cannot be used."""
+
+    def __init__(self, resolve: Callable[[], dict[str, str | None]]) -> None:
+        self._resolve = resolve
+
+    def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response, None]:
+        creds = self._resolve()
+        auth, headers = client_auth(creds.get("username"), creds.get("password"), creds.get("token"))
+        request.headers.update(headers)
+        if auth is not None:
+            yield from auth.auth_flow(request)
+        else:
+            yield request
+
+
+class ConnectionWriteAccess:
+    """One connection's write access as approval, policy, the live re-check and the pre-dispatch check see it
+    (actions/write_access.py). Never returns or logs a credential or the fingerprint outside the binding."""
+
+    def __init__(self, manager: "ConnectionManager", connection_id: str) -> None:
+        self._manager = manager
+        self.connection_id = connection_id
+
+    def inspect(self, *, probe: bool) -> WriteAccessView:
+        m = self._manager
+        stored = m.repo.get(self.connection_id)
+        if stored is None:
+            return WriteAccessView(problems=[f"connection {self.connection_id} no longer exists"])
+        if not stored.write_secret:
+            return WriteAccessView(problems=[NO_WRITE_ACCESS])
+        state = m.repo.credential_state(self.connection_id)
+        try:
+            write = m.secrets.unseal(stored.write_secret, WRITE)
+            fingerprint = m.secrets.fingerprint(write)
+        except SecretStoreError as exc:
+            return WriteAccessView(problems=[f"write credentials cannot be used: {exc}"])
+        binding = CredentialBinding(connection_id=self.connection_id, credential_version=state.credential_version,
+                                    fingerprint=fingerprint)
+        status, detail = m.write_status(state, fingerprint)
+        problems = [] if status == "verified" else [f"{NOT_VERIFIED} ({detail})"]
+        if probe:
+            try:
+                m.runtime(self.connection_id).adapter.read_client.version()  # one GET, as the read account
+            except Exception as exc:  # noqa: BLE001 - only the type: a message could carry a URL or value
+                problems.append(f"Airflow unreachable or unreadable ({type(exc).__name__})")
+        return WriteAccessView(binding=binding, problems=problems)
+
+    def credentials_rejected(self, status: int) -> None:
+        self._manager.credentials_rejected(self.connection_id, status)
+
+
 class ConnectionRuntime:
     def __init__(self, view: AirflowConnectionView, adapter: AirflowAdapter, backend: RemediationExecutor | None,
                  orchestrator: HealingOrchestrator) -> None:
@@ -92,6 +183,9 @@ class ConnectionManager:
         self._transport = transport  # tests inject a transport; production uses httpx's own
         self._runtimes: dict[str, ConnectionRuntime] = {}
         self.failed_runs_limiter = RateLimiter(limit=int(env.get("FAILED_RUNS_PER_MINUTE") or 12), window_seconds=60)
+        # SPEC B4: write-access checks per connection per hour (LIVE), on the server's clock
+        self.write_check_limiter = ClockRateLimiter(container.settings.write_checks_per_hour, timedelta(hours=1),
+                                                    container.clock)
 
     # ------------------------------------------------------------------ helpers
 
@@ -116,6 +210,21 @@ class ConnectionManager:
         auth, headers = client_auth(creds.get("username"), creds.get("password"), creds.get("token"))
         return build_guarded_client(target, self.policy, auth=auth, headers=headers, resolver=self._resolver,
                                     inner=self._transport)
+
+    def _write_http(self, connection_id: str, base_url: str) -> httpx.Client:
+        """The write client: credentials resolved from the store at each request, never cached in the client."""
+        if self._is_fake(base_url):
+            assert self._c.fake_write_http is not None
+            return self._c.fake_write_http
+        target = check_base_url(base_url, self.policy, self._resolver)
+        return build_guarded_client(target, self.policy, auth=_ResolvingAuth(lambda: self._resolve_write(connection_id)),
+                                    headers={}, resolver=self._resolver, inner=self._transport)
+
+    def _resolve_write(self, connection_id: str) -> dict[str, str | None]:
+        stored = self._stored(connection_id)
+        if not stored.write_secret:
+            raise SecretStoreError("no write access saved for this connection")
+        return self.secrets.unseal(stored.write_secret, WRITE)
 
     def _stored(self, connection_id: str) -> StoredConnection:
         stored = self.repo.get(connection_id)
@@ -178,12 +287,35 @@ class ConnectionManager:
             return None
         return view.web_url or view.base_url, view.api_version
 
+    def write_status(self, state: Any, fingerprint: str | None) -> tuple[str, str]:
+        return write_access_status(state.write_check, credential_version=state.credential_version,
+                                   fingerprint=fingerprint, mode=self._c.settings.healing_execution_mode,
+                                   now=self._c.clock(), max_age_hours=self._c.settings.write_check_max_age_hours)
+
+    def _fingerprint(self, write: dict[str, str | None]) -> str | None:
+        try:
+            return self.secrets.fingerprint(write)
+        except SecretStoreError:
+            return None  # no SECRETS_ENCRYPTION_KEY (DRY_RUN only): never verified
+
+    def _shown(self, stored: StoredConnection) -> AirflowConnectionView:
+        state = self.repo.credential_state(stored.view.connection_id)
+        update: dict[str, Any] = {"demo": self._is_fake(stored.view.base_url),
+                                  "credential_version": state.credential_version}
+        if stored.write_secret:
+            try:
+                fingerprint = self._fingerprint(self.secrets.unseal(stored.write_secret, WRITE))
+                status, detail = self.write_status(state, fingerprint)
+            except SecretStoreError as exc:
+                status, detail = "not_verified", f"write credentials cannot be used: {exc}"
+            update.update(write_access=status, write_access_detail=detail)
+        return stored.view.model_copy(update=update)
+
     def views(self) -> list[AirflowConnectionView]:
-        return [s.view.model_copy(update={"demo": self._is_fake(s.view.base_url)}) for s in self.repo.list()]
+        return [self._shown(s) for s in self.repo.list()]
 
     def view(self, connection_id: str) -> AirflowConnectionView:
-        stored = self._stored(connection_id)
-        return stored.view.model_copy(update={"demo": self._is_fake(stored.view.base_url)})
+        return self._shown(self._stored(connection_id))
 
     def test(self, connection_id: str) -> dict[str, Any]:
         """Read-only check: health and version through the read client."""
@@ -197,11 +329,38 @@ class ConnectionManager:
                 "scheduler": health.scheduler.status if health.scheduler else None,
                 "demo": self._is_fake(self._stored(connection_id).view.base_url)}
 
+    def _check_attempt(self, connection_id: str, principal: Principal, credential_version: int) -> None:
+        """SPEC B4: in LIVE, at most WRITE_CHECKS_PER_HOUR checks per connection (429 beyond). Audited if refused."""
+        if self._c.settings.healing_execution_mode is not ExecutionMode.LIVE:
+            return  # nothing but GET is ever sent in DRY_RUN, so nothing to limit
+        if not self.write_check_limiter.allow(connection_id):
+            self._audit_check(connection_id, principal, credential_version, "refused_rate_limited",
+                              f"more than WRITE_CHECKS_PER_HOUR={self._c.settings.write_checks_per_hour} checks "
+                              "in the last hour; nothing was sent")
+            raise ConnectionRequestError(f"too many write-access checks for this connection: at most "
+                                         f"WRITE_CHECKS_PER_HOUR={self._c.settings.write_checks_per_hour} per hour; "
+                                         "nothing was sent or changed", status=429)
+
+    def _audit_check(self, connection_id: str, principal: Principal | None, credential_version: int, result: str,
+                     detail: str) -> None:
+        self._c.audit.record(incident_id=f"connection:{connection_id}",
+                             actor=principal.audit_actor if principal is not None else "SYSTEM",
+                             event_type=AuditEventType.WRITE_ACCESS_CHECKED,
+                             payload={"connection_id": connection_id, "credential_version": credential_version,
+                                      "by": principal.principal_id if principal is not None else "SYSTEM",
+                                      "result": result, "detail": detail})
+
+    def _record(self, check: WriteAccessResult, credential_version: int, fingerprint: str | None) -> WriteCheckRecord:
+        return WriteCheckRecord(status=check.status, detail=check.detail, credential_version=credential_version,
+                                fingerprint=fingerprint if check.status == "verified" else None,
+                                mode=self._c.settings.healing_execution_mode.value, checked_at=self._c.clock())
+
     def set_write_credentials(self, connection_id: str, credentials: dict[str, str | None],
                               principal: Principal) -> tuple[AirflowConnectionView, WriteAccessResult]:
-        """HUMAN ADMIN only (checked by the route). Separate from the read credentials; in LIVE, checked with one
-        dry-run preview as the write user before they are stored (SPEC B4)."""
-        self._stored(connection_id)
+        """HUMAN ADMIN only (checked by the route). Saves or replaces write access. Separate from the read
+        credentials; in LIVE, checked with one dry-run preview as the write user before they are stored (SPEC B4).
+        A save gives the connection a new credential version and blocks its unexecuted plans."""
+        stored = self._stored(connection_id)
         if not (credentials.get("token") or (credentials.get("username") and credentials.get("password"))):
             raise ConnectionRequestError("write credentials are required: username and password, or a token")
         try:
@@ -209,32 +368,137 @@ class ConnectionManager:
             write = self.secrets.unseal(sealed, WRITE)  # a reference not set on the server is refused now, not at Accept
         except SecretStoreError as exc:
             raise ConnectionRequestError(f"write credentials: {exc}") from exc
-        if self._same_account(self._stored(connection_id).read_secret, write):
+        if self._same_account(stored.read_secret, write):
             raise ConnectionRequestError("write access must use a different Airflow account from read access (SPEC "
                                          "B4): these credentials are the read account's. Use the account that may "
                                          "only clear task instances.")
+        old_version = self.repo.credential_state(connection_id).credential_version
+        new_version = old_version + 1
+        self._check_attempt(connection_id, principal, new_version)
         check = self._write_check(connection_id, write)
         refused = check.status == "refused"
+        self._audit_check(connection_id, principal, new_version, check.status, check.detail)
         self._c.audit.record(incident_id=f"connection:{connection_id}", actor=principal.audit_actor,
                              event_type=AuditEventType.AIRFLOW_CONNECTED,
                              payload={"write_credentials": "refused" if refused else "set",
                                       "by": principal.principal_id, "write_check": check.model_dump()})
         if refused:
             raise ConnectionRequestError(f"write access refused: {check.detail}. Nothing was stored.")
-        self.repo.set_write_secret(connection_id, sealed)
-        self._runtimes.pop(connection_id, None)  # rebuilt with an executor on next use
+        self._replace(connection_id, principal, "write", old_version, write_secret=sealed,
+                      write_check=self._record(check, new_version, self._fingerprint(write)),
+                      replaced=bool(stored.write_secret))
         return self.view(connection_id), check
 
-    def test_write_access(self, connection_id: str, principal: Principal) -> WriteAccessResult:
-        """Test write access (HUMAN ADMIN, checked by the route): the same LIVE-only dry-run preview, on demand."""
+    def remove_write_credentials(self, connection_id: str, principal: Principal) -> AirflowConnectionView:
+        """HUMAN ADMIN only (checked by the route): the connection keeps its read access and has no write access."""
         stored = self._stored(connection_id)
         if not stored.write_secret:
             raise ConnectionRequestError("no write access is saved for this connection", status=409)
+        old_version = self.repo.credential_state(connection_id).credential_version
+        self._replace(connection_id, principal, "write", old_version, write_secret=None, write_check=None,
+                      event=AuditEventType.AIRFLOW_CREDENTIALS_REMOVED)
+        return self.view(connection_id)
+
+    def set_read_credentials(self, connection_id: str, credentials: dict[str, str | None],
+                             principal: Principal) -> AirflowConnectionView:
+        """ENGINEER or ADMIN (checked by the route): replace the read credentials. The base URL and API version
+        cannot change here (a different Airflow is a new connection); the read account must differ from the write
+        account."""
+        stored = self._stored(connection_id)
+        if not (credentials.get("token") or (credentials.get("username") and credentials.get("password"))):
+            raise ConnectionRequestError("read credentials are required: username and password, or a token")
+        try:
+            sealed = self.secrets.seal(credentials, READ)
+            read = self.secrets.unseal(sealed, READ)
+        except SecretStoreError as exc:
+            raise ConnectionRequestError(f"read credentials: {exc}") from exc
+        if stored.write_secret:
+            try:
+                write = self.secrets.unseal(stored.write_secret, WRITE)
+            except SecretStoreError as exc:  # cannot compare: fail closed
+                raise ConnectionRequestError("the saved write credentials cannot be resolved to check that the read "
+                                             f"account differs ({exc}); fix or remove write access first") from exc
+            if self._same(read, write):
+                raise ConnectionRequestError("read access must use a different Airflow account from write access "
+                                             "(SPEC B4): these credentials are the write account's. Nothing was "
+                                             "changed.")
+        kind = SecretStore.describe(sealed)
+        read_auth = "env_reference" if kind == "env_reference" else SecretStore.auth_kind(credentials)
+        old_version = self.repo.credential_state(connection_id).credential_version
+        self._replace(connection_id, principal, "read", old_version, read_secret=sealed, read_auth=read_auth,
+                      write_check=None)
+        return self.view(connection_id)
+
+    def _replace(self, connection_id: str, principal: Principal, credential: str, old_version: int, *,
+                 event: AuditEventType = AuditEventType.AIRFLOW_CREDENTIALS_REPLACED, replaced: bool = True,
+                 **changes: Any) -> int:
+        """One credential change: new version, audit (no credential, fingerprint or reference value), runtime
+        rebuilt on next use, and every unexecuted plan of the connection's pipelines BLOCKED."""
+        try:
+            new_version = self.repo.replace_credentials(connection_id, expected_version=old_version, **changes)
+        except StoreError as exc:
+            raise ConnectionRequestError(str(exc), status=409) from exc
+        self._runtimes.pop(connection_id, None)
+        self._c.audit.record(incident_id=f"connection:{connection_id}", actor=principal.audit_actor, event_type=event,
+                             payload={"connection_id": connection_id, "credential": credential,
+                                      "old_version": old_version, "new_version": new_version,
+                                      "by": principal.principal_id, "replaced": replaced})
+        self._block_unexecuted_plans(connection_id, principal)
+        return new_version
+
+    def _block_unexecuted_plans(self, connection_id: str, principal: Principal) -> list[str]:
+        """SPEC B4: every unexecuted plan (NOT_EXECUTED, pending or approved) of the connection's pipelines is
+        BLOCKED, so the run is diagnosed again. QUEUED, RUNNING and UNCERTAIN plans are left to the executor."""
+        reason = "Airflow credentials changed"
+        store, life = self._c.store, Lifecycle(self._c.store, self._c.audit)
+        current = {p.pipeline_id for p in self._c.repo.list_pipelines() if p.connection_id == connection_id}
+        blocked: list[str] = []
+        for plan in store.all_plans():
+            if (plan.execution_status is not ExecutionStatus.NOT_EXECUTED or plan.action_execution_id is not None
+                    or plan.approval_status not in (ApprovalStatus.PENDING, ApprovalStatus.APPROVED)):
+                continue
+            try:
+                incident = store.get_incident(plan.incident_id)
+            except StoreError:
+                continue
+            if incident.registration.connection_id != connection_id and incident.event.pipeline_id not in current:
+                continue
+            if not store.save_plan_if_unexecuted(revalidated(plan, execution_status=ExecutionStatus.BLOCKED,
+                                                             block_reason=reason)):
+                continue  # it started executing meanwhile: the pre-dispatch check compares the credentials (L8)
+            life.record(plan.incident_id, AuditEventType.PLAN_VOIDED_CREDENTIALS_CHANGED,
+                        {"reason": reason, "connection_id": connection_id}, actor=principal.audit_actor,
+                        remediation_id=plan.remediation_id)
+            life.move_if_legal(plan.incident_id, IncidentState.BLOCKED, actor=principal.audit_actor, reason=reason,
+                               remediation_id=plan.remediation_id)
+            blocked.append(plan.remediation_id)
+        return blocked
+
+    def credentials_rejected(self, connection_id: str, status: int) -> None:
+        """SPEC B5: Airflow answered 401 or 403 to the executor's pre-flight: write access is not verified."""
+        version = self.repo.credential_state(connection_id).credential_version
+        detail = f"write credentials rejected by Airflow ({status}) at execution: use Test write access"
+        self.repo.set_write_check(connection_id, version, WriteCheckRecord(
+            status="not_verified", detail=detail, credential_version=version, fingerprint=None,
+            mode=self._c.settings.healing_execution_mode.value, checked_at=self._c.clock()))
+        self._audit_check(connection_id, None, version, "rejected_at_execution", detail)
+
+    def test_write_access(self, connection_id: str, principal: Principal) -> WriteAccessResult:
+        """Test write access (HUMAN ADMIN, checked by the route): the same LIVE-only dry-run preview, on demand. The
+        result is recorded with the current credential version and fingerprint (SPEC B4)."""
+        stored = self._stored(connection_id)
+        if not stored.write_secret:
+            raise ConnectionRequestError("no write access is saved for this connection", status=409)
+        version = self.repo.credential_state(connection_id).credential_version
+        self._check_attempt(connection_id, principal, version)
         try:
             write = self.secrets.unseal(stored.write_secret, WRITE)
         except SecretStoreError as exc:
+            self._audit_check(connection_id, principal, version, "not_verified", f"write credentials: {exc}")
             raise ConnectionRequestError(f"write credentials: {exc}") from exc
         check = self._write_check(connection_id, write)
+        self.repo.set_write_check(connection_id, version, self._record(check, version, self._fingerprint(write)))
+        self._audit_check(connection_id, principal, version, check.status, check.detail)
         self._c.audit.record(incident_id=f"connection:{connection_id}", actor=principal.audit_actor,
                              event_type=AuditEventType.AIRFLOW_CONNECTED,
                              payload={"write_access_tested": True, "by": principal.principal_id,
@@ -277,6 +541,10 @@ class ConnectionManager:
             read = self.secrets.unseal(read_sealed, READ)
         except SecretStoreError:
             return False  # the read side cannot be resolved here; the connection test reports that separately
+        return self._same(read, write)
+
+    @staticmethod
+    def _same(read: dict[str, str | None], write: dict[str, str | None]) -> bool:
         if read.get("token") and read.get("token") == write.get("token"):
             return True
         read_user, write_user = read.get("username"), write.get("username")
@@ -297,12 +565,10 @@ class ConnectionManager:
         adapter = AirflowAdapter(AirflowReadClient(read_config, http=read_http), demo=fake,
                                  max_log_bytes=self._c.settings.max_evidence_bytes, clock=self._c.clock)
         backend: RemediationExecutor | None = None
-        if stored.write_secret:
-            write_creds = self.secrets.unseal(stored.write_secret, WRITE)
-            write_http = self._http(view.base_url, write_creds, write=True)
+        if stored.write_secret:  # credentials resolved per request (and checked before dispatch, SPEC B5)
             backend = build_airflow_executor(AirflowActionConfig(base_url=view.base_url, api_version=view.api_version),
-                                             http=write_http)
-        orchestrator = self._c.build_orchestrator(adapter, backend)
+                                             http=self._write_http(connection_id, view.base_url))
+        orchestrator = self._c.build_orchestrator(adapter, backend, ConnectionWriteAccess(self, connection_id))
         runtime = ConnectionRuntime(view, adapter, backend, orchestrator)
         self._runtimes[connection_id] = runtime
         return runtime

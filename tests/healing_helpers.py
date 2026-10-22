@@ -1,7 +1,8 @@
 """Harness for end-to-end healing scenarios against FAKE AIRFLOW (DEMO).
 
 One fake Airflow state serves two in-process clients: the GET-only read client (adapter) and the
-action client (executor). Principals authenticate through a real TokenAuthProvider (bearer tokens,
+action client (executor). In LIVE, healing runs only through a connection's verified write access (SPEC B5); here
+that is FAKE AIRFLOW (DEMO)'s stand-in (demo/fake_airflow/write_access.py), and the pipeline is registered on it. Principals authenticate through a real TokenAuthProvider (bearer tokens,
 hashed store) - LIVE mode refuses the demo provider - or through the DemoAuthProvider in DRY_RUN.
 Time is a controllable clock; sleeping advances it, so polling loops run instantly.
 """
@@ -30,14 +31,17 @@ from core.models.remediation import RemediationPlan, compute_plan_hash
 from core.remediation.audit import AuditLog
 from demo.fake_airflow.app import create_app
 from demo.fake_airflow.state import FakeAirflowState, load_scenario
+from demo.fake_airflow.write_access import FAKE_CONNECTION_ID, FakeVerifiedWriteAccess
 from demo.scenarios.registrations import ORDERS_ETL, SALES_ETL
 from demo.scenarios.run_triage import DEMO_NOW, FAILURE_PAYLOADS
 from security.auth import DemoAuthProvider, InMemoryPrincipalStore, TokenAuthProvider, create_principal
+from security.secret_store import SecretStore
 from tests import store_backend
 
 HERO_RUN = "scheduled__2026-10-08T00:00:00+00:00"
 APPROVERS = ["alice", "bob", "demo-engineer", "demo-approver-2"]
-FAKE_WRITE_ENV = {"AIRFLOW_WRITE_USERNAME": "fake-writer (DEMO)", "AIRFLOW_WRITE_PASSWORD": "fake-only (DEMO)"}
+# SPEC B5: LIVE refuses AIRFLOW_WRITE_* and needs a valid SECRETS_ENCRYPTION_KEY (a fresh one per test run)
+LIVE_ENV = {"DEMO_MODE": "false", "AUTH_PROVIDER": "token", "SECRETS_ENCRYPTION_KEY": SecretStore.generate_key()}
 
 HERO_HEALING_AUDIT = [
     "FAILURE_RECEIVED", "INCIDENT_CREATED", "EVIDENCE_COLLECTED", "INJECTION_SCAN_COMPLETED",
@@ -118,6 +122,7 @@ class Harness:
     adapter: AirflowAdapter
     principals: dict[str, Principal] = field(default_factory=dict)
     triage: TriageResult | None = None
+    write_access: FakeVerifiedWriteAccess | None = None
 
     # ------------------------------------------------------------------ conveniences
 
@@ -202,7 +207,7 @@ def build(
 
     base_env = {"HEALING_ENABLED": str(healing_enabled).lower(), "HEALING_EXECUTION_MODE": mode.value}
     if mode is ExecutionMode.LIVE:
-        base_env.update({"DEMO_MODE": "false", "AUTH_PROVIDER": "token", **FAKE_WRITE_ENV})
+        base_env.update(LIVE_ENV)
     settings = Settings.from_env({**base_env, **(env or {})})
 
     if demo_auth:
@@ -214,7 +219,9 @@ def build(
 
     if registration is None:
         registration = ORDERS_ETL if scenario == "multi_failure" else SALES_ETL
-    registration = registration.model_copy(update={"healing_enabled": pipeline_healing, "approver_ids": APPROVERS})
+    registration = registration.model_copy(update={"healing_enabled": pipeline_healing, "approver_ids": APPROVERS,
+                                                   "connection_id": registration.connection_id or FAKE_CONNECTION_ID})
+    write_access = FakeVerifiedWriteAccess(registration.connection_id)
 
     app = create_app(state)
     reader = TestClient(app, base_url="http://fake-airflow")
@@ -238,9 +245,11 @@ def build(
         store = InMemoryHealingStore()
     store.save_registration(registration)  # registered, as POST /pipelines/register does before any triage
     orch = HealingOrchestrator(adapter=adapter, provider=MockLLMProvider(script), settings=settings, audit=audit,
-                               store=store, auth=auth, backend=backend, clock=clock, sleep=clock.sleep)
+                               store=store, auth=auth, backend=backend, clock=clock, sleep=clock.sleep,
+                               write_access=write_access)
     harness = Harness(orch=orch, state=state, audit=audit, store=store, clock=clock, settings=settings,
-                      registration=registration, auth=auth, adapter=adapter, principals=principals)
+                      registration=registration, auth=auth, adapter=adapter, principals=principals,
+                      write_access=write_access)
     if run_triage:
         harness.triage = trigger(harness, scenario, payload)
     return harness
@@ -249,13 +258,12 @@ def build(
 def restarted(h: Harness, **env: str) -> HealingOrchestrator:
     """The same store, audit chain and Airflow after a server restart with different configuration (Settings are
     frozen per process, so the global switch and mode change only across a restart)."""
-    settings = Settings.from_env({"HEALING_ENABLED": "true", "HEALING_EXECUTION_MODE": "LIVE", "DEMO_MODE": "false",
-                                  "AUTH_PROVIDER": "token", **FAKE_WRITE_ENV, **env})
+    settings = Settings.from_env({"HEALING_ENABLED": "true", "HEALING_EXECUTION_MODE": "LIVE", **LIVE_ENV, **env})
     backend = build_airflow_executor(AirflowActionConfig(base_url="http://fake-airflow"),
                                      http=TestClient(create_app(h.state), base_url="http://fake-airflow"))
     return HealingOrchestrator(adapter=h.adapter, provider=MockLLMProvider(scripted_triage), settings=settings,
                                audit=h.audit, store=h.store, auth=h.auth, backend=backend, clock=h.clock,
-                               sleep=h.clock.sleep)
+                               sleep=h.clock.sleep, write_access=h.write_access)
 
 
 def trigger(h: Harness, scenario: str, payload: dict[str, Any] | None = None) -> TriageResult:

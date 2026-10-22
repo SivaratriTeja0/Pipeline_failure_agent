@@ -15,19 +15,21 @@ from notifications.notifier import (
     SlackNotifier,
     build_notifier,
 )
+from security.secret_store import SecretStore
 from tests.api_helpers import build_api
 
 # ---------------------------------------------------------------- startup validation (B5)
 
+KEY = SecretStore.generate_key()
 UNSAFE = [
     ({"AUTH_PROVIDER": "demo", "HEALING_EXECUTION_MODE": "LIVE"}, "AUTH_PROVIDER=demo"),
     ({"AUTH_PROVIDER": "demo", "DEMO_MODE": "false"}, "requires DEMO_MODE=true"),
     ({"AUTH_PROVIDER": "token", "HEALING_EXECUTION_MODE": "LIVE", "DEMO_MODE": "false",
-      "AIRFLOW_WRITE_TOKEN": "x"}, "HEALING_ENABLED=true"),
+      "SECRETS_ENCRYPTION_KEY": KEY}, "HEALING_ENABLED=true"),
     ({"AUTH_PROVIDER": "token", "HEALING_EXECUTION_MODE": "LIVE", "DEMO_MODE": "false",
-      "HEALING_ENABLED": "true"}, "AIRFLOW_WRITE_"),
+      "HEALING_ENABLED": "true", "SECRETS_ENCRYPTION_KEY": KEY, "AIRFLOW_WRITE_TOKEN": "x"}, "AIRFLOW_WRITE_"),
     ({"AUTH_PROVIDER": "token", "HEALING_EXECUTION_MODE": "LIVE", "HEALING_ENABLED": "true",
-      "AIRFLOW_WRITE_TOKEN": "x"}, "DEMO_MODE=false"),
+      "SECRETS_ENCRYPTION_KEY": KEY}, "DEMO_MODE=false"),
     ({"HEALING_EXECUTION_MODE": "SOMETIMES"}, ""),
     ({"HEALING_ENABLED": "maybe"}, ""),
 ]
@@ -51,7 +53,7 @@ def test_safe_defaults_start():
     assert validate_startup(defaults) is None  # does not raise
     assert not defaults.healing_enabled and defaults.healing_execution_mode.value == "DRY_RUN" and defaults.demo_mode
     live = {"AUTH_PROVIDER": "token", "HEALING_EXECUTION_MODE": "LIVE", "DEMO_MODE": "false",
-            "HEALING_ENABLED": "true", "AIRFLOW_WRITE_TOKEN": "x"}
+            "HEALING_ENABLED": "true", "SECRETS_ENCRYPTION_KEY": KEY}
     assert validate_startup(Settings.from_env(live)) is None
 
 

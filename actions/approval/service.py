@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field, ValidationError
 from actions.lifecycle import Lifecycle
 from actions.policy.engine import declared_upstream_relied_on
 from actions.store import HealingStore, IncidentRecord, revalidated
+from actions.write_access import WriteAccess, live_credential_problems
 from core.config import Settings
 from core.models.auth import Principal
 from core.models.base import StrictModel, utcnow
@@ -47,6 +48,9 @@ IDENTITY_FIELDS = frozenset({
     "approved_by", "decided_by", "approver", "approver_id", "principal", "principal_id", "principal_type",
     "user", "user_id", "username", "identity", "actor", "role", "roles", "rejected_by", "cancelled_by",
 })
+# SPEC C10: the write access an approval is bound to is recorded by the server. The same fields in a body are never
+# used; their presence is suspicious.
+SERVER_BOUND_FIELDS = frozenset({"connection_id", "credential_version", "credential_fingerprint"})
 # A revision may change only descriptive / additive fields. Executable fields come from the selector.
 EDITABLE_FIELDS = frozenset({"conditions", "preconditions", "expected_effect"})
 _MAX_TEXT = 2000
@@ -116,10 +120,11 @@ def risk_raised(plan: RemediationPlan, registration: PipelineRegistration) -> st
 
 
 def blocking_reasons(settings: Settings, store: HealingStore, incident: IncidentRecord,
-                     plan: RemediationPlan | None) -> list[str]:
-    """Why ``plan`` would be blocked by policy now, in plain words (SPEC L5, I22). Approval is refused while any holds
-    (HTTP 409, nothing recorded); the UI shows the same list. Empty when nothing blocks. Policy and the live re-check
-    still decide at execution time."""
+                     plan: RemediationPlan | None, write_access: WriteAccess | None = None) -> list[str]:
+    """Why ``plan`` would be blocked by policy now, in plain words (SPEC L5, I22, B5). Approval is refused while any
+    holds (HTTP 409, nothing recorded); the UI shows the same list. Empty when nothing blocks. Policy and the live
+    re-check still decide at execution time. Write access (LIVE) is evaluated without reading Airflow here; the
+    approval itself also checks that Airflow is reachable."""
     reg = store.effective_registration(incident)  # diagnosis-time AND current settings
     reasons: list[str] = []
     if not settings.healing_enabled:
@@ -136,6 +141,11 @@ def blocking_reasons(settings: Settings, store: HealingStore, incident: Incident
         reasons.append(f"pipeline {reg.pipeline_id} lists no approvers")
     if store.is_halted():
         reasons.append("healing was halted by an administrator")
+    if plan is not None and plan.execution_mode.value == "LIVE":
+        _, problems = live_credential_problems(  # reg keeps the diagnosis-time connection (I22)
+            settings, write_access, diagnosis_connection=reg.connection_id,
+            current_connection=current.connection_id if current is not None else None, probe=False)
+        reasons += problems
     if plan is not None:
         if raised := risk_raised(plan, reg):
             reasons.append(raised)
@@ -154,8 +164,9 @@ def _new_id(prefix: str) -> str:
 
 class ApprovalService:
     def __init__(self, store: HealingStore, audit: AuditLog, settings: Settings,
-                 clock: Callable[[], datetime] = utcnow) -> None:
+                 clock: Callable[[], datetime] = utcnow, write_access: WriteAccess | None = None) -> None:
         self._store = store
+        self.write_access = write_access  # SPEC B5: the plan's own connection's write access (LIVE)
         self._audit = audit
         self._settings = settings
         self._clock = clock
@@ -214,13 +225,16 @@ class ApprovalService:
         return Role.ADMIN
 
     def _scrub_body(self, body: Mapping[str, Any], plan: RemediationPlan, principal: Principal | None) -> dict[str, Any]:
-        claimed = sorted(k for k in body if k.lower() in IDENTITY_FIELDS)
+        ignored = IDENTITY_FIELDS | SERVER_BOUND_FIELDS
+        claimed = sorted(k for k in body if k.lower() in ignored)
         if claimed:
+            reason = ("identity supplied in request body was ignored" if any(k.lower() in IDENTITY_FIELDS for k in claimed)
+                      else "server-recorded approval fields supplied in request body were ignored")
             self._life.record(plan.incident_id, AuditEventType.SUSPICIOUS_REQUEST,
-                              {"reason": "identity supplied in request body was ignored", "fields": claimed,
+                              {"reason": reason, "fields": claimed,
                                "authenticated_principal": principal.principal_id if principal else None},
                               remediation_id=plan.remediation_id)
-        return {k: v for k, v in body.items() if k.lower() not in IDENTITY_FIELDS}
+        return {k: v for k, v in body.items() if k.lower() not in ignored}
 
     def _expire(self, plan: RemediationPlan, reason: str) -> RemediationPlan:
         expired = revalidated(plan, approval_status=ApprovalStatus.EXPIRED)
@@ -285,7 +299,8 @@ class ApprovalService:
             raise PlanStateError(f"pipeline {registration.pipeline_id} lists no approvers; an ADMIN must add at least "
                                  "one on Register Pipeline before any plan can be approved")
         # SPEC L5 / I22: never collect an approval (or ask for more) for a plan policy would block. Nothing is recorded.
-        blocked = blocking_reasons(self._settings, self._store, self._store.get_incident(plan.incident_id), plan)
+        blocked = blocking_reasons(self._settings, self._store, self._store.get_incident(plan.incident_id), plan,
+                                   self.write_access)
         if blocked:
             raise PlanStateError("this plan cannot be approved now: " + "; ".join(blocked))
         try:
@@ -310,13 +325,25 @@ class ApprovalService:
             raise ApprovalError(f"every condition must be acknowledged; missing {sorted(required_ids - acknowledged)}")
         if any(r.decided_by == approver.principal_id for r in self.valid_approvals(plan, now)):
             raise PlanStateError(f"{approver.principal_id} already approved this plan version")
+        # SPEC B5 (LIVE): bound to the connection's write access as it is now; refused (nothing recorded) otherwise
+        incident = self._store.get_incident(plan.incident_id)
+        current = self._store.current_registration(incident.event.pipeline_id)
+        binding, problems = live_credential_problems(
+            self._settings, self.write_access, diagnosis_connection=registration.connection_id,
+            current_connection=current.connection_id if current is not None else None,
+            approvals=self.valid_approvals(plan, now), probe=True)
+        if problems:
+            raise PlanStateError("this plan cannot be approved now: " + "; ".join(problems))
 
         record = ApprovalRecord(
             approval_id=_new_id("apr"), remediation_id=plan.remediation_id, plan_version=plan.plan_version,
             plan_hash=server_hash, decision=ApprovalDecision.APPROVED, decided_by=approver.principal_id,
             principal_type=PrincipalType.HUMAN, role=self._authority(approver, registration),
             decided_at=now, conditions_acknowledged=sorted(acknowledged), comment=request.comment,
-            expires_at=plan.expires_at)
+            expires_at=plan.expires_at,
+            connection_id=binding.connection_id if binding else None,
+            credential_version=binding.credential_version if binding else None,
+            credential_fingerprint=binding.fingerprint if binding else None)
         self._store.add_approval(record)
 
         valid = self.valid_approvals(plan, now)
@@ -325,6 +352,8 @@ class ApprovalService:
         payload = {"approval_id": record.approval_id, "plan_version": plan.plan_version, "plan_hash": server_hash,
                    "approvals": len(valid), "required": required,
                    "conditions_acknowledged": record.conditions_acknowledged}
+        if binding is not None:  # the connection and credential version, never the fingerprint (SPEC B4)
+            payload.update(connection_id=binding.connection_id, credential_version=binding.credential_version)
         if not complete:
             self._life.record(plan.incident_id, AuditEventType.APPROVAL_RECORDED, payload,
                               actor=approver.audit_actor, remediation_id=plan.remediation_id)

@@ -59,6 +59,9 @@ class ExecutionRecord(BaseModel):
     queued_at: datetime
 
 
+_READ_NOW = object()  # effective_registration reads the current registration itself
+
+
 class HealingStore(ABC):
     # ---------------------------------------------------------------- incidents
     @abstractmethod
@@ -151,10 +154,15 @@ class HealingStore(ABC):
     def current_registration(self, pipeline_id: str) -> PipelineRegistration | None:
         """The pipeline's registration as saved now; None when it is not registered."""
 
-    def effective_registration(self, incident: IncidentRecord) -> PipelineRegistration:
+    def effective_registration(self, incident: IncidentRecord,
+                               current: "PipelineRegistration | None | object" = _READ_NOW) -> PipelineRegistration:
         """What approval, policy and live re-validation rely on: the diagnosis-time registration AND the current one
-        must both allow it. Never the diagnosis-time copy alone (a switch turned off later must stop the plan)."""
-        return strictest_registration(incident.registration, self.current_registration(incident.registration.pipeline_id))
+        must both allow it. Never the diagnosis-time copy alone (a switch turned off later must stop the plan).
+        ``current``: the current registration when the caller has just read it (one read per check); otherwise it
+        is read here."""
+        if current is _READ_NOW:
+            current = self.current_registration(incident.registration.pipeline_id)
+        return strictest_registration(incident.registration, current)  # type: ignore[arg-type]
 
     # ---------------------------------------------------------------- derived counts
     def executions_for_incident(self, incident_id: str) -> int:

@@ -71,6 +71,12 @@ def _positive_int(raw: str | None, name: str) -> int | None:
     return value
 
 
+def _secrets_key_problem(raw: str | None) -> str:
+    from security.secret_store import key_problem
+
+    return key_problem(raw)
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -94,6 +100,12 @@ class Settings(BaseModel):
     airflow_api_base_url: str = ""
     airflow_api_version: str = ""
     airflow_write_credentials_present: bool = False
+    airflow_write_credentials_present_any: bool = False  # any AIRFLOW_WRITE_* set, even alone (refused in LIVE)
+    # SPEC B5: why SECRETS_ENCRYPTION_KEY cannot be used ("" when it is valid). LIVE needs a valid key: it encrypts
+    # typed credentials and keys the credential fingerprint (B4).
+    secrets_key_problem: str = "SECRETS_ENCRYPTION_KEY is not set"
+    write_checks_per_hour: int = Field(default=6, ge=1)  # SPEC B4: write-access checks per connection per hour
+    write_check_max_age_hours: int = Field(default=24, ge=1)  # SPEC B4: how long a verified check counts
     anthropic_model: str = ""
     anthropic_api_key_present: bool = False
     llm_provider: LLMProviderName = LLMProviderName.AUTO
@@ -152,6 +164,11 @@ class Settings(BaseModel):
             airflow_api_base_url=e.get("AIRFLOW_API_BASE_URL", ""),
             airflow_api_version=e.get("AIRFLOW_API_VERSION", ""),
             airflow_write_credentials_present=write_present,
+            airflow_write_credentials_present_any=any(
+                e.get(n) for n in ("AIRFLOW_WRITE_USERNAME", "AIRFLOW_WRITE_PASSWORD", "AIRFLOW_WRITE_TOKEN")),
+            secrets_key_problem=_secrets_key_problem(e.get("SECRETS_ENCRYPTION_KEY")),
+            write_checks_per_hour=_int(e.get("WRITE_CHECKS_PER_HOUR"), 6, "WRITE_CHECKS_PER_HOUR"),
+            write_check_max_age_hours=_int(e.get("WRITE_CHECK_MAX_AGE_HOURS"), 24, "WRITE_CHECK_MAX_AGE_HOURS"),
             anthropic_model=e.get("ANTHROPIC_MODEL", ""),
             anthropic_api_key_present=bool(e.get("ANTHROPIC_API_KEY")),
             llm_provider=llm,
@@ -221,8 +238,13 @@ def validate_startup(settings: Settings) -> None:
             problems.append("AUTH_PROVIDER=demo is refused when HEALING_EXECUTION_MODE=LIVE")
         if not settings.healing_enabled:
             problems.append("LIVE requires HEALING_ENABLED=true")
-        if not settings.airflow_write_credentials_present:
-            problems.append("LIVE requires AIRFLOW_WRITE_* credentials")
+        if settings.airflow_write_credentials_present_any:
+            problems.append("LIVE is refused when any AIRFLOW_WRITE_* variable is set: in LIVE, write access comes "
+                            "only from the write credentials a customer ADMIN saved for each Airflow connection "
+                            "(SPEC B5); unset AIRFLOW_WRITE_USERNAME, AIRFLOW_WRITE_PASSWORD and AIRFLOW_WRITE_TOKEN")
+        if settings.secrets_key_problem:
+            problems.append(f"LIVE requires a valid SECRETS_ENCRYPTION_KEY (it encrypts typed credentials and keys "
+                            f"the credential fingerprint): {settings.secrets_key_problem}")
         if settings.demo_mode:
             problems.append("LIVE requires DEMO_MODE=false")
         if problems:

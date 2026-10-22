@@ -37,6 +37,7 @@ from actions.registry import ACTION_REGISTRY
 from actions.revalidation.revalidator import LiveStateRevalidator
 from actions.store import HealingStore, IncidentRecord, revalidated
 from actions.verification.verifier import Verifier
+from actions.write_access import WriteAccess
 from adapters.base.interfaces import AdapterError, PipelineAdapter, RemediationExecutor
 from agent.evidence_pipeline import EvidencePipeline
 from agent.llm_provider import LLMProvider
@@ -142,6 +143,7 @@ class HealingOrchestrator:
         report_sink: Callable[[UniversalTriageReport], None] | None = None,
         card_sink: Callable[[SolutionCard], None] | None = None,
         ui_base_url: str = "http://localhost:8501",
+        write_access: WriteAccess | None = None,
     ) -> None:
         self.settings = settings
         self._provider = provider
@@ -159,7 +161,9 @@ class HealingOrchestrator:
         self._agent = TriageAgent(adapter, provider, settings, audit, action_capabilities=capabilities, clock=clock,
                                   declarations=store.get_declaration,
                                   check_declarations=store.get_check_declaration)
-        self.approvals = ApprovalService(store, audit, settings, clock)
+        # SPEC B5: in LIVE, approval, policy, the live re-check and dispatch use this connection's own write access
+        self.write_access = write_access
+        self.approvals = ApprovalService(store, audit, settings, clock, write_access=write_access)
         self._life = Lifecycle(store, audit)
         self._executor = None if backend is None else HealingExecutor(
             store=store, audit=audit, settings=settings,
@@ -167,7 +171,7 @@ class HealingOrchestrator:
             revalidator=LiveStateRevalidator(adapter, auth, settings, clock, declarations=store.get_declaration),
             backend=backend, reader=adapter,
             verifier=Verifier(adapter, settings, clock=clock, sleep=sleep, check_declarations=self._declared_checks),
-            clock=clock, sleep=sleep)
+            clock=clock, sleep=sleep, write_access=write_access)
 
     @property
     def adapter(self) -> PipelineAdapter:

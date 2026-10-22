@@ -13,6 +13,9 @@ The sealed form is an opaque JSON string. Nothing in this module logs, prints or
 except ``unseal``, which is called only when an HTTP client is constructed.
 """
 
+import base64
+import hashlib
+import hmac
 import json
 from collections.abc import Mapping
 
@@ -36,12 +39,29 @@ DOCUMENTED_EXAMPLE_KEYS = frozenset({
 })
 
 
+_FINGERPRINT_CONTEXT = b"pipeline-failure-triage/credential-fingerprint/v1"
+
+
+def key_problem(raw: str | None) -> str:
+    """Why SECRETS_ENCRYPTION_KEY cannot be used, or "" when it is a valid key of one's own (never echoes it)."""
+    if not raw or not raw.strip():
+        return "SECRETS_ENCRYPTION_KEY is not set"
+    if raw.strip() in DOCUMENTED_EXAMPLE_KEYS:
+        return "SECRETS_ENCRYPTION_KEY is a published example value"
+    try:
+        Fernet(raw.strip().encode("ascii"))
+    except (ValueError, TypeError, UnicodeEncodeError):
+        return "SECRETS_ENCRYPTION_KEY is not a valid Fernet key"
+    return ""
+
+
 class SecretStore:
     def __init__(self, encryption_key: str | None, env: Mapping[str, str],
                  policy: ReferencePolicy | None = None) -> None:
         self._env = env
         self._policy = policy or ReferencePolicy()  # no lists: every env: reference is refused (SPEC B4)
         self._fernet: Fernet | None = None
+        self._fingerprint_key: bytes | None = None
         if encryption_key:
             if encryption_key.strip() in DOCUMENTED_EXAMPLE_KEYS:
                 raise SecretStoreError("SECRETS_ENCRYPTION_KEY is a published example value and protects nothing; "
@@ -51,6 +71,9 @@ class SecretStore:
             except (ValueError, TypeError) as exc:
                 raise SecretStoreError("SECRETS_ENCRYPTION_KEY is not a valid Fernet key "
                                        "(generate one with: python -m api.cli generate-secrets-key)") from exc
+            # SPEC B4: a key of its own for fingerprints, derived from (never equal to) the encryption key
+            raw = base64.urlsafe_b64decode(encryption_key.encode("ascii"))
+            self._fingerprint_key = hmac.new(raw, _FINGERPRINT_CONTEXT, hashlib.sha256).digest()
 
     @property
     def can_encrypt(self) -> bool:
@@ -124,6 +147,15 @@ class SecretStore:
             else:
                 raise SecretStoreError("stored credentials are malformed")
         return out
+
+    def fingerprint(self, values: Mapping[str, str | None]) -> str:
+        """SPEC B4: HMAC-SHA256, under a key derived from SECRETS_ENCRYPTION_KEY, of the resolved username, password
+        and token. Compared to detect a changed credential value (an env: reference repointed on the server). It is
+        never shown, logged or returned, and it cannot be used to recover a credential."""
+        if self._fingerprint_key is None:
+            raise SecretStoreError("SECRETS_ENCRYPTION_KEY is not configured; credentials cannot be fingerprinted")
+        canonical = json.dumps([values.get(field) or None for field in FIELDS], separators=(",", ":"))
+        return hmac.new(self._fingerprint_key, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
 
     @staticmethod
     def describe(sealed: str) -> str:

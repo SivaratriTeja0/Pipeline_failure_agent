@@ -29,6 +29,11 @@ class AirflowConnectionView(StrictModel):
     environment: str
     read_auth: Literal["basic", "token", "env_reference"]
     write_configured: bool = False
+    # SPEC B4: the server-generated credential version (new on every replacement or removal) and whether write
+    # access is verified for the credentials as they are now. Never a credential or fingerprint.
+    credential_version: int = 0
+    write_access: Literal["verified", "not_verified", "none"] = "none"
+    write_access_detail: str = ""
     created_by: str
     created_at: datetime
     demo: bool = False
