@@ -1091,7 +1091,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
 
     @app.post("/airflow-connections/{connection_id}/test")
     def test_connection(connection_id: str, principal: Principal = engineer) -> dict[str, Any]:
-        return c.connections.test(connection_id)
+        return c.connections.test(connection_id, principal)
 
     @app.put("/airflow-connections/{connection_id}/write-credentials")
     def set_write_credentials(connection_id: str, body: Credentials, principal: Principal = human_admin) -> dict[str, Any]:

@@ -715,12 +715,23 @@ flowchart LR
 
 **1. Connect Airflow** (`POST /airflow-connections`, ENGINEER or ADMIN).
 - Fields: name, base URL, API version (v1), environment, and read credentials (username and password, or a token).
-- **Connect checks the read credentials before saving them**, GET only through the read client: the version, the
-  health, and one DAG listed (Airflow 2 answers `/health` and `/version` without authentication, so only the DAG
-  listing proves the account). A 401 or 403 refuses the save with the reason, and nothing is stored. An Airflow
-  that cannot be reached, or that answers oddly, is saved with the reason, so you can **Test** later. Replacing
-  the read credentials (`PUT /airflow-connections/{id}/read-credentials`) is checked the same way: a refused
-  replacement changes nothing. **Test connection** runs the same check on the saved credentials.
+- **Connect checks the read credentials before saving them**, GET only through the guarded read client (URL-safety
+  rules, redirects never followed): the version, the health, and one DAG listed (Airflow 2 answers `/health` and
+  `/version` without authentication, so only the DAG listing proves the account). Each request has
+  `CONNECT_CHECK_REQUEST_TIMEOUT_SECONDS` (5) and the whole check `CONNECT_CHECK_DEADLINE_SECONDS` (12).
+  - A 401 or 403 refuses the save, and nothing is stored. A 403 on the DAG listing names the missing permission
+    only on Airflow 2 (`can read on DAGs`, part of the Viewer role); on Airflow 3 it depends on the auth manager,
+    so the reason says only that the account may not read DAGs.
+  - An Airflow that cannot be reached, is too slow, redirects or answers oddly is saved with the reason, so you can
+    **Test** later. An account that logs in but sees no DAGs is saved with a warning.
+  - Every reason is one of a fixed set of texts: no response body, exception text, URL or credential is ever echoed.
+  - Replacing the read credentials (`PUT /airflow-connections/{id}/read-credentials`) is checked the same way: a
+    refused replacement changes nothing. **Test connection** runs the same check on the saved credentials.
+  - Every attempt (Connect, read replacement, Test; refused, rate-limited or not) is audited as
+    `CONNECTION_CHECKED` with who, which action, the connection (once saved), the result and a reason code.
+  - Limits: `CONNECT_CHECKS_PER_PRINCIPAL_PER_10_MINUTES` (10, all three actions),
+    `CONNECTION_TESTS_PER_CONNECTION_PER_HOUR` (6, Test only) and `CONNECT_CHECKS_PER_HOUR` (60, the whole
+    server). More are refused with 429, send nothing and use up nothing.
 - `GET /airflow-connections` never returns a credential.
 
 Credentials are sealed by `security/secret_store.py`. Each value is either an `env:VARIABLE_NAME` reference (only
@@ -1121,6 +1132,15 @@ $env:DISABLE_SQLALCHEMY_CEXT = "1"
 pip install --force-reinstall --no-deps --no-binary sqlalchemy "sqlalchemy==2.1.4"
 ```
 
+**Smart App Control can block a driver DLL without any change on your machine.** On Windows 11 with Smart App
+Control on (policy `VerifiedAndReputableDesktop`), an unsigned DLL is allowed or blocked by its cloud reputation, so
+the answer can change from one day to the next while nothing local changes: no update, reboot, policy file or venv
+change. Seen here on 2026-10-22: psycopg's bundled `psycopg_binary.libs\libcrypto-3-x64-*.dll` was refused
+(`DLL load failed while importing pq: An Application Control policy has blocked this file`), and loaded again four
+days later. The Code Integrity log (`Microsoft-Windows-CodeIntegrity/Operational`, events 3077 and 3033) names the
+file and the policy. If it happens, run the PostgreSQL tests inside a Linux container instead; SQLite and the
+in-memory store are not affected.
+
 ## Environment variables
 
 All variables are listed in `.env.example` with safe defaults.
@@ -1160,6 +1180,10 @@ All variables are listed in `.env.example` with safe defaults.
 | `WRITE_CHECKS_PER_HOUR` | `6` | Write-access checks per connection per hour (LIVE); more get HTTP 429 and send nothing |
 | `WRITE_CHECK_MAX_AGE_HOURS` | `24` | A verified write-access check counts this long |
 | `HEALING_SETUP_REQUESTS_PER_PIPELINE_PER_HOUR` | `3` | Healing setup requests per pipeline per hour, across all principals (also one per principal per pipeline per hour); 429 beyond |
+| `CONNECT_CHECK_REQUEST_TIMEOUT_SECONDS`, `CONNECT_CHECK_DEADLINE_SECONDS` | `5`, `12` | Connect's read-credential check: the limit for each request, and for the whole check |
+| `CONNECT_CHECKS_PER_PRINCIPAL_PER_10_MINUTES` | `10` | Read-credential checks (Connect, read replacement, Test) per person per 10 minutes; 429 beyond |
+| `CONNECTION_TESTS_PER_CONNECTION_PER_HOUR` | `6` | Tests of one connection per hour, across everyone; 429 beyond |
+| `CONNECT_CHECKS_PER_HOUR` | `60` | Read-credential checks on the whole server per hour; 429 beyond |
 | `CREDENTIAL_ENV_READ_NAMES` | (empty) | `env:` names a read credential may reference: exact names or `PREFIX_*` (prefix of at least 4 characters). Server settings are always refused. Keep empty when hosting for a customer |
 | `CREDENTIAL_ENV_WRITE_NAMES` | (empty) | The same, for write credentials. A name may not be on both lists |
 | `AIRFLOW_ALLOWED_HOSTS` | (empty) | Comma-separated hosts that may resolve to private addresses (loopback also needs DEMO_MODE) |

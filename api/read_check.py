@@ -1,0 +1,145 @@
+"""The read-credential check run by Connect Airflow, read-credential replacement and Test (new-user improvements).
+
+GET only, through the guarded read client (SPEC B4, I9): the version, the health, then one DAG listed, because
+Airflow 2 answers /health and /version without authentication. Each request has CONNECT_CHECK_REQUEST_TIMEOUT_SECONDS
+(default 5) and the whole check CONNECT_CHECK_DEADLINE_SECONDS (default 12); a later request gets only the time left.
+
+Every outcome is one of the fixed reasons below. Nothing from the exception, the response or the request (URL,
+credentials, names) is ever put in a reason, so nothing a caller or Airflow supplied is echoed back.
+"""
+
+import re
+import threading
+from collections import defaultdict, deque
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from typing import Any, Literal
+
+import httpx
+
+from adapters.airflow.client import (AirflowAuthError, AirflowNotFoundError, AirflowReadClient, AirflowReadConfig,
+                                     AirflowResponseError, AirflowUnavailableError)
+from adapters.airflow.safe_http import BlockedDestinationError
+from adapters.base.interfaces import AdapterError
+from security.url_safety import UnsafeUrlError
+
+Status = Literal["verified", "warning", "refused", "not_checked"]
+
+REASONS: dict[str, str] = {
+    "verified": "Airflow answered and the read account can read DAGs",
+    "no_dags": "Airflow accepted the credentials, but the account sees no DAGs: check its DAG access in Airflow",
+    "rejected": "Airflow did not accept these credentials (401): check the username and password, or the token",
+    # Airflow 2's DAG listing needs read access to DAGs (FAB permission "can read on DAGs"). On Airflow 3 the
+    # permission depends on the configured auth manager, so it is not named there.
+    "forbidden_dags_v1": ('the account may not read DAGs (403): on Airflow 2 it needs the "can read on DAGs" '
+                          "permission, which the Viewer role has"),
+    "forbidden_dags": "the account may not read DAGs (403)",
+    "forbidden": "Airflow refused this account (403)",
+    "not_found": "no Airflow REST API was found at this URL for this API version: check the URL",
+    "unreachable": "Airflow could not be reached",
+    "timeout": "Airflow did not answer in time",
+    "redirect": "Airflow answered with a redirect, which is never followed: check the URL",
+    "blocked": "the address is not allowed by the URL-safety rules",
+    "server_error": "Airflow answered with an error",
+    "bad_response": "Airflow's answer was not understood",
+    "error": "the check could not be completed",
+}
+REFUSED = {"rejected", "forbidden_dags_v1", "forbidden_dags", "forbidden"}
+LIMIT_TEXT = {
+    "rate_limited_principal": "too many connection checks from you; try again in a few minutes",
+    "rate_limited_connection": "this connection was tested too often in the last hour; try again later",
+    "rate_limited_server": "too many connection checks on this server in the last hour; try again later",
+}
+_VERSION = re.compile(r"\d{1,3}\.\d{1,4}(\.\d{1,6})?([.+-][0-9A-Za-z.+-]{1,32})?")
+_SCHEDULER = {"healthy", "unhealthy"}
+
+
+def result(reason: str, *, version: str | None = None, scheduler: str | None = None) -> dict[str, Any]:
+    status: Status = ("verified" if reason == "verified" else "warning" if reason == "no_dags"
+                      else "refused" if reason in REFUSED else "not_checked")
+    return {"ok": status in ("verified", "warning"), "status": status, "reason": reason, "detail": REASONS[reason],
+            # shown only when it looks like a version or a known scheduler state: Airflow's text is never echoed
+            "airflow_version": version if version and _VERSION.fullmatch(version) else None,
+            "scheduler": scheduler if scheduler in _SCHEDULER else None}
+
+
+def _reason(exc: Exception, step: str, api_version: str) -> str:
+    if isinstance(exc, AirflowAuthError):
+        if exc.status == 401:
+            return "rejected"
+        if step == "dags":
+            return "forbidden_dags_v1" if api_version == "v1" else "forbidden_dags"
+        return "forbidden"
+    if isinstance(exc, AirflowNotFoundError):
+        return "not_found"
+    if isinstance(exc, AirflowUnavailableError):
+        cause = exc.__cause__
+        if isinstance(cause, httpx.TimeoutException):
+            return "timeout"
+        return "unreachable" if isinstance(cause, httpx.TransportError) else "server_error"
+    if isinstance(exc, AirflowResponseError):
+        return "redirect" if exc.status is not None and 300 <= exc.status < 400 else "bad_response"
+    if isinstance(exc, (BlockedDestinationError, UnsafeUrlError)):
+        return "blocked"
+    if isinstance(exc, AdapterError):
+        return "bad_response"
+    return "error"
+
+
+def run_read_check(http: httpx.Client, base_url: str, api_version: str, *, request_timeout: float,
+                   deadline: float, monotonic: Callable[[], float], set_timeouts: bool = True) -> dict[str, Any]:
+    """The three GETs, each within its timeout and all within the deadline. Never raises for Airflow's answers."""
+    client = AirflowReadClient(AirflowReadConfig(base_url=base_url, api_version=api_version), http=http)
+    start = monotonic()
+    answers: dict[str, Any] = {}
+    steps: list[tuple[str, Callable[[], Any]]] = [("version", client.version), ("health", client.health),
+                                                  ("dags", lambda: client.list_dags(limit=1))]
+    for step, call in steps:
+        left = deadline - (monotonic() - start)
+        if left <= 0:
+            return result("timeout")
+        if set_timeouts:  # the in-process FAKE AIRFLOW client is shared and never times out: left alone
+            http.timeout = httpx.Timeout(min(request_timeout, left))
+        try:
+            answers[step] = call()
+        except Exception as exc:  # noqa: BLE001 - every failure becomes one fixed reason; nothing is re-raised
+            return result(_reason(exc, step, api_version))
+    health = answers["health"]
+    scheduler = health.scheduler.status if health.scheduler else None
+    version = answers["version"].version
+    if not answers["dags"].dags and answers["dags"].total_entries == 0:
+        return result("no_dags", version=version, scheduler=scheduler)
+    return result("verified", version=version, scheduler=scheduler)
+
+
+class CheckLimiter:
+    """The three limits on checks, on the server's clock: per principal per 10 minutes (Connect, read replacement
+    and Test), per connection per hour (Test only) and per server per hour (all). A check is counted only when every
+    limit allows it, so a refused one uses up nothing."""
+
+    def __init__(self, *, per_principal: int, per_connection: int, per_server: int,
+                 clock: Callable[[], datetime]) -> None:
+        self._limits = {"principal": (per_principal, timedelta(minutes=10)),
+                        "connection": (per_connection, timedelta(hours=1)),
+                        "server": (per_server, timedelta(hours=1))}
+        self._clock = clock
+        self._hits: dict[tuple[str, str], deque[datetime]] = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def refusal(self, principal_id: str, *, test_of: str | None) -> str | None:
+        """None, and the check is counted; or the reason code it is refused with, and nothing is counted."""
+        now = self._clock()
+        keys = [("principal", principal_id), ("server", "*")] + ([("connection", test_of)] if test_of else [])
+        with self._lock:
+            for kind, key in keys:
+                hits = self._hits[(kind, key)]
+                while hits and now - hits[0] >= self._limits[kind][1]:
+                    hits.popleft()
+            for kind, key in (("principal", principal_id), ("connection", test_of), ("server", "*")):
+                if key is None:
+                    continue
+                if len(self._hits[(kind, key)]) >= self._limits[kind][0]:
+                    return f"rate_limited_{kind}"
+            for kind, key in keys:
+                self._hits[(kind, key)].append(now)
+            return None

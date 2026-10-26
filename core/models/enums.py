@@ -403,6 +403,9 @@ class AuditEventType(str, Enum):
     PRINCIPAL_DISABLED = "PRINCIPAL_DISABLED"
     DEPLOYMENT_BOUND = "DEPLOYMENT_BOUND"  # SPEC A8: the database is bound to this deployment's customer
     HEALING_SETUP_REQUESTED = "HEALING_SETUP_REQUESTED"  # SPEC Part Q: asked for healing; changes nothing
+    # every read-credential check attempt (Connect, read replacement, Test), refused or not: who, action, connection,
+    # result and a reason code; never a credential and never the raw input
+    CONNECTION_CHECKED = "CONNECTION_CHECKED"
     DIAGNOSE_REQUESTED = "DIAGNOSE_REQUESTED"
     SOLUTION_CARD_GENERATED = "SOLUTION_CARD_GENERATED"
     SOLUTION_CARD_SUPPRESSED_CODE = "SOLUTION_CARD_SUPPRESSED_CODE"

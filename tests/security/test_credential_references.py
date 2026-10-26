@@ -25,6 +25,11 @@ from core.config import ConfigurationError, Settings
 from security.secret_store import SecretStore, SecretStoreError
 from tests.api_helpers import build_api
 from tests.integration.test_guided_fix import KEY, public
+from core.models.auth import Principal
+from core.models.enums import PrincipalType, Role
+
+ENGINEER = Principal(principal_id="human-engineer", principal_type=PrincipalType.HUMAN,
+                     roles=frozenset({Role.ENGINEER}), auth_method="token")  # who presses Test
 
 REPO = Path(__file__).resolve().parents[2]
 # Placeholder values (not secrets): each must never appear in a response, log or audit payload.
@@ -302,7 +307,7 @@ def test_a_reference_delisted_after_save_is_refused_at_use_and_nothing_is_sent(t
     env = {**VALUES, **db, "CREDENTIAL_ENV_READ_NAMES": "KIT_READ_USERNAME", "CREDENTIAL_ENV_WRITE_NAMES": "KIT_WRITE_*"}
     restarted = AppContainer(settings(**{k: v for k, v in env.items() if k.startswith("CREDENTIAL_")}, **db), env,
                              url_resolver=public, connection_transport=recorder)
-    result = restarted.connections.test(cid)
+    result = restarted.connections.test(cid, ENGINEER)
     assert result["ok"] is False and "KIT_READ_PASSWORD" in result["detail"]
     assert_no_value(str(result))
     assert recorder.requests == []
@@ -316,7 +321,7 @@ def test_a_reference_whose_variable_is_unset_after_save_is_refused_at_use_and_no
     recorder = Recorder()
     env = {k: v for k, v in {**VALUES, **LISTS, **db}.items() if k != "KIT_READ_PASSWORD"}
     restarted = AppContainer(settings(**LISTS, **db), env, url_resolver=public, connection_transport=recorder)
-    result = restarted.connections.test(cid)
+    result = restarted.connections.test(cid, ENGINEER)
     assert result["ok"] is False and "KIT_READ_PASSWORD" in result["detail"] and "not set" in result["detail"]
     assert recorder.requests == []
 
@@ -455,7 +460,7 @@ def test_planted_referenced_values_never_reach_error_responses_logs_or_the_audit
         # use after the read password's variable is gone: refused at use
         env = {k: v for k, v in {**VALUES, **LISTS, **planted, **db}.items() if k != "KIT_READ_PASSWORD"}
         restarted = AppContainer(settings(**LISTS, **db), env, url_resolver=public, connection_transport=Recorder())
-        texts.append(str(restarted.connections.test(cid)))
+        texts.append(str(restarted.connections.test(cid, ENGINEER)))
         audit = json.dumps([e.model_dump(mode="json") for e in api.container.audit_store.all()])
     finally:
         for lg in loggers:

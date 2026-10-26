@@ -108,6 +108,12 @@ class Settings(BaseModel):
     write_check_max_age_hours: int = Field(default=24, ge=1)  # SPEC B4: how long a verified check counts
     # SPEC Part Q: healing setup requests per pipeline per hour, across all principals (one per principal too)
     healing_setup_requests_per_pipeline_per_hour: int = Field(default=3, ge=1)
+    # Connect Airflow's read-credential check (Connect, read replacement, Test): timeouts and limits
+    connect_check_request_timeout_seconds: float = Field(default=5.0, gt=0)
+    connect_check_deadline_seconds: float = Field(default=12.0, gt=0)
+    connect_checks_per_principal_per_10_minutes: int = Field(default=10, ge=1)
+    connection_tests_per_connection_per_hour: int = Field(default=6, ge=1)
+    connect_checks_per_hour: int = Field(default=60, ge=1)
     anthropic_model: str = ""
     anthropic_api_key_present: bool = False
     llm_provider: LLMProviderName = LLMProviderName.AUTO
@@ -174,6 +180,15 @@ class Settings(BaseModel):
             healing_setup_requests_per_pipeline_per_hour=_int(
                 e.get("HEALING_SETUP_REQUESTS_PER_PIPELINE_PER_HOUR"), 3,
                 "HEALING_SETUP_REQUESTS_PER_PIPELINE_PER_HOUR"),
+            connect_check_request_timeout_seconds=_positive_float(
+                e.get("CONNECT_CHECK_REQUEST_TIMEOUT_SECONDS"), "CONNECT_CHECK_REQUEST_TIMEOUT_SECONDS") or 5.0,
+            connect_check_deadline_seconds=_positive_float(
+                e.get("CONNECT_CHECK_DEADLINE_SECONDS"), "CONNECT_CHECK_DEADLINE_SECONDS") or 12.0,
+            connect_checks_per_principal_per_10_minutes=_int(
+                e.get("CONNECT_CHECKS_PER_PRINCIPAL_PER_10_MINUTES"), 10, "CONNECT_CHECKS_PER_PRINCIPAL_PER_10_MINUTES"),
+            connection_tests_per_connection_per_hour=_int(
+                e.get("CONNECTION_TESTS_PER_CONNECTION_PER_HOUR"), 6, "CONNECTION_TESTS_PER_CONNECTION_PER_HOUR"),
+            connect_checks_per_hour=_int(e.get("CONNECT_CHECKS_PER_HOUR"), 60, "CONNECT_CHECKS_PER_HOUR"),
             anthropic_model=e.get("ANTHROPIC_MODEL", ""),
             anthropic_api_key_present=bool(e.get("ANTHROPIC_API_KEY")),
             llm_provider=llm,

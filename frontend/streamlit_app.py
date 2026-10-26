@@ -1178,10 +1178,13 @@ def page_connect(api: TriageApi) -> None:
                     + f"added by {html.escape(conn['created_by'])}")
             if action.button("Test", key=f"test-{conn['connection_id']}", icon=":material/network_check:"):
                 result = call(api.post, f"/airflow-connections/{conn['connection_id']}/test", {})
-                if result and result.get("ok"):
-                    st.toast(f"Connected: Airflow {result.get('airflow_version')}", icon=":material/check_circle:")
+                if result and result.get("status") == "verified":
+                    version = f" (Airflow {result['airflow_version']})" if result.get("airflow_version") else ""
+                    st.toast(f"Connected{version}: {result.get('detail')}", icon=":material/check_circle:")
+                elif result and result.get("status") == "warning":
+                    st.warning(f"{result.get('detail')}.", icon=":material/warning:")
                 elif result:
-                    st.error(f"Connection test failed: {result.get('detail')}")
+                    st.error(f"Connection test failed: {result.get('detail')}.")
     with right, ui.card("conn-add"):
         ui.section("Add a connection", "add_link")
         with st.form("connect-airflow", border=False, clear_on_submit=True):
@@ -1209,12 +1212,14 @@ def page_connect(api: TriageApi) -> None:
                 created = call(api.post, "/airflow-connections", body)
                 if created:
                     check = created.get("read_check") or {}
-                    if check.get("ok"):
+                    if check.get("status") == "verified":
                         _saved_then_redraw(f"Connected {created['name']} ({created['connection_id']}): "
                                            f"{check.get('detail')}. Now import its DAGs below.")
-                    else:  # saved, but Airflow could not confirm the credentials (a refusal is an error instead)
-                        st.session_state["connect_warning"] = (f"Saved, but the credentials were {check.get('detail')}"
-                                                               if check else None)
+                    else:  # saved; a refusal (401/403) is an error instead and saves nothing
+                        st.session_state["connect_warning"] = (
+                            check.get("detail") + "." if check.get("status") == "warning" else
+                            f"The credentials could not be checked: {check.get('detail')}. Use Test when Airflow "
+                            "can be reached.")
                         _saved_then_redraw(f"Saved {created['name']} ({created['connection_id']}).")
 
     if not conns:

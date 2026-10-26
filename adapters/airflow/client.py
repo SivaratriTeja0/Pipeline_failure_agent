@@ -73,6 +73,10 @@ class AirflowNotFoundError(AdapterError):
 class AirflowResponseError(AdapterError):
     """Unexpected status or a response that does not match the API contract."""
 
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
 
 class ReadOnlyViolation(RuntimeError):
     """A non-GET request was attempted through the read client."""
@@ -189,7 +193,7 @@ class AirflowReadClient:
         if status >= 500:
             raise AirflowUnavailableError(f"Airflow error {status} for {path}")
         if status != 200:
-            raise AirflowResponseError(f"unexpected status {status} for {path}")
+            raise AirflowResponseError(f"unexpected status {status} for {path}", status)
         return response
 
     def _get_model(self, model: type[M], path: str, params: dict[str, Any] | None = None) -> M:
