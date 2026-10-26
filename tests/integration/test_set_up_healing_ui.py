@@ -158,6 +158,29 @@ def test_B_non_admin_sees_every_blocking_reason_and_ask_an_admin_with_no_button(
     assert {method for method, _ in requests_sent} <= {"GET"}, requests_sent
 
 
+def test_B_non_admin_engineer_can_ask_an_admin_which_sends_one_request_and_changes_nothing(server, requests_sent):
+    """SPEC Part Q: the healing setup request, from the card. One POST, nothing else; the server's registration is
+    unchanged and the message lists what the server says is missing."""
+    at = app_for(server, "Incident Details", principal="demo-engineer")
+    before = registration(server, "sales_etl")
+    next(t for t in at.text_input if t.label == "Note for the admins (optional)").set_value("nightly blips")
+    requests_sent.clear()
+    next(b for b in at.button if b.label == "Ask an admin to set up healing").click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    posts = [(m, p) for m, p in requests_sent if m != "GET"]
+    assert posts == [("POST", "/pipelines/sales_etl/healing-setup-request")], requests_sent
+    message = " ".join(s.value for s in at.success)
+    assert "Sent to the admins. Nothing was changed." in message and "healing switch is off" in message
+    assert registration(server, "sales_etl") == before
+
+
+@pytest.mark.parametrize("principal", ["demo-admin", "demo-viewer"])
+def test_B_the_ask_an_admin_button_is_only_for_non_admin_engineers(server, principal):
+    at = app_for(server, "Incident Details", principal=principal)
+    assert not [b for b in at.button if b.label == "Ask an admin to set up healing"]
+
+
 def test_B_after_the_admin_saves_healing_on_the_card_offers_diagnose_again(tmp_path, requests_sent):
     """The whole path the sentence describes, through the UI: Set up healing, save on Register Pipeline, come back
     to the incident, and Diagnose again is there. Its own server, so the shared one keeps healing off."""

@@ -18,6 +18,7 @@ Role checks happen here and again inside the healing services (defence in depth)
   PUT / DELETE /airflow-connections/{id}/write-credentials  HUMAN ADMIN (new credential version; blocks open plans)
   POST /incidents/{id}/recheck           HUMAN ENGINEER or ADMIN (read-only re-check of an attested fix)
   POST /remediation/{id}/request-approval  any HUMAN (notifies approvers; changes nothing)
+  POST /pipelines/{id}/healing-setup-request  HUMAN ENGINEER or ADMIN (one notice, rate-limited; changes nothing)
 
 An approved plan executes in a background task after the approval response is returned; the
 approval call itself never dispatches anything synchronously.
@@ -44,7 +45,8 @@ from api.connections import ConnectionRequestError, RateLimiter
 from api.container import FAKE_AIRFLOW_LABEL, AppContainer
 from api.metrics import CONTENT_TYPE, render_metrics
 from api.webhooks import SIGNATURE_HEADER, verify_webhook
-from notifications.notifier import approver_self_added_notification
+from api.healing_setup import SetupRequestLimiter, missing_for_healing
+from notifications.notifier import NOTE_MAX, approver_self_added_notification, clean_note, healing_setup_notification
 from core.evidence.conventions import BASIS_INFERRED, cause_cleared_basis
 from core.evidence.explorer import build_evidence_view
 from core.evidence.integrity import IntegrityStatus, check_integrity, recorded_digests
@@ -174,6 +176,12 @@ class ReasonRequest(BaseModel):
 
 class NoteRequest(BaseModel):
     note: str = Field(min_length=1, max_length=2000)
+
+
+class HealingSetupRequest(BaseModel):
+    """SPEC Part O, Q: only an optional note. Who asked, when and what is missing come from the server."""
+
+    note: str | None = Field(default=None, max_length=NOTE_MAX)
 
 
 class LoginRequest(BaseModel):
@@ -596,6 +604,38 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         if self_added and principal.has_role(Role.ADMIN):
             c.notifier.send(approver_self_added_notification(body.pipeline_id, principal.principal_id, when,
                                                              c.ui_base_url))
+
+    setup_limiter = SetupRequestLimiter(c.settings.healing_setup_requests_per_pipeline_per_hour, c.clock)
+
+    @app.post("/pipelines/{pipeline_id}/healing-setup-request", status_code=201)
+    def healing_setup_request(pipeline_id: str, raw: dict[str, Any] | None = Body(None),
+                              principal: Principal = human_engineer) -> dict[str, Any]:
+        """SPEC Part Q: one notice through the configured channel asking for healing to be set up. It changes no
+        setting, switch, credential or approval; approval never happens from a notice."""
+        reg = registration(pipeline_id)
+        raw = raw or {}
+        ignored = sorted(set(raw) - set(HealingSetupRequest.model_fields))
+        if ignored:  # an identity, a time or a list of missing items in the body is never used
+            _log.warning("healing_setup_request_body_fields_ignored",
+                         extra={"fields": ignored, "principal": principal.principal_id})
+        try:
+            body = HealingSetupRequest.model_validate({k: v for k, v in raw.items() if k not in ignored})
+        except ValidationError as exc:
+            raise RequestValidationError(exc.errors()) from exc
+        refusal = setup_limiter.refusal(principal.principal_id, reg.pipeline_id)
+        if refusal is not None:
+            raise HTTPException(429, refusal)
+        missing = missing_for_healing(c.settings, reg, c.store.is_halted(), c.connections.view)
+        note, when = clean_note(body.note), c.clock()
+        c.notifier.send(healing_setup_notification(reg.pipeline_id, principal.principal_id, when, missing, note,
+                                                   c.ui_base_url))
+        c.audit.record(incident_id=f"pipeline:{reg.pipeline_id}", actor=principal.audit_actor,
+                       event_type=AuditEventType.HEALING_SETUP_REQUESTED,
+                       payload={"by": principal.principal_id, "pipeline_id": reg.pipeline_id, "missing": missing,
+                                "note": note})
+        return {"pipeline_id": reg.pipeline_id, "requested_by": principal.principal_id, "missing": missing,
+                "note": "Sent to the configured channel. Nothing was changed: an ADMIN sets up healing in Register "
+                        "Pipeline, and the operator sets the server's mode and switch."}
 
     def pipeline_view(reg: PipelineRegistration) -> dict[str, Any]:
         """The registration plus each owner idempotency declaration as the Pipelines page shows it (SPEC F1)."""

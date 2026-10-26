@@ -483,6 +483,22 @@ SERVICE principals, including any agent account, can **never** approve.
 - Any identity field in a request body (such as `approved_by`) is ignored and logged as `SUSPICIOUS_REQUEST`.
 - Notifications link only to the authenticated UI; they never carry an approval link.
 
+**Admin notices.** Two notices go to the deployment's configured channel (Slack or email), not to individual
+principals. Importing a pipeline sends none. With no channel configured, the server logs `notices_console_only` at
+startup: notices then reach only the console.
+- *Approver self-added:* an ADMIN added themselves to `approver_ids`. It names only who, which pipeline and when.
+- *Healing setup requested:* a HUMAN ENGINEER or ADMIN pressed **Ask an admin to set up healing**
+  (`POST /pipelines/{id}/healing-setup-request`). It names the pipeline, who asked (from the login, never the
+  request body), when, and what is still missing, which the server works out from its own settings: the server mode
+  and global switch, the halt, write access, the pipeline's healing switch, allowed actions and approvers. The
+  optional note is untrusted: secrets are scrubbed, PII is masked, Slack mentions and link markup are removed, and
+  it is flattened to one line of at most 500 characters. One request per principal per pipeline per hour, and
+  `HEALING_SETUP_REQUESTS_PER_PIPELINE_PER_HOUR` (default 3) per pipeline across everyone; more are refused with
+  429 and send nothing. Audited as `HEALING_SETUP_REQUESTED`.
+
+Neither notice contains evidence, log text or a credential, and neither changes anything: no setting, switch,
+credential or approval is set by sending or receiving one, and nothing can be approved from one.
+
 **Invalid approvals** never lead to execution: no response, a timeout, expiry, auto-approval, SAFE rerun safety, approval text in a webhook or in evidence, an identity in the request body, or a SERVICE principal.
 
 ## Policy and live re-validation
@@ -961,6 +977,7 @@ Run with `uvicorn api.main:app`. All endpoints except `/health` require authenti
 | `GET /incidents/{id}/solution`, `GET /incidents/{id}/progress` | any |
 | `POST /incidents/{id}/recheck` | HUMAN ENGINEER or ADMIN |
 | `POST /remediation/{id}/request-approval` | any HUMAN; notifies approvers, changes nothing |
+| `POST /pipelines/{id}/healing-setup-request` | HUMAN ENGINEER or ADMIN; one notice naming what is missing, changes nothing; one per principal per pipeline per hour and `HEALING_SETUP_REQUESTS_PER_PIPELINE_PER_HOUR` per pipeline (429 beyond) |
 
 Interactive docs (DEMO_MODE only): `http://localhost:8000/docs`.
 
@@ -1137,6 +1154,7 @@ All variables are listed in `.env.example` with safe defaults.
 | `SECRETS_ENCRYPTION_KEY` | (empty) | Fernet key for stored connection credentials (`python -m api.cli generate-secrets-key`); it also keys the credential fingerprint. Required in LIVE. Without it only listed `env:` references are accepted |
 | `WRITE_CHECKS_PER_HOUR` | `6` | Write-access checks per connection per hour (LIVE); more get HTTP 429 and send nothing |
 | `WRITE_CHECK_MAX_AGE_HOURS` | `24` | A verified write-access check counts this long |
+| `HEALING_SETUP_REQUESTS_PER_PIPELINE_PER_HOUR` | `3` | Healing setup requests per pipeline per hour, across all principals (also one per principal per pipeline per hour); 429 beyond |
 | `CREDENTIAL_ENV_READ_NAMES` | (empty) | `env:` names a read credential may reference: exact names or `PREFIX_*` (prefix of at least 4 characters). Server settings are always refused. Keep empty when hosting for a customer |
 | `CREDENTIAL_ENV_WRITE_NAMES` | (empty) | The same, for write credentials. A name may not be on both lists |
 | `AIRFLOW_ALLOWED_HOSTS` | (empty) | Comma-separated hosts that may resolve to private addresses (loopback also needs DEMO_MODE) |

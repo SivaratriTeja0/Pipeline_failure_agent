@@ -452,6 +452,27 @@ def is_human_admin(api: TriageApi) -> bool:
     return me.get("principal_type") == "HUMAN" and "ADMIN" in (me.get("roles") or [])
 
 
+def is_human_engineer(api: TriageApi) -> bool:
+    """HUMAN with ENGINEER or ADMIN (GET /me), for showing the healing setup request. The API enforces it."""
+    me = call(api.get, "/me") or {}
+    return me.get("principal_type") == "HUMAN" and bool({"ENGINEER", "ADMIN"} & set(me.get("roles") or []))
+
+
+def healing_setup_request_form(api: TriageApi, pipeline_id: str, key: str) -> None:
+    """SPEC Part Q: ask the admins, through the configured channel, to set up healing for this pipeline. The server
+    works out what is missing; the note is optional and sent as plain text. Nothing is changed by asking."""
+    with st.form(f"setup-request-{key}", border=False, clear_on_submit=True):
+        note = st.text_input("Note for the admins (optional)", max_chars=500,
+                             placeholder="e.g. this load fails on network blips most nights")
+        if st.form_submit_button("Ask an admin to set up healing", icon=":material/notifications:"):
+            result = call(api.post, f"/pipelines/{pipeline_id}/healing-setup-request", {"note": note or None})
+            if result:
+                missing = result.get("missing") or []
+                st.success("Sent to the admins. Nothing was changed. "
+                           + ("Still missing: " + "; ".join(missing) + "." if missing
+                              else "Nothing is missing on the server's side."))
+
+
 def _server_now() -> datetime:
     """The API's clock (the DEMO CLOCK in demo mode), so countdowns match what the server enforces."""
     raw = st.session_state.get("health", {}).get("server_time")
@@ -1554,6 +1575,8 @@ def solution_card(api: TriageApi, incident_id: str, report: dict[str, Any]) -> N
                     else:
                         st.caption("Ask an admin to change the pipeline's healing settings in Register Pipeline. "
                                    + after)
+                if not is_human_admin(api) and is_human_engineer(api):
+                    healing_setup_request_form(api, report["pipeline_id"], "card")
             if label == "Accept & fix":
                 if st.button("Accept & fix", type="primary", icon=":material/build_circle:",
                              disabled=bool(blocked_by),

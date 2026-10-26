@@ -106,6 +106,8 @@ class Settings(BaseModel):
     secrets_key_problem: str = "SECRETS_ENCRYPTION_KEY is not set"
     write_checks_per_hour: int = Field(default=6, ge=1)  # SPEC B4: write-access checks per connection per hour
     write_check_max_age_hours: int = Field(default=24, ge=1)  # SPEC B4: how long a verified check counts
+    # SPEC Part Q: healing setup requests per pipeline per hour, across all principals (one per principal too)
+    healing_setup_requests_per_pipeline_per_hour: int = Field(default=3, ge=1)
     anthropic_model: str = ""
     anthropic_api_key_present: bool = False
     llm_provider: LLMProviderName = LLMProviderName.AUTO
@@ -169,6 +171,9 @@ class Settings(BaseModel):
             secrets_key_problem=_secrets_key_problem(e.get("SECRETS_ENCRYPTION_KEY")),
             write_checks_per_hour=_int(e.get("WRITE_CHECKS_PER_HOUR"), 6, "WRITE_CHECKS_PER_HOUR"),
             write_check_max_age_hours=_int(e.get("WRITE_CHECK_MAX_AGE_HOURS"), 24, "WRITE_CHECK_MAX_AGE_HOURS"),
+            healing_setup_requests_per_pipeline_per_hour=_int(
+                e.get("HEALING_SETUP_REQUESTS_PER_PIPELINE_PER_HOUR"), 3,
+                "HEALING_SETUP_REQUESTS_PER_PIPELINE_PER_HOUR"),
             anthropic_model=e.get("ANTHROPIC_MODEL", ""),
             anthropic_api_key_present=bool(e.get("ANTHROPIC_API_KEY")),
             llm_provider=llm,
