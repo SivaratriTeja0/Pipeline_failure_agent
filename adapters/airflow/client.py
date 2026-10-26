@@ -201,7 +201,8 @@ class AirflowReadClient:
         try:
             return model.model_validate(response.json())
         except (ValueError, ValidationError) as exc:
-            raise AirflowResponseError(f"response for {path} does not match {model.__name__}") from exc
+            raise AirflowResponseError(f"response for {path} does not match {model.__name__} "
+                                       f"({type(exc).__name__})") from None  # the cause keeps body text
 
     # ------------------------------------------------------------------ endpoints
 
@@ -245,7 +246,8 @@ class AirflowReadClient:
                 raise ValueError("no content")
             return content.encode("utf-8", errors="strict")
         except (UnicodeError, ValueError) as exc:
-            raise AirflowResponseError(f"DAG source response for {path} is not UTF-8 JSON with content") from exc
+            raise AirflowResponseError(f"DAG source response for {path} is not UTF-8 JSON with content "
+                                       f"({type(exc).__name__})") from None  # the cause keeps body text
 
     def get_tasks(self, dag_id: str) -> list[AirflowTask]:
         return self._get_model(AirflowTaskCollection, f"/dags/{_seg(dag_id, PIPELINE_ID_RE, 'dag_id')}/tasks").tasks
@@ -322,7 +324,8 @@ class AirflowReadClient:
             try:
                 raw = render_v2_log(response.json()).encode("utf-8")
             except (ValueError, TypeError, AttributeError) as exc:
-                raise AirflowResponseError(f"log response for {path} is not the v2 JSON shape") from exc
+                raise AirflowResponseError(f"log response for {path} is not the v2 JSON shape "
+                                           f"({type(exc).__name__})") from None  # the cause keeps body text
         else:
             response = self._get(path, params, accept="text/plain")
             raw = response.content

@@ -268,6 +268,13 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         status = 404 if "unknown" in str(exc) else 503
         return JSONResponse({"detail": str(exc)}, status_code=status)
 
+    @app.exception_handler(AdapterError)
+    async def adapter_error(request: Request, exc: AdapterError) -> JSONResponse:
+        """An orchestrator read that escaped a route: a fixed 502, and a log line with the error's type only. Its
+        message and chained cause are never logged or returned (a cause can hold a snippet of Airflow's response)."""
+        _log.warning("adapter_error", extra={"error": type(exc).__name__, "path": request.url.path})
+        return JSONResponse({"detail": "Airflow could not be read"}, status_code=502)
+
     # ------------------------------------------------------------------ authentication
 
     def authenticated(request: Request) -> Principal:
