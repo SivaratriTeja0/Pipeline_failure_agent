@@ -129,6 +129,11 @@ def _reason(exc: Exception, step: str, api_version: str) -> str:
     return "error"
 
 
+def plain_read_failure(exc: Exception, step: str, api_version: str) -> str:
+    """A fixed, plain reason for a failed read through a connection (never the exception's text)."""
+    return REASONS[_reason(exc, step, api_version)]
+
+
 def run_read_check(http: httpx.Client, base_url: str, api_version: str | None, *, request_timeout: float,
                    deadline: float, monotonic: Callable[[], float], set_timeouts: bool = True,
                    detect: bool = False) -> dict[str, Any]:

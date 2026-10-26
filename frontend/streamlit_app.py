@@ -48,6 +48,12 @@ def sign_out_locally(notice: str | None = None) -> None:
         st.session_state["auth_notice"] = notice
 
 
+def unreachable_text(exc: Exception) -> str:
+    """The API itself cannot be reached: only the person who runs the agent can fix that."""
+    return (f"The agent's server cannot be reached at {API_URL} ({type(exc).__name__}). If it keeps happening, ask "
+            "the person who runs this agent.")
+
+
 def call(fn, *args: Any) -> Any:
     try:
         return fn(*args)
@@ -58,7 +64,7 @@ def call(fn, *args: Any) -> Any:
             st.rerun()
         st.error(exc.describe(API_URL))
     except Exception as exc:  # network errors: show, never crash the page
-        st.error(f"API unreachable at {API_URL}: {type(exc).__name__}")
+        st.error(unreachable_text(exc))
     return None
 
 
@@ -359,7 +365,7 @@ def _password_sign_in(username: str, password: str) -> None:
                   404: "Password sign-in is not enabled on this server."}.get(exc.status, exc.detail))
         return
     except Exception as exc:
-        st.error(f"API unreachable at {API_URL}: {type(exc).__name__}")
+        st.error(unreachable_text(exc))
         return
     st.session_state.update(token=result["token"], me=result["principal"], session_expires_at=result["expires_at"])
     st.rerun()
@@ -372,7 +378,7 @@ def _token_sign_in(token: str) -> None:
         st.error("That token was not accepted.")
         return
     except Exception as exc:
-        st.error(f"API unreachable at {API_URL}: {type(exc).__name__}")
+        st.error(unreachable_text(exc))
         return
     st.session_state.update(token=token.strip(), me=me)
     st.session_state.pop("session_expires_at", None)
@@ -1372,7 +1378,7 @@ def page_failed_runs(api: TriageApi) -> None:
             st.error(exc.describe(API_URL))
         return
     except Exception as exc:
-        st.error(f"API unreachable at {API_URL}: {type(exc).__name__}")
+        st.error(unreachable_text(exc))
         return
     with ui.card("fr-list"):
         ui.section("Failed runs", "error", f"{data['total']} run(s) · read {ui.short_time(data['read_at'])} UTC"
@@ -2008,7 +2014,7 @@ def _change_password(current: str, new: str, repeat: str) -> None:
                   429: "Too many failed attempts. Wait a few minutes and try again."}.get(exc.status, exc.detail))
         return
     except Exception as exc:
-        st.error(f"API unreachable at {API_URL}: {type(exc).__name__}")
+        st.error(unreachable_text(exc))
         return
     sign_out_locally("Password changed. Sign in with your new password.")
     st.rerun()
@@ -2077,7 +2083,7 @@ def main() -> None:
     try:
         health = TriageApi(API_URL).health()
     except Exception as exc:
-        st.error(f"API unreachable at {API_URL}: {type(exc).__name__}")
+        st.error(unreachable_text(exc))
         return
     st.session_state["health"] = health
     if stale := version_warning(health, API_URL):

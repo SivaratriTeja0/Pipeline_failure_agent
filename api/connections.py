@@ -44,7 +44,9 @@ from actions.write_access import (
     write_access_status,
 )
 from api.orchestrator import HealingOrchestrator
-from api.read_check import LIMIT_TEXT, CheckLimiter, host_key, result as check_result, run_read_check
+from api.plain_errors import operator_hint, url_refusal
+from api.read_check import (LIMIT_TEXT, CheckLimiter, host_key, plain_read_failure, result as check_result,
+                            run_read_check)
 from core.evidence.integrity import IntegrityStatus, check_integrity, recorded_digests
 from core.logging_setup import get_logger
 from core.models.auth import Principal
@@ -151,7 +153,7 @@ class ConnectionWriteAccess:
             write = m.secrets.unseal(stored.write_secret, WRITE)
             fingerprint = m.secrets.fingerprint(write)
         except SecretStoreError as exc:
-            return WriteAccessView(problems=[f"write credentials cannot be used: {exc}"])
+            return WriteAccessView(problems=[f"write credentials cannot be used: {operator_hint(exc)}"])
         binding = CredentialBinding(connection_id=self.connection_id, credential_version=state.credential_version,
                                     fingerprint=fingerprint)
         status, detail = m.write_status(state, fingerprint)
@@ -207,7 +209,8 @@ class ConnectionManager:
         try:
             check_base_url(base_url, self.policy, self._resolver)
         except UnsafeUrlError as exc:
-            raise ConnectionRequestError(f"URL refused: {exc}") from exc
+            text, reason = url_refusal(exc)  # plain, and never the host that was typed
+            raise ConnectionRequestError(text, reason=reason) from exc
 
     def _http(self, base_url: str, creds: dict[str, str | None], *, write: bool) -> httpx.Client:
         if self._is_fake(base_url):
@@ -275,7 +278,7 @@ class ConnectionManager:
             resolved = self.secrets.unseal(sealed, READ)
         except SecretStoreError as exc:
             self._audit_read_check(principal, "connect", None, "refused", "credentials_unusable")
-            raise ConnectionRequestError(str(exc)) from exc  # SPEC B4: names the variable, never its value
+            raise ConnectionRequestError(operator_hint(exc)) from exc  # SPEC B4: names the variable, never its value
         # Airflow 2 or 3 is detected by the check; a chosen version is used only when detection fails
         check = self.read_check(base_url, api_version, resolved, detect=True)
         if check["status"] == "refused":
@@ -336,7 +339,7 @@ class ConnectionManager:
                 fingerprint = self._fingerprint(self.secrets.unseal(stored.write_secret, WRITE))
                 status, detail = self.write_status(state, fingerprint)
             except SecretStoreError as exc:
-                status, detail = "not_verified", f"write credentials cannot be used: {exc}"
+                status, detail = "not_verified", f"write credentials cannot be used: {operator_hint(exc)}"
             update.update(write_access=status, write_access_detail=detail)
         return stored.view.model_copy(update=update)
 
@@ -358,7 +361,8 @@ class ConnectionManager:
             self._audit_read_check(principal, "test", connection_id, "not_checked", "credentials_unusable")
             # SPEC B4: the reason names the variable, never its value
             return {"ok": False, "status": "not_checked", "reason": "credentials_unusable", "airflow_version": None,
-                    "scheduler": None, "detail": f"the saved read credentials cannot be used: {exc}", "demo": demo}
+                    "scheduler": None, "detail": f"the saved read credentials cannot be used: {operator_hint(exc)}",
+                    "demo": demo}
         check = self.read_check(stored.view.base_url, stored.view.api_version, creds)
         self._audit_read_check(principal, "test", connection_id, check["status"], check["reason"])
         return {**check, "demo": demo}
@@ -441,7 +445,7 @@ class ConnectionManager:
             sealed = self.secrets.seal(credentials, WRITE)
             write = self.secrets.unseal(sealed, WRITE)  # a reference not set on the server is refused now, not at Accept
         except SecretStoreError as exc:
-            raise ConnectionRequestError(f"write credentials: {exc}") from exc
+            raise ConnectionRequestError(f"write credentials: {operator_hint(exc)}") from exc
         if self._same_account(stored.read_secret, write):
             raise ConnectionRequestError("write access must use a different Airflow account from read access (SPEC "
                                          "B4): these credentials are the read account's. Use the account that may "
@@ -488,7 +492,7 @@ class ConnectionManager:
             read = self.secrets.unseal(sealed, READ)
         except SecretStoreError as exc:
             self._audit_read_check(principal, "replace_read", connection_id, "refused", "credentials_unusable")
-            raise ConnectionRequestError(f"read credentials: {exc}") from exc
+            raise ConnectionRequestError(f"read credentials: {operator_hint(exc)}") from exc
         if stored.write_secret:
             try:
                 write = self.secrets.unseal(stored.write_secret, WRITE)
@@ -578,7 +582,7 @@ class ConnectionManager:
             write = self.secrets.unseal(stored.write_secret, WRITE)
         except SecretStoreError as exc:
             self._audit_check(connection_id, principal, version, "not_verified", f"write credentials: {exc}")
-            raise ConnectionRequestError(f"write credentials: {exc}") from exc
+            raise ConnectionRequestError(f"write credentials: {operator_hint(exc)}") from exc
         check = self._write_check(connection_id, write)
         self.repo.set_write_check(connection_id, version, self._record(check, version, self._fingerprint(write)))
         self._audit_check(connection_id, principal, version, check.status, check.detail)
@@ -719,7 +723,8 @@ class ConnectionManager:
         return False
 
     def failed_runs(self, connection_id: str, *, limit: int, offset: int, per_pipeline: int = 10) -> dict[str, Any]:
-        adapter = self.runtime(connection_id).adapter
+        runtime = self.runtime(connection_id)
+        adapter, api_version = runtime.adapter, runtime.view.api_version
         incidents: dict[tuple[str, str], list[str]] = defaultdict(list)
         for record in self._c.store.list_incidents():
             incidents[(record.event.pipeline_id, record.event.execution_id)].append(record.incident_id)
@@ -731,7 +736,7 @@ class ConnectionManager:
             try:
                 failures = adapter.recent_failures(reg.pipeline_id, per_pipeline)
             except AdapterError as exc:
-                errors.append(f"{reg.pipeline_id}: {exc}")
+                errors.append(f"{reg.pipeline_id}: {plain_read_failure(exc, 'runs', api_version)}")
                 continue
             for f in failures:
                 key = (f["dag_id"], f["dag_run_id"])

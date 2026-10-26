@@ -46,6 +46,8 @@ from api.container import FAKE_AIRFLOW_LABEL, AppContainer
 from api.metrics import CONTENT_TYPE, render_metrics
 from api.webhooks import SIGNATURE_HEADER, verify_webhook
 from api.healing_setup import SetupRequestLimiter, missing_for_healing
+from api.plain_errors import operator_hint
+from api.read_check import plain_read_failure
 from notifications.notifier import NOTE_MAX, approver_self_added_notification, clean_note, healing_setup_notification
 from core.evidence.conventions import BASIS_INFERRED, cause_cleared_basis
 from core.evidence.explorer import build_evidence_view
@@ -258,7 +260,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
 
     @app.exception_handler(SecretStoreError)
     async def secret_error(request: Request, exc: SecretStoreError) -> JSONResponse:
-        return JSONResponse({"detail": str(exc)}, status_code=503)
+        return JSONResponse({"detail": operator_hint(exc)}, status_code=503)
 
     @app.exception_handler(DeclarationError)
     async def declaration_error(request: Request, exc: DeclarationError) -> JSONResponse:
@@ -1134,7 +1136,8 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         try:
             dags = c.connections.dags(connection_id)
         except AdapterError as exc:
-            raise HTTPException(502, f"Airflow could not be read: {exc}") from exc
+            raise HTTPException(502, "Airflow could not be read: " + plain_read_failure(
+                exc, "dags", c.connections.view(connection_id).api_version) + ".") from exc
         return {"connection": c.connections.view(connection_id).model_dump(mode="json"), "dags": dags,
                 "questions": QUESTION_HELP, "marker_tip": MARKER_TIP}
 
@@ -1145,7 +1148,8 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
             dag = next((d for d in c.connections.runtime(connection_id).adapter.list_pipelines()
                         if d["pipeline_id"] == body.pipeline_id), None)
         except AdapterError as exc:
-            raise HTTPException(502, f"Airflow could not be read: {exc}") from exc
+            raise HTTPException(502, "Airflow could not be read: " + plain_read_failure(
+                exc, "dags", c.connections.view(connection_id).api_version) + ".") from exc
         if dag is None:
             raise HTTPException(404, f"DAG {body.pipeline_id} is not visible through this connection")
         try:

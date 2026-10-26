@@ -26,14 +26,19 @@ _METADATA = frozenset(ipaddress.ip_address(a) for a in (
 
 
 class UnsafeUrlError(ValueError):
-    """The destination is not allowed. The message names the rule, never a credential."""
+    """The destination is not allowed. The message names the rule, never a credential. ``rule`` is a fixed code for
+    callers that show a plain reason instead of the message (which can name the host)."""
+
+    def __init__(self, message: str, rule: str = "invalid") -> None:
+        super().__init__(message)
+        self.rule = rule
 
 
 def system_resolver(host: str, port: int) -> list[str]:
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
-        raise UnsafeUrlError(f"cannot resolve host {host!r}") from exc
+        raise UnsafeUrlError(f"cannot resolve host {host!r}", "unresolvable") from exc
     return sorted({info[4][0] for info in infos})
 
 
@@ -70,28 +75,29 @@ def check_address(address: str, host: str, policy: UrlPolicy) -> None:
     try:
         ip = ipaddress.ip_address(address.split("%", 1)[0])
     except ValueError as exc:
-        raise UnsafeUrlError(f"{host!r} resolved to an invalid address") from exc
+        raise UnsafeUrlError(f"{host!r} resolved to an invalid address", "unresolvable") from exc
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
     if ip in _METADATA or ip.is_link_local:
-        raise UnsafeUrlError(f"{host!r} resolves to a link-local or cloud-metadata address; always refused")
+        raise UnsafeUrlError(f"{host!r} resolves to a link-local or cloud-metadata address; always refused",
+                             "metadata")
     if ip.is_unspecified or ip.is_multicast or ip.is_reserved:
-        raise UnsafeUrlError(f"{host!r} resolves to an unspecified, multicast or reserved address")
+        raise UnsafeUrlError(f"{host!r} resolves to an unspecified, multicast or reserved address", "reserved")
     allowlisted = _normalize_host(host) in policy.allowed_hosts
     if ip.is_loopback:
         if not (allowlisted and policy.demo_mode):
             raise UnsafeUrlError(f"{host!r} resolves to loopback; allowed only in DEMO_MODE for a host listed "
-                                 "in AIRFLOW_ALLOWED_HOSTS")
+                                 "in AIRFLOW_ALLOWED_HOSTS", "loopback")
         return
     if not ip.is_global and not allowlisted:
         raise UnsafeUrlError(f"{host!r} resolves to a private or internal address; add the host to "
-                             "AIRFLOW_ALLOWED_HOSTS to allow it")
+                             "AIRFLOW_ALLOWED_HOSTS to allow it", "private")
 
 
 def check_addresses(addresses: Iterable[str], host: str, policy: UrlPolicy) -> tuple[str, ...]:
     resolved = tuple(addresses)
     if not resolved:
-        raise UnsafeUrlError(f"{host!r} did not resolve to any address")
+        raise UnsafeUrlError(f"{host!r} did not resolve to any address", "unresolvable")
     for address in resolved:
         check_address(address, host, policy)
     return resolved

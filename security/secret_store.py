@@ -28,7 +28,12 @@ FIELDS = ("username", "password", "token")
 
 
 class SecretStoreError(ValueError):
-    """A credential cannot be stored or recovered (message never contains the credential)."""
+    """A credential cannot be stored or recovered (message never contains the credential). ``operator`` is true when
+    only the server's operator can fix it (a missing key or variable, a reference the lists do not allow)."""
+
+    def __init__(self, message: str, operator: bool = False) -> None:
+        super().__init__(message)
+        self.operator = operator
 
 
 # Keys that have ever been shown as examples (in docs, tutorials or this project) are public, so data sealed with
@@ -91,7 +96,7 @@ class SecretStore:
         try:
             self._policy.check(name, purpose)
         except CredentialReferenceError as exc:
-            raise SecretStoreError(f"{field}: {exc}") from exc
+            raise SecretStoreError(f"{field}: {exc}", operator=exc.operator) from exc
 
     def seal(self, values: Mapping[str, str | None], purpose: CredentialPurpose) -> str:
         """Seal username/password/token for one purpose (read or write). Each non-empty value is an ``env:``
@@ -110,8 +115,9 @@ class SecretStore:
                 raise SecretStoreError(f"{field}: environment reference must look like env:VARIABLE_NAME "
                                        "(lower-case env:, no surrounding spaces)")
             elif self._fernet is None:
-                raise SecretStoreError(f"{field}: set SECRETS_ENCRYPTION_KEY to store credentials, or use an "
-                                       "env:VARIABLE_NAME reference")
+                raise SecretStoreError(f"{field}: this server cannot store typed credentials (it has no "
+                                       "SECRETS_ENCRYPTION_KEY); use an env:VARIABLE_NAME reference instead",
+                                       operator=True)
             else:
                 sealed[field] = {"enc": self._fernet.encrypt(value.encode("utf-8")).decode("ascii")}
         unknown = set(values) - set(FIELDS)
@@ -134,16 +140,18 @@ class SecretStore:
                 self._check_reference(field, entry["env"], purpose)
                 value = self._env.get(entry["env"])
                 if not value:
-                    raise SecretStoreError(f"{field}: environment variable {entry['env']} is not set on the server")
+                    raise SecretStoreError(f"{field}: environment variable {entry['env']} is not set on the server",
+                                           operator=True)
                 out[field] = value
             elif "enc" in entry:
                 if self._fernet is None:
                     raise SecretStoreError("SECRETS_ENCRYPTION_KEY is not configured; encrypted credentials "
-                                           "cannot be used")
+                                           "cannot be used", operator=True)
                 try:
                     out[field] = self._fernet.decrypt(entry["enc"].encode("ascii")).decode("utf-8")
                 except InvalidToken as exc:
-                    raise SecretStoreError(f"{field}: cannot decrypt (wrong SECRETS_ENCRYPTION_KEY?)") from exc
+                    raise SecretStoreError(f"{field}: cannot decrypt (wrong SECRETS_ENCRYPTION_KEY?)",
+                                           operator=True) from exc
             else:
                 raise SecretStoreError("stored credentials are malformed")
         return out
@@ -153,7 +161,8 @@ class SecretStore:
         and token. Compared to detect a changed credential value (an env: reference repointed on the server). It is
         never shown, logged or returned, and it cannot be used to recover a credential."""
         if self._fingerprint_key is None:
-            raise SecretStoreError("SECRETS_ENCRYPTION_KEY is not configured; credentials cannot be fingerprinted")
+            raise SecretStoreError("SECRETS_ENCRYPTION_KEY is not configured; credentials cannot be fingerprinted",
+                                   operator=True)
         canonical = json.dumps([values.get(field) or None for field in FIELDS], separators=(",", ":"))
         return hmac.new(self._fingerprint_key, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
 

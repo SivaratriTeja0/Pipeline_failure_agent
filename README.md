@@ -1010,6 +1010,20 @@ Interactive docs (DEMO_MODE only): `http://localhost:8000/docs`.
 
 Run with `streamlit run frontend/streamlit_app.py` (set `TRIAGE_API_URL`). The UI is an HTTP client only; the API enforces every rule.
 
+**Plain errors.** Refusals say what went wrong in plain words. Those only the server's operator can fix end with
+"ask the person who runs this agent":
+- a private or loopback Airflow address that `AIRFLOW_ALLOWED_HOSTS` could allow;
+- no `SECRETS_ENCRYPTION_KEY` for typed credentials, or a key that cannot decrypt them;
+- an `env:` reference that the server's lists do not allow, or whose variable is not set (the variable is named,
+  never its value);
+- healing turned off for the whole server (`HEALING_ENABLED`);
+- any 5xx from the API, and an API that cannot be reached.
+
+Mistakes the user can fix (a malformed URL, a host that cannot be found, a malformed reference) do not ask the
+operator, and neither do addresses that are never allowed (link-local, cloud metadata, reserved). URL refusals never
+repeat the host that was typed, and reading a connection's DAGs or failed runs answers with the same fixed reasons as
+Connect's check, never an exception's text.
+
 **Pages:** Overview, Pipelines, Register Pipeline, Run Triage, Incident Details, Approvals Queue, Evidence Explorer, Audit Log, Reports, Diagnosis Quality, Settings.
 
 **Reports** lists one row per incident, newest first (pipeline, task, run, the Solution card's headline, class, rerun safety, state, time), under a one-line summary such as "5 incidents: 1 fixed and verified, 4 need a person". Superseded incidents are hidden unless you ask for them; pick a row to open it in Incident Details; the rows shown download as CSV or Markdown, and the full report rows as JSON.

@@ -136,7 +136,9 @@ def blocking_reasons(settings: Settings, store: HealingStore, incident: Incident
     reg = store.effective_registration(incident)  # diagnosis-time AND current settings
     reasons: list[str] = []
     if not settings.healing_enabled:
-        reasons.append("HEALING_ENABLED is false")
+        # a server setting: only the operator can change it
+        reasons.append("healing is turned off for the whole server (HEALING_ENABLED is false): ask the person who "
+                       "runs this agent")
     current = store.current_registration(incident.event.pipeline_id)
     if current is None or not current.healing_enabled:
         reasons.append(f"healing is off for pipeline {reg.pipeline_id}")

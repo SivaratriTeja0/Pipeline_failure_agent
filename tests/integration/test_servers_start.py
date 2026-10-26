@@ -262,8 +262,10 @@ def test_accept_and_approve_are_disabled_with_the_reason_while_healing_is_off(ap
     assert by_label["Accept & fix"].disabled is True
     assert by_label["Approve this exact plan"].disabled is True and by_label["Reject"].disabled is False
     warnings = " ".join(w.value for w in at.warning)
-    assert "Accept & fix is unavailable: HEALING_ENABLED is false" in warnings
-    assert "Approval is unavailable: HEALING_ENABLED is false" in warnings
+    off = ("healing is turned off for the whole server (HEALING_ENABLED is false): ask the person who runs this "
+           "agent")  # a server setting: only the operator can change it
+    assert f"Accept & fix is unavailable: {off}" in warnings
+    assert f"Approval is unavailable: {off}" in warnings
     other = app_for(url, "Incident Details", principal="demo-approver-2")  # not listed for this pipeline
     request = [b for b in other.button if b.label == "Request approval"]
     assert request and request[0].disabled is False

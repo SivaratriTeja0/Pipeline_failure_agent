@@ -61,7 +61,12 @@ class CredentialPurpose(str, Enum):
 
 
 class CredentialReferenceError(ValueError):
-    """A reference or a list entry is not allowed. The message names variables, never values."""
+    """A reference or a list entry is not allowed. The message names variables, never values. ``operator`` is true
+    when only the server's operator can change the outcome (a name the lists could allow)."""
+
+    def __init__(self, message: str, operator: bool = False) -> None:
+        super().__init__(message)
+        self.operator = operator
 
 
 @dataclass(frozen=True)
@@ -168,7 +173,7 @@ class ReferencePolicy:
         if not any(e.matches(name) for e in entries):
             setting = READ_LIST if purpose is CredentialPurpose.READ else WRITE_LIST
             raise CredentialReferenceError(
-                f"env:{name} is not allowed for {purpose.value} credentials (not listed in {setting})")
+                f"env:{name} is not allowed for {purpose.value} credentials (not listed in {setting})", operator=True)
 
     def matched_names(self, env: Mapping[str, str]) -> dict[str, list[str]]:
         """The names of variables currently set that each list matches (names only, for the startup log)."""
