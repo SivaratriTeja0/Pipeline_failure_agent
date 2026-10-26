@@ -404,3 +404,62 @@ def test_a_rate_limited_attempt_does_not_use_up_the_other_limits():
     for _ in range(8):  # the principal still has 8 of its 10 (guided_api's Connect and one Test used two)
         assert connect(api).status_code == 201
     assert connect(api).status_code == 429
+
+
+# ---------------------------------------------------------------- per target host
+
+
+ROOMY = {"CONNECT_CHECKS_PER_PRINCIPAL_PER_10_MINUTES": "100", "CONNECTION_TESTS_PER_CONNECTION_PER_HOUR": "100",
+         "CONNECT_CHECKS_PER_HOUR": "100", "CONNECT_CHECKS_PER_HOST_PER_HOUR": "3"}
+
+
+def connect_to(api, base_url, who="human-engineer"):
+    return api.post("/airflow-connections", who=who, json={
+        "name": "Another Airflow", "base_url": base_url, "environment": "production", **GUIDED_READER})
+
+
+def test_checks_against_one_host_are_limited_across_principals_and_audited_without_the_host():
+    api, cid = guided_api(live=False, env=ROOMY)  # guided_api's own Connect was the host's first check
+    _, respond = answering(ok_airflow)
+    reading(api, respond)
+    assert press_test(api, cid, who="human-admin").status_code == 200
+    assert connect(api, who="alice").status_code == 201
+    sent = len(api.state.request_log)
+    limited = press_test(api, cid, who="human-engineer")  # a fourth check of the same host, by a third person
+    assert limited.status_code == 429 and limited.json()["detail"] == (
+        "too many checks against this Airflow address in the last hour; try again later")
+    assert len(api.state.request_log) == sent
+    event = checked(api)[-1]
+    assert event.payload["reason"] == "rate_limited_host" and "fake-airflow" not in json.dumps(event.payload)
+    api.clock.advance(3600)
+    assert press_test(api, cid).status_code == 200
+
+
+def test_another_host_has_its_own_limit_and_spellings_of_one_host_share_it():
+    api, _ = guided_api(live=False, env=ROOMY)
+    _, respond = answering(ok_airflow)
+    reading(api, respond)
+    assert connect_to(api, "https://airflow-two.example").status_code == 201
+    assert connect_to(api, "https://AIRFLOW-TWO.example:443/").status_code == 201  # same host and port
+    assert connect_to(api, "https://airflow-two.example.").status_code == 201  # trailing dot: same host
+    assert connect_to(api, "https://airflow-two.example").status_code == 429
+    assert connect_to(api, "https://airflow-two.example:8443").status_code == 201  # another port: another target
+    assert connect_to(api, "https://airflow-three.example").status_code == 201
+
+
+def test_a_check_refused_by_the_host_limit_uses_up_no_other_limit():
+    api, cid = guided_api(live=False, env={**ROOMY, "CONNECT_CHECKS_PER_HOST_PER_HOUR": "1",
+                                           "CONNECT_CHECKS_PER_HOUR": "3"})
+    for _ in range(4):
+        assert press_test(api, cid).status_code == 429  # the host's one check was guided_api's Connect
+    _, respond = answering(ok_airflow)
+    reading(api, respond)
+    assert connect_to(api, "https://airflow-two.example").status_code == 201  # server cap: 2 of 3 used
+    assert connect_to(api, "https://airflow-three.example").status_code == 201
+    assert connect_to(api, "https://airflow-four.example").status_code == 429
+
+
+def test_the_host_limit_defaults_to_20_per_hour():
+    from core.config import Settings
+
+    assert Settings.from_env({}).connect_checks_per_host_per_hour == 20

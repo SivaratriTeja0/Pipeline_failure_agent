@@ -113,6 +113,7 @@ class Settings(BaseModel):
     connect_check_deadline_seconds: float = Field(default=12.0, gt=0)
     connect_checks_per_principal_per_10_minutes: int = Field(default=10, ge=1)
     connection_tests_per_connection_per_hour: int = Field(default=6, ge=1)
+    connect_checks_per_host_per_hour: int = Field(default=20, ge=1)
     connect_checks_per_hour: int = Field(default=60, ge=1)
     anthropic_model: str = ""
     anthropic_api_key_present: bool = False
@@ -188,6 +189,8 @@ class Settings(BaseModel):
                 e.get("CONNECT_CHECKS_PER_PRINCIPAL_PER_10_MINUTES"), 10, "CONNECT_CHECKS_PER_PRINCIPAL_PER_10_MINUTES"),
             connection_tests_per_connection_per_hour=_int(
                 e.get("CONNECTION_TESTS_PER_CONNECTION_PER_HOUR"), 6, "CONNECTION_TESTS_PER_CONNECTION_PER_HOUR"),
+            connect_checks_per_host_per_hour=_int(
+                e.get("CONNECT_CHECKS_PER_HOST_PER_HOUR"), 20, "CONNECT_CHECKS_PER_HOST_PER_HOUR"),
             connect_checks_per_hour=_int(e.get("CONNECT_CHECKS_PER_HOUR"), 60, "CONNECT_CHECKS_PER_HOUR"),
             anthropic_model=e.get("ANTHROPIC_MODEL", ""),
             anthropic_api_key_present=bool(e.get("ANTHROPIC_API_KEY")),

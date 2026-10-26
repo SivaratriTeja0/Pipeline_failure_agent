@@ -14,6 +14,7 @@ from collections import defaultdict, deque
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -49,6 +50,7 @@ LIMIT_TEXT = {
     "rate_limited_principal": "too many connection checks from you; try again in a few minutes",
     "rate_limited_connection": "this connection was tested too often in the last hour; try again later",
     "rate_limited_server": "too many connection checks on this server in the last hour; try again later",
+    "rate_limited_host": "too many checks against this Airflow address in the last hour; try again later",
 }
 _VERSION = re.compile(r"\d{1,3}\.\d{1,4}(\.\d{1,6})?([.+-][0-9A-Za-z.+-]{1,32})?")
 _SCHEDULER = {"healthy", "unhealthy"}
@@ -113,29 +115,32 @@ def run_read_check(http: httpx.Client, base_url: str, api_version: str, *, reque
 
 
 class CheckLimiter:
-    """The three limits on checks, on the server's clock: per principal per 10 minutes (Connect, read replacement
-    and Test), per connection per hour (Test only) and per server per hour (all). A check is counted only when every
-    limit allows it, so a refused one uses up nothing."""
+    """The limits on checks, on the server's clock: per principal per 10 minutes (Connect, read replacement and
+    Test), per connection per hour (Test only), per target host and port per hour across everyone, and per server
+    per hour. A check is counted only when every limit allows it, so a refused one uses up nothing."""
 
-    def __init__(self, *, per_principal: int, per_connection: int, per_server: int,
+    def __init__(self, *, per_principal: int, per_connection: int, per_host: int, per_server: int,
                  clock: Callable[[], datetime]) -> None:
         self._limits = {"principal": (per_principal, timedelta(minutes=10)),
                         "connection": (per_connection, timedelta(hours=1)),
+                        "host": (per_host, timedelta(hours=1)),
                         "server": (per_server, timedelta(hours=1))}
         self._clock = clock
         self._hits: dict[tuple[str, str], deque[datetime]] = defaultdict(deque)
         self._lock = threading.Lock()
 
-    def refusal(self, principal_id: str, *, test_of: str | None) -> str | None:
-        """None, and the check is counted; or the reason code it is refused with, and nothing is counted."""
+    def refusal(self, principal_id: str, *, test_of: str | None, host: str) -> str | None:
+        """None, and the check is counted; or the reason code it is refused with, and nothing is counted. ``host``
+        is the target's normalised host and port (host_key)."""
         now = self._clock()
-        keys = [("principal", principal_id), ("server", "*")] + ([("connection", test_of)] if test_of else [])
+        keys = ([("principal", principal_id), ("host", host), ("server", "*")]
+                + ([("connection", test_of)] if test_of else []))
         with self._lock:
             for kind, key in keys:
                 hits = self._hits[(kind, key)]
                 while hits and now - hits[0] >= self._limits[kind][1]:
                     hits.popleft()
-            for kind, key in (("principal", principal_id), ("connection", test_of), ("server", "*")):
+            for kind, key in (("principal", principal_id), ("connection", test_of), ("host", host), ("server", "*")):
                 if key is None:
                     continue
                 if len(self._hits[(kind, key)]) >= self._limits[kind][0]:
@@ -143,3 +148,14 @@ class CheckLimiter:
             for kind, key in keys:
                 self._hits[(kind, key)].append(now)
             return None
+
+
+def host_key(base_url: str) -> str:
+    """The target a check counts against: the URL's host (lower case, no trailing dot) and port (the scheme's
+    default when none is given). Only a counter key: never logged, audited or returned."""
+    parts = urlsplit(base_url.strip())
+    try:
+        port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+    except ValueError:
+        port = 0
+    return f"{(parts.hostname or '').rstrip('.').lower()}:{port}"

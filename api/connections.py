@@ -44,7 +44,7 @@ from actions.write_access import (
     write_access_status,
 )
 from api.orchestrator import HealingOrchestrator
-from api.read_check import LIMIT_TEXT, CheckLimiter, result as check_result, run_read_check
+from api.read_check import LIMIT_TEXT, CheckLimiter, host_key, result as check_result, run_read_check
 from core.evidence.integrity import IntegrityStatus, check_integrity, recorded_digests
 from core.logging_setup import get_logger
 from core.models.auth import Principal
@@ -190,6 +190,7 @@ class ConnectionManager:
         s = container.settings  # the read-credential check (Connect, read replacement, Test)
         self.check_limiter = CheckLimiter(per_principal=s.connect_checks_per_principal_per_10_minutes,
                                           per_connection=s.connection_tests_per_connection_per_hour,
+                                          per_host=s.connect_checks_per_host_per_hour,
                                           per_server=s.connect_checks_per_hour, clock=container.clock)
         self._monotonic: Callable[[], float] = time.monotonic  # the check's deadline; tests inject a clock
 
@@ -266,7 +267,7 @@ class ConnectionManager:
         except ConnectionRequestError:
             self._audit_read_check(principal, "connect", None, "refused", "invalid_request")
             raise
-        self._limit(principal, "connect", None)
+        self._limit(principal, "connect", None, base_url)
         try:
             sealed = self.secrets.seal(credentials, READ)
             resolved = self.secrets.unseal(sealed, READ)
@@ -345,7 +346,7 @@ class ConnectionManager:
         rate-limited like every check, with a per-connection limit for Test."""
         stored = self._stored(connection_id)
         demo = self._is_fake(stored.view.base_url)
-        self._limit(principal, "test", connection_id)
+        self._limit(principal, "test", connection_id, stored.view.base_url)
         try:
             creds = self.secrets.unseal(stored.read_secret, READ)
         except SecretStoreError as exc:
@@ -376,10 +377,12 @@ class ConnectionManager:
             if not shared:
                 http.close()
 
-    def _limit(self, principal: Principal, action: str, connection_id: str | None) -> None:
-        """The check limits (api/read_check.py); a refused attempt is audited, sends nothing and counts nothing."""
+    def _limit(self, principal: Principal, action: str, connection_id: str | None, base_url: str) -> None:
+        """The check limits (api/read_check.py); a refused attempt is audited (without the host), sends nothing and
+        counts nothing."""
         refusal = self.check_limiter.refusal(principal.principal_id,
-                                             test_of=connection_id if action == "test" else None)
+                                             test_of=connection_id if action == "test" else None,
+                                             host=host_key(base_url))
         if refusal is not None:
             self._audit_read_check(principal, action, connection_id, "refused", refusal)
             raise ConnectionRequestError(LIMIT_TEXT[refusal], status=429)
@@ -472,7 +475,7 @@ class ConnectionManager:
         if not (credentials.get("token") or (credentials.get("username") and credentials.get("password"))):
             self._audit_read_check(principal, "replace_read", connection_id, "refused", "invalid_request")
             raise ConnectionRequestError("read credentials are required: username and password, or a token")
-        self._limit(principal, "replace_read", connection_id)
+        self._limit(principal, "replace_read", connection_id, stored.view.base_url)
         try:
             sealed = self.secrets.seal(credentials, READ)
             read = self.secrets.unseal(sealed, READ)

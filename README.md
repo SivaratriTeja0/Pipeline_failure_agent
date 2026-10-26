@@ -730,8 +730,10 @@ flowchart LR
   - Every attempt (Connect, read replacement, Test; refused, rate-limited or not) is audited as
     `CONNECTION_CHECKED` with who, which action, the connection (once saved), the result and a reason code.
   - Limits: `CONNECT_CHECKS_PER_PRINCIPAL_PER_10_MINUTES` (10, all three actions),
-    `CONNECTION_TESTS_PER_CONNECTION_PER_HOUR` (6, Test only) and `CONNECT_CHECKS_PER_HOUR` (60, the whole
-    server). More are refused with 429, send nothing and use up nothing.
+    `CONNECTION_TESTS_PER_CONNECTION_PER_HOUR` (6, Test only), `CONNECT_CHECKS_PER_HOST_PER_HOUR` (20, against one
+    Airflow host and port, across everyone, so Connect cannot be used to probe one Airflow) and
+    `CONNECT_CHECKS_PER_HOUR` (60, the whole server). More are refused with 429, send nothing and use up nothing; a
+    refusal by the host limit is audited without the host.
 - `GET /airflow-connections` never returns a credential.
 
 Credentials are sealed by `security/secret_store.py`. Each value is either an `env:VARIABLE_NAME` reference (only
@@ -1151,7 +1153,7 @@ lifetime only.
 |---|---|
 | `LOGIN_ATTEMPTS_PER_MINUTE`, `FAILED_RUNS_PER_MINUTE` | API process memory |
 | `WRITE_CHECKS_PER_HOUR` (write-access check) | API process memory |
-| `CONNECT_CHECKS_PER_PRINCIPAL_PER_10_MINUTES`, `CONNECTION_TESTS_PER_CONNECTION_PER_HOUR`, `CONNECT_CHECKS_PER_HOUR` | API process memory |
+| `CONNECT_CHECKS_PER_PRINCIPAL_PER_10_MINUTES`, `CONNECTION_TESTS_PER_CONNECTION_PER_HOUR`, `CONNECT_CHECKS_PER_HOST_PER_HOUR`, `CONNECT_CHECKS_PER_HOUR` | API process memory |
 | `HEALING_SETUP_REQUESTS_PER_PIPELINE_PER_HOUR` and one request per principal per pipeline per hour | API process memory |
 | Password lockout (failed attempts, locked until) | the database: kept across restarts and shared by processes |
 | `MAX_ACTIONS_PER_DAG_PER_HOUR`, `MAX_HEALING_CYCLES` | the database (counted from stored plans and incidents): kept and shared |
@@ -1198,6 +1200,7 @@ All variables are listed in `.env.example` with safe defaults.
 | `CONNECT_CHECK_REQUEST_TIMEOUT_SECONDS`, `CONNECT_CHECK_DEADLINE_SECONDS` | `5`, `12` | Connect's read-credential check: the limit for each request, and for the whole check |
 | `CONNECT_CHECKS_PER_PRINCIPAL_PER_10_MINUTES` | `10` | Read-credential checks (Connect, read replacement, Test) per person per 10 minutes; 429 beyond |
 | `CONNECTION_TESTS_PER_CONNECTION_PER_HOUR` | `6` | Tests of one connection per hour, across everyone; 429 beyond |
+| `CONNECT_CHECKS_PER_HOST_PER_HOUR` | `20` | Read-credential checks against one Airflow host and port per hour, across everyone; 429 beyond |
 | `CONNECT_CHECKS_PER_HOUR` | `60` | Read-credential checks on the whole server per hour; 429 beyond |
 | `CREDENTIAL_ENV_READ_NAMES` | (empty) | `env:` names a read credential may reference: exact names or `PREFIX_*` (prefix of at least 4 characters). Server settings are always refused. Keep empty when hosting for a customer |
 | `CREDENTIAL_ENV_WRITE_NAMES` | (empty) | The same, for write credentials. A name may not be on both lists |
