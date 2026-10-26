@@ -248,6 +248,11 @@ WRITE_CHECKS_PER_HOUR=6               # write-access checks per connection per h
 WRITE_CHECK_MAX_AGE_HOURS=24          # a verified write-access check counts this long (B4)
 DEPLOYMENT_CUSTOMER_ID=               # required outside DEMO_MODE: the one customer this deployment serves (A8)
 HEALING_SETUP_REQUESTS_PER_PIPELINE_PER_HOUR=3   # across all principals (Part Q); one per principal per pipeline per hour too
+CONNECT_CHECK_REQUEST_TIMEOUT_SECONDS=5          # read-credential check (Connect, read replacement, Test): each GET
+CONNECT_CHECK_DEADLINE_SECONDS=12                # ... and the whole check
+CONNECT_CHECKS_PER_PRINCIPAL_PER_10_MINUTES=10   # read-credential checks per principal per 10 minutes (all three)
+CONNECTION_TESTS_PER_CONNECTION_PER_HOUR=6       # Tests of one connection per hour, across all principals
+CONNECT_CHECKS_PER_HOUR=60                       # read-credential checks per hour on the whole server
 NOTIFY_SLACK_WEBHOOK_URL=
 
 Startup validation (fail fast):
