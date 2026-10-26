@@ -68,9 +68,10 @@ SUPPORTED_VERSIONS = ("v1", "v2")  # v1: Airflow 2.x (basic auth or token); v2: 
 class ConnectionRequestError(ValueError):
     """A connection request was refused (bad URL, credentials, unknown id). Message is safe to show."""
 
-    def __init__(self, message: str, status: int = 422) -> None:
+    def __init__(self, message: str, status: int = 422, reason: str | None = None) -> None:
         super().__init__(message)
         self.status = status
+        self.reason = reason  # a fixed code a client may act on (e.g. version_unknown: ask for Airflow 2 or 3)
 
 
 class RateLimiter:
@@ -250,13 +251,14 @@ class ConnectionManager:
         except UnsafeUrlError as exc:
             raise ConnectionRequestError(f"web address refused: {exc}") from exc
 
-    def create(self, *, name: str, base_url: str, api_version: str, environment: str, credentials: dict[str, str | None],
+    def create(self, *, name: str, base_url: str, api_version: str | None, environment: str,
+               credentials: dict[str, str | None],
                principal: Principal, web_url: str | None = None) -> tuple[AirflowConnectionView, dict[str, Any]]:
         """Saved only after the read credentials are checked (read_check): refused by Airflow (401/403) means
         nothing is saved; an Airflow that cannot be reached is saved, with the reason. Every attempt is audited
         (CONNECTION_CHECKED) and counted against the check limits."""
         try:
-            if api_version not in SUPPORTED_VERSIONS:
+            if api_version is not None and api_version not in SUPPORTED_VERSIONS:
                 raise ConnectionRequestError(f"API version {api_version!r} is not supported (supported: "
                                              f"{SUPPORTED_VERSIONS})")
             base_url = base_url.strip().rstrip("/")
@@ -274,10 +276,13 @@ class ConnectionManager:
         except SecretStoreError as exc:
             self._audit_read_check(principal, "connect", None, "refused", "credentials_unusable")
             raise ConnectionRequestError(str(exc)) from exc  # SPEC B4: names the variable, never its value
-        check = self.read_check(base_url, api_version, resolved)
+        # Airflow 2 or 3 is detected by the check; a chosen version is used only when detection fails
+        check = self.read_check(base_url, api_version, resolved, detect=True)
         if check["status"] == "refused":
             self._audit_read_check(principal, "connect", None, "refused", check["reason"])
-            raise ConnectionRequestError(f"{check['detail']}. Nothing was saved.")
+            reason = check["reason"] if check["reason"] in ("version_unknown", "version_mismatch") else None
+            raise ConnectionRequestError(f"{check['detail']}. Nothing was saved.", reason=reason)
+        api_version = check["api_version"]
         kind = SecretStore.describe(sealed)
         view = AirflowConnectionView(
             connection_id="conn-" + _secrets.token_hex(6), name=name.strip()[:128], base_url=base_url,
@@ -358,21 +363,23 @@ class ConnectionManager:
         self._audit_read_check(principal, "test", connection_id, check["status"], check["reason"])
         return {**check, "demo": demo}
 
-    def read_check(self, base_url: str, api_version: str, creds: dict[str, str | None]) -> dict[str, Any]:
+    def read_check(self, base_url: str, api_version: str | None, creds: dict[str, str | None], *,
+                   detect: bool = False) -> dict[str, Any]:
         """GET only, through the guarded read client (SPEC B4, I9), within the configured timeout and deadline
         (api/read_check.py). The result carries a fixed reason only: never a credential, the input or Airflow's text."""
         try:
             http = self._http(base_url, creds, write=False)
-        except (ConnectionRequestError, UnsafeUrlError):
-            return check_result("blocked")
-        except ValueError:
-            return check_result("error")
+        except (ConnectionRequestError, UnsafeUrlError, ValueError) as exc:
+            if detect and api_version is None:  # nothing was asked, so nothing was detected
+                return check_result("version_unknown")
+            return check_result("error" if type(exc) is ValueError else "blocked", api_version=api_version,
+                                source="chosen" if detect else "saved")
         shared = http is self._c.fake_read_http  # the in-process FAKE AIRFLOW client: shared, never closed or retimed
         s = self._c.settings
         try:
             return run_read_check(http, base_url, api_version, request_timeout=s.connect_check_request_timeout_seconds,
                                   deadline=s.connect_check_deadline_seconds, monotonic=self._monotonic,
-                                  set_timeouts=not shared)
+                                  set_timeouts=not shared, detect=detect)
         finally:
             if not shared:
                 http.close()

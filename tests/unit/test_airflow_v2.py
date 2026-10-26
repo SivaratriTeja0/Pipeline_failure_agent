@@ -116,8 +116,18 @@ def test_connect_flow_accepts_v2_and_still_refuses_unverified_versions():
     api = build_api(env={"SECRETS_ENCRYPTION_KEY": KEY, "CREDENTIAL_ENV_READ_NAMES": "AF3_READ_TOKEN",
                          "AF3_READ_TOKEN": "af3-read-token-example"},
                     url_resolver=public)
-    # Connect checks the credentials with GETs (read_check): they reach FAKE AIRFLOW in-process, never the network
-    api.container.connections._transport = api.container.fake_read_http._transport
+    # Connect checks the credentials with GETs (read_check), and detects Airflow 2 or 3 from them: they reach an
+    # in-process Airflow 3 (REST API v2 only; /api/v1 is 404, as on a real Airflow 3), never the network
+    def airflow_3(request: httpx.Request) -> httpx.Response:
+        p = request.url.path
+        if p == "/api/v2/version":
+            return httpx.Response(200, json={"version": "3.3.2"})
+        if p == "/api/v2/monitor/health":
+            return httpx.Response(200, json={"metadatabase": {"status": "healthy"}, "scheduler": {"status": "healthy"}})
+        if p == "/api/v2/dags":
+            return httpx.Response(200, json={"dags": [{"dag_id": "sales_etl"}], "total_entries": 1})
+        return httpx.Response(404, json={"detail": "Not Found"})
+    api.container.connections._transport = httpx.MockTransport(airflow_3)
     base = {"name": "Airflow 3", "base_url": "https://airflow3.example", "environment": "production",
             "username": None, "password": None, "token": "env:AF3_READ_TOKEN"}
     created = api.post("/airflow-connections", who="human-engineer", json={**base, "api_version": "v2"})

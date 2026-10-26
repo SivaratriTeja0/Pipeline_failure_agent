@@ -714,7 +714,14 @@ flowchart LR
 ```
 
 **1. Connect Airflow** (`POST /airflow-connections`, ENGINEER or ADMIN).
-- Fields: name, base URL, API version (v1), environment, and read credentials (username and password, or a token).
+- Fields: name, base URL, environment, and read credentials (username and password, or a token).
+- **Airflow 2 or 3 is detected** by Connect's check, before anything else: `GET /api/v2/version`, then
+  `/api/v1/version`. A 200 whose version has the matching major version (3.x for v2, 2.x for v1), or a 401 or 403,
+  identifies the API; the version answer is reused, so it is not asked twice. Both GETs count against the same
+  timeouts and deadline. When neither identifies it, Connect is refused (`reason: version_unknown`, nothing saved)
+  and only then does the form ask for **Airflow 2** or **Airflow 3**. An `api_version` sent by a client (the live
+  kits send one) is used when detection fails, accepted when it agrees, and refused (`version_mismatch`) when
+  detection finds the other version.
 - **Connect checks the read credentials before saving them**, GET only through the guarded read client (URL-safety
   rules, redirects never followed): the version, the health, and one DAG listed (Airflow 2 answers `/health` and
   `/version` without authentication, so only the DAG listing proves the account). Each request has

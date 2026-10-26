@@ -119,7 +119,7 @@ class Credentials(BaseModel):
 class ConnectionRequest(Credentials):
     name: str = Field(min_length=1, max_length=128)
     base_url: str = Field(min_length=1, max_length=2048)
-    api_version: str = Field(default="v1", max_length=8)
+    api_version: str | None = Field(default=None, max_length=8)  # None: detected by Connect's check
     environment: str = Field(min_length=1, max_length=64)
     web_url: str | None = Field(default=None, max_length=2048)
 
@@ -253,7 +253,8 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
 
     @app.exception_handler(ConnectionRequestError)
     async def connection_error(request: Request, exc: ConnectionRequestError) -> JSONResponse:
-        return JSONResponse({"detail": str(exc)}, status_code=exc.status)
+        body = {"detail": str(exc)} | ({"reason": exc.reason} if exc.reason else {})
+        return JSONResponse(body, status_code=exc.status)
 
     @app.exception_handler(SecretStoreError)
     async def secret_error(request: Request, exc: SecretStoreError) -> JSONResponse:

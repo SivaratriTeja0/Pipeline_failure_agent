@@ -77,18 +77,27 @@ def reading(api, respond):
     api.container.connections._runtimes.clear()
 
 
-def status(code, path=None, **json_body):
+def status(code, path=None, major=2, **json_body):
+    """An Airflow ``major`` (2: REST API v1, 3: v2) answering ``code`` for ``path``; the other API version is 404,
+    as on a real Airflow, so Connect's version detection sees one version."""
     def handler(request):
+        if not request.url.path.startswith(PREFIX[major]):
+            return httpx.Response(404, json={"detail": "Not Found"})
         if path is None or request.url.path.endswith(path):
             return httpx.Response(code, json=json_body or {"title": "error"})
-        return ok_airflow(request)
+        return ok_airflow(request, major=major)
     return handler
 
 
-def ok_airflow(request, *, dags=1):
+PREFIX = {2: "/api/v1", 3: "/api/v2"}
+
+
+def ok_airflow(request, *, dags=1, major=2):
     p = request.url.path
+    if not p.startswith(PREFIX[major]):
+        return httpx.Response(404, json={"detail": "Not Found"})
     if p.endswith("/version"):
-        return httpx.Response(200, json={"version": "2.10.5", "git_version": None})
+        return httpx.Response(200, json={"version": "2.10.5" if major == 2 else "3.3.2", "git_version": None})
     if p.endswith("/health"):
         return httpx.Response(200, json={"metadatabase": {"status": "healthy"},
                                          "scheduler": {"status": "healthy", "latest_scheduler_heartbeat": None}})
@@ -126,7 +135,7 @@ def test_connect_checks_the_credentials_with_one_authenticated_get_and_says_so()
 def test_refused_credentials_are_not_saved_with_a_fixed_reason(code, reason, api_version):
     api, _ = guided_api(live=False)
     conns_before = api.get("/airflow-connections").json()
-    _, respond = answering(status(code, "/dags"))
+    _, respond = answering(status(code, "/dags", major=2 if api_version == "v1" else 3))
     reading(api, respond)
     refused = connect(api, api_version=api_version)
     assert refused.status_code == 422, refused.text
@@ -191,7 +200,8 @@ def test_a_redirect_is_never_followed():
     seen, respond = answering(lambda r: httpx.Response(302, headers={"Location": "http://elsewhere.example/"}))
     reading(api, respond)
     assert connect(api).json()["read_check"]["reason"] == "redirect"
-    assert all(r.url.host != "elsewhere.example" for r in seen) and len(seen) == 1
+    # two detection requests (both redirected: inconclusive, so the chosen v1 is used), then the version request
+    assert all(r.url.host != "elsewhere.example" for r in seen) and len(seen) == 3
 
 
 def test_logs_in_but_sees_no_dags_is_saved_with_a_warning():
@@ -225,7 +235,8 @@ def test_each_request_has_a_5_second_timeout():
     seen, respond = answering(ok_airflow)
     reading(api, respond)
     assert connect(api).status_code == 201
-    assert len(seen) == 3
+    # detection (/api/v2/version: 404, /api/v1/version: 2.10.5, reused), then the health and the DAG listing
+    assert [r.url.path for r in seen] == ["/api/v2/version", "/api/v1/version", "/api/v1/health", "/api/v1/dags"]
     for request in seen:
         assert set(request.extensions["timeout"].values()) == {5.0}  # connect, read, write and pool
 

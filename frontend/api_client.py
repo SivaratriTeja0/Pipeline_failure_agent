@@ -12,11 +12,12 @@ EXPECTED_API_VERSION = "0.7.0"
 
 
 class ApiError(RuntimeError):
-    def __init__(self, status: int, detail: str, path: str = "") -> None:
+    def __init__(self, status: int, detail: str, path: str = "", reason: str | None = None) -> None:
         super().__init__(f"{status}: {detail}")
         self.status = status
         self.detail = detail
         self.path = path
+        self.reason = reason  # a fixed code the API adds for a refusal a page may act on (e.g. version_unknown)
 
     @property
     def route_missing(self) -> bool:
@@ -54,11 +55,14 @@ class TriageApi:
 
     def _check(self, response: httpx.Response) -> Any:
         if response.status_code >= 400:
+            reason = None
             try:
-                detail = response.json().get("detail", response.text)
-            except ValueError:
+                payload = response.json()
+                detail = payload.get("detail", response.text)
+                reason = payload.get("reason") if isinstance(payload.get("reason"), str) else None
+            except (ValueError, AttributeError):
                 detail = response.text
-            raise ApiError(response.status_code, str(detail), response.request.url.path)
+            raise ApiError(response.status_code, str(detail), response.request.url.path, reason)
         return response.json()
 
     def get(self, path: str, **params: Any) -> Any:

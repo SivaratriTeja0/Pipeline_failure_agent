@@ -1137,6 +1137,22 @@ def _saved_then_redraw(message: str, write_check: dict[str, Any] | None = None,
     st.rerun()
 
 
+AIRFLOW_VERSIONS = {"Airflow 2": "v1", "Airflow 3": "v2"}  # the REST API version each one serves
+
+
+def _connect_or_ask_version(api: TriageApi, body: dict[str, Any]) -> dict[str, Any] | None:
+    """POST /airflow-connections. When the API could not tell Airflow 2 from Airflow 3 (reason version_unknown),
+    remember to ask for it instead of showing an error; every other refusal is shown by call()."""
+    try:
+        return api.post("/airflow-connections", body)
+    except ApiError as exc:
+        if exc.reason != "version_unknown":
+            raise
+        st.session_state["connect_choose_version"] = True
+        st.session_state["connect_version_note"] = exc.detail
+        return None
+
+
 def page_connect(api: TriageApi) -> None:
     ui.page_header("Connect Airflow", "Connect once. The agent only reads; healing needs separate admin-granted "
                    "write access and an approval for every plan.", "link")
@@ -1187,8 +1203,15 @@ def page_connect(api: TriageApi) -> None:
                     st.error(f"Connection test failed: {result.get('detail')}.")
     with right, ui.card("conn-add"):
         ui.section("Add a connection", "add_link")
+        choose_version = st.session_state.get("connect_choose_version", False)
+        if choose_version:  # shown only after the API could not tell Airflow 2 from Airflow 3
+            st.warning(st.session_state.get("connect_version_note") or "Choose Airflow 2 or Airflow 3.",
+                       icon=":material/help:")
         with st.form("connect-airflow", border=False, clear_on_submit=True):
             name = st.text_input("Name", placeholder="Ravi's production Airflow")
+            version_label = (st.radio("Airflow version", list(AIRFLOW_VERSIONS), horizontal=True,
+                                      help="Asked only because the version could not be detected.")
+                             if choose_version else None)
             base_url = st.text_input("Airflow URL", placeholder="https://airflow.example.com",
                                      help="Only http/https. Internal hosts must be listed in AIRFLOW_ALLOWED_HOSTS. "
                                           "In DEMO MODE, http://fake-airflow is the built-in FAKE AIRFLOW (DEMO).")
@@ -1206,11 +1229,17 @@ def page_connect(api: TriageApi) -> None:
             st.caption("A value can be an env:VARIABLE_NAME reference. Typed values are encrypted at rest and never "
                        "shown again, logged, or sent to the AI.")
             if st.form_submit_button("Connect", type="primary", icon=":material/link:"):
-                body = {"name": name, "base_url": base_url, "environment": environment, "api_version": "v1",
+                body = {"name": name, "base_url": base_url, "environment": environment,
                         "web_url": web_url or None,
                         "username": username or None, "password": password or None, "token": token or None}
-                created = call(api.post, "/airflow-connections", body)
+                if version_label:  # otherwise the API detects Airflow 2 or 3 itself
+                    body["api_version"] = AIRFLOW_VERSIONS[version_label]
+                created = call(_connect_or_ask_version, api, body)
+                if created is None and st.session_state.get("connect_choose_version") and not choose_version:
+                    st.rerun()  # show the version choice
                 if created:
+                    st.session_state.pop("connect_choose_version", None)
+                    st.session_state.pop("connect_version_note", None)
                     check = created.get("read_check") or {}
                     if check.get("status") == "verified":
                         _saved_then_redraw(f"Connected {created['name']} ({created['connection_id']}): "

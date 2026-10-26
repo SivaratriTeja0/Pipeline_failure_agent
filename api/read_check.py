@@ -44,8 +44,13 @@ REASONS: dict[str, str] = {
     "server_error": "Airflow answered with an error",
     "bad_response": "Airflow's answer was not understood",
     "error": "the check could not be completed",
+    # Airflow 2 or 3 detection (Connect only): the save is refused and a version must be chosen
+    "version_unknown": "could not tell whether this is Airflow 2 or Airflow 3: choose one and connect again",
+    "version_mismatch": ("this Airflow answered as Airflow {major}, not the version chosen: leave the version to be "
+                         "detected"),
 }
-REFUSED = {"rejected", "forbidden_dags_v1", "forbidden_dags", "forbidden"}
+REFUSED = {"rejected", "forbidden_dags_v1", "forbidden_dags", "forbidden", "version_unknown", "version_mismatch"}
+API_MAJOR = {"v2": 3, "v1": 2}  # REST API v2 is Airflow 3; v1 is Airflow 2
 LIMIT_TEXT = {
     "rate_limited_principal": "too many connection checks from you; try again in a few minutes",
     "rate_limited_connection": "this connection was tested too often in the last hour; try again later",
@@ -56,13 +61,49 @@ _VERSION = re.compile(r"\d{1,3}\.\d{1,4}(\.\d{1,6})?([.+-][0-9A-Za-z.+-]{1,32})?
 _SCHEDULER = {"healthy", "unhealthy"}
 
 
-def result(reason: str, *, version: str | None = None, scheduler: str | None = None) -> dict[str, Any]:
+def result(reason: str, *, version: str | None = None, scheduler: str | None = None,
+           api_version: str | None = None, source: str | None = None, major: int | None = None) -> dict[str, Any]:
     status: Status = ("verified" if reason == "verified" else "warning" if reason == "no_dags"
                       else "refused" if reason in REFUSED else "not_checked")
-    return {"ok": status in ("verified", "warning"), "status": status, "reason": reason, "detail": REASONS[reason],
+    detail = REASONS[reason].format(major=major) if reason == "version_mismatch" else REASONS[reason]
+    return {"ok": status in ("verified", "warning"), "status": status, "reason": reason, "detail": detail,
             # shown only when it looks like a version or a known scheduler state: Airflow's text is never echoed
             "airflow_version": version if version and _VERSION.fullmatch(version) else None,
-            "scheduler": scheduler if scheduler in _SCHEDULER else None}
+            "scheduler": scheduler if scheduler in _SCHEDULER else None,
+            "api_version": api_version, "api_version_source": source}
+
+
+def _detect(http: httpx.Client, left: Callable[[], float], request_timeout: float,
+            set_timeouts: bool) -> tuple[str | None, str | None, str | None]:
+    """(API version, the version Airflow reported, None) when detected, else (None, None, why). GET /api/v2/version,
+    then /api/v1/version: a 200 whose version has the API's major version, or a 401/403 (the API exists and wants
+    credentials), identifies it; anything else is inconclusive. A network failure stops detection at once."""
+    for api_version, major in API_MAJOR.items():
+        remaining = left()
+        if remaining <= 0:
+            return None, None, "timeout"
+        if set_timeouts:
+            http.timeout = httpx.Timeout(min(request_timeout, remaining))
+        try:
+            response = http.get(f"/api/{api_version}/version")
+        except httpx.TimeoutException:
+            return None, None, "timeout"
+        except httpx.TransportError:
+            return None, None, "unreachable"
+        except (BlockedDestinationError, UnsafeUrlError):
+            return None, None, "blocked"
+        except Exception:  # noqa: BLE001 - a fixed reason; nothing from the exception is kept
+            return None, None, "error"
+        if response.status_code in (401, 403):
+            return api_version, None, None
+        if response.status_code == 200:
+            try:
+                reported = response.json().get("version")
+            except (ValueError, AttributeError):
+                reported = None
+            if isinstance(reported, str) and _VERSION.fullmatch(reported) and int(reported.split(".")[0]) == major:
+                return api_version, reported, None
+    return None, None, "inconclusive"
 
 
 def _reason(exc: Exception, step: str, api_version: str) -> str:
@@ -88,30 +129,54 @@ def _reason(exc: Exception, step: str, api_version: str) -> str:
     return "error"
 
 
-def run_read_check(http: httpx.Client, base_url: str, api_version: str, *, request_timeout: float,
-                   deadline: float, monotonic: Callable[[], float], set_timeouts: bool = True) -> dict[str, Any]:
-    """The three GETs, each within its timeout and all within the deadline. Never raises for Airflow's answers."""
-    client = AirflowReadClient(AirflowReadConfig(base_url=base_url, api_version=api_version), http=http)
+def run_read_check(http: httpx.Client, base_url: str, api_version: str | None, *, request_timeout: float,
+                   deadline: float, monotonic: Callable[[], float], set_timeouts: bool = True,
+                   detect: bool = False) -> dict[str, Any]:
+    """With ``detect`` (Connect), Airflow 2 or 3 is detected first (_detect); a chosen ``api_version`` is used only
+    when detection fails, and refused when it contradicts it. Then the version (unless detection already read it),
+    the health and one DAG listed, each within its timeout and all within the deadline. Never raises for Airflow's
+    answers."""
     start = monotonic()
+
+    def left() -> float:
+        return deadline - (monotonic() - start)
+
+    known: str | None = None
+    source = "saved"
+    if detect:
+        detected, known, why = _detect(http, left, request_timeout, set_timeouts)
+        if detected is None:
+            if api_version is None:
+                return result("version_unknown")
+            source = "chosen"
+        elif api_version is not None and api_version != detected:
+            return result("version_mismatch", major=API_MAJOR[detected])
+        else:
+            api_version, source = detected, "detected"
+    assert api_version is not None
+    found = {"api_version": api_version, "source": source}
+    client = AirflowReadClient(AirflowReadConfig(base_url=base_url, api_version=api_version), http=http)
     answers: dict[str, Any] = {}
-    steps: list[tuple[str, Callable[[], Any]]] = [("version", client.version), ("health", client.health),
+    steps: list[tuple[str, Callable[[], Any]]] = [("health", client.health),
                                                   ("dags", lambda: client.list_dags(limit=1))]
+    if known is None:
+        steps.insert(0, ("version", client.version))
     for step, call in steps:
-        left = deadline - (monotonic() - start)
-        if left <= 0:
-            return result("timeout")
+        remaining = left()
+        if remaining <= 0:
+            return result("timeout", **found)
         if set_timeouts:  # the in-process FAKE AIRFLOW client is shared and never times out: left alone
-            http.timeout = httpx.Timeout(min(request_timeout, left))
+            http.timeout = httpx.Timeout(min(request_timeout, remaining))
         try:
             answers[step] = call()
         except Exception as exc:  # noqa: BLE001 - every failure becomes one fixed reason; nothing is re-raised
-            return result(_reason(exc, step, api_version))
+            return result(_reason(exc, step, api_version), **found)
     health = answers["health"]
     scheduler = health.scheduler.status if health.scheduler else None
-    version = answers["version"].version
+    version = known if known is not None else answers["version"].version
     if not answers["dags"].dags and answers["dags"].total_entries == 0:
-        return result("no_dags", version=version, scheduler=scheduler)
-    return result("verified", version=version, scheduler=scheduler)
+        return result("no_dags", version=version, scheduler=scheduler, **found)
+    return result("verified", version=version, scheduler=scheduler, **found)
 
 
 class CheckLimiter:
