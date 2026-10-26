@@ -252,6 +252,7 @@ CONNECT_CHECK_REQUEST_TIMEOUT_SECONDS=5          # read-credential check (Connec
 CONNECT_CHECK_DEADLINE_SECONDS=12                # ... and the whole check
 CONNECT_CHECKS_PER_PRINCIPAL_PER_10_MINUTES=10   # read-credential checks per principal per 10 minutes (all three)
 CONNECTION_TESTS_PER_CONNECTION_PER_HOUR=6       # Tests of one connection per hour, across all principals
+CONNECT_CHECKS_PER_HOST_PER_HOUR=20              # read-credential checks against one Airflow host and port per hour, across all principals
 CONNECT_CHECKS_PER_HOUR=60                       # read-credential checks per hour on the whole server
 NOTIFY_SLACK_WEBHOOK_URL=
 
