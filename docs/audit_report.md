@@ -207,7 +207,7 @@ Found while answering four questions from the code (no change during the review)
 | B-10 | P2 | `frontend/streamlit_app.py` (main, page_connect) | Found in the same rehearsal: after a save on Connect Airflow, and when switching pages, faded copies of the previous cards stayed on screen until the slow page finished loading (Streamlit keeps stale elements at reused positions; the save message shifted every card down one slot) | The save message has a fixed slot; on a page switch the page area is first replaced by an empty slot, so the old page is dropped at once. Same-page reruns keep their elements (no flicker) | **fixed** (display only; UI startup tests pass; not yet confirmed by eye in a browser) |
 | B-11 | P2 | `frontend/streamlit_app.py` (old page_evidence) | Found while redesigning the Evidence Explorer: the old page put the first 80 characters of each untrusted evidence description into an expander title, which Streamlit renders as Markdown, so a log line could shape the page (a `javascript:` link, emphasis, prompt-injection text shown as if part of the UI). Shown by `test_evidence_explorer_renders_hostile_evidence_inertly`, which fails against the old page | The redesigned page shows evidence text and values only in tables, plain text and the JSON viewer; titles, captions and labels carry only code-written words and identifiers | **fixed** (`tests/integration/test_servers_start.py`, `tests/integration/test_evidence_explorer.py`) |
 
-## 8. Postgres not run for commits 5549771, 2549ba8, bb17e53, 4836787, 6fe5e0d
+## 8. Postgres not run per commit for 5549771, 2549ba8, bb17e53, 4836787, 6fe5e0d; passed at c994287
 
 The last full PostgreSQL runs (throwaway `postgres:16` on 127.0.0.1) were `4df5d6d` (2026-10-21, 2,166 passed) and
 `855726e` (2026-10-22, 2,189 passed). The run for `5549771` broke off part-way: from about 12:21 local time on
@@ -221,4 +221,12 @@ Cause, from the Code Integrity log: Smart App Control (policy `VerifiedAndReputa
 12:23:40, loaded by `C:\Program Files\Python312\python.exe`. No policy file, venv file or reboot changed before or
 after; Smart App Control decides from cloud reputation, so its answer can change without a local change. On
 2026-10-26 both installed drivers (psycopg 3.3.6 with psycopg-binary, and psycopg2-binary 2.9.13) imported with no
-block. The PostgreSQL runs for the commits above are still owed.
+block.
+
+**Run at `c994287` (2026-10-26), which contains all five commits:** PostgreSQL passed, 2,327 collected = 2,327
+passed + 0 skipped + 0 failed (37 min 52 s), on a throwaway `postgres:16` at 127.0.0.1:56432 started with
+`--rm` and a random, session-only password (the test guard refuses any non-localhost or non-`test_` database).
+Driver: psycopg 3.3.6, `binary` implementation, libpq 18.0.4; psycopg2 was not loaded. The container was removed
+and `docker ps -a` was empty afterwards. The in-memory and SQLite runs at the same head: 2,320 passed + 7 skipped
+each. All three counts include 11 tests from `tests/eval/test_etl_kit.py`, which is not yet committed (the
+committed tree has 2,316). The five commits were not run one by one; no bisect was needed.
