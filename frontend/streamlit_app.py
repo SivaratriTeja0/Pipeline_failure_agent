@@ -24,8 +24,11 @@ from report_export import (failing_code_line, incident_markdown, outcome_summary
                            reports_csv, reports_markdown)
 from status_view import DRY_RUN_HINT, resolved_count, split_attention  # noqa: E402
 
-PAGES = ["Overview", "Connect Airflow", "Failed Runs", "Pipelines", "Register Pipeline", "Run Triage",
-         "Incident Details", "Approvals Queue", "Evidence Explorer", "Audit Log", "Reports", "Diagnosis Quality", "Settings"]
+PAGES = ["Overview", "Connect Airflow", "Failed Runs", "Pipelines", "Register Pipeline", "Incident Details",
+         "Approvals Queue", "Evidence Explorer", "Audit Log", "Reports", "Diagnosis Quality", "Settings", "Run Triage"]
+# How a page is named in the sidebar. Run Triage (a raw failure payload) is the advanced route: for Airflow, the way
+# in is Connect Airflow, then Failed Runs. Its key stays "Run Triage" so links (?page=Run+Triage) keep working.
+PAGE_LABELS = {"Run Triage": "Advanced: paste a failure"}
 DEMO_PRINCIPALS = ["demo-engineer", "demo-approver-2", "demo-viewer", "demo-admin", "demo-agent"]
 API_URL = os.environ.get("TRIAGE_API_URL", "http://localhost:8000")
 HERO_FAILURE = {"dag_id": "sales_etl", "dag_run_id": "scheduled__2026-10-08T00:00:00+00:00", "task_id": "load",
@@ -220,7 +223,8 @@ def sidebar(health: dict[str, Any]) -> str:
     if st.session_state.get("nav") not in PAGES:
         default = params.get("page", "Overview")
         st.session_state["nav"] = default if default in PAGES else "Overview"
-    page = st.sidebar.radio("Page", PAGES, key="nav", format_func=lambda p: f":material/{PAGE_ICONS[p]}: {p}")
+    page = st.sidebar.radio("Page", PAGES, key="nav",
+                            format_func=lambda p: f":material/{PAGE_ICONS[p]}: {PAGE_LABELS.get(p, p)}")
     if params.get("incident"):
         st.session_state.setdefault("incident_id", params.get("incident"))
     return page
@@ -437,6 +441,17 @@ URGENT_HINTS = {"EXECUTION_UNCERTAIN": "Dispatch outcome unknown; being reconcil
                 "BLOCKED": "The plan was refused by policy or live re-validation."}
 
 
+def next_step(api: TriageApi, key: str) -> None:
+    """The way in, for an empty page: Connect Airflow while nothing is connected, then Failed Runs (diagnose a failed
+    run there). Navigation only: nothing is sent or changed."""
+    if not (call(api.get, "/airflow-connections") or []):
+        st.button("Connect Airflow", key=f"next-connect-{key}", type="primary", icon=":material/link:",
+                  on_click=go_to, args=("Connect Airflow",))
+    else:
+        st.button("Failed Runs", key=f"next-failed-{key}", type="primary", icon=":material/running_with_errors:",
+                  on_click=go_to, args=("Failed Runs",))
+
+
 def go_to(page: str, incident_id: str | None = None) -> None:
     """Button callback: switch page (and optionally the selected incident) before the next run."""
     st.session_state["nav"] = page
@@ -629,7 +644,8 @@ def page_overview(api: TriageApi) -> None:
     with ui.card("recent"):
         ui.section("Recent incidents", "history")
         if not incidents:
-            ui.empty("No incidents yet", "Use Run Triage, or send a failure to POST /webhooks/failure.", "inbox")
+            ui.empty("No incidents yet", "Connect your Airflow, then diagnose a failed run from Failed Runs.", "inbox")
+            next_step(api, "overview")
             return
         st.dataframe(_incident_rows(incidents, reports), width="stretch", hide_index=True)
 
@@ -667,7 +683,9 @@ def page_pipelines(api: TriageApi) -> None:
     pipelines = call(api.get, "/pipelines") or []
     if not pipelines:
         with ui.card("no-pipelines"):
-            ui.empty("No pipelines registered yet", "Register one to start triaging its failures.", "account_tree")
+            ui.empty("No pipelines registered yet", "Import your pipelines on Connect Airflow; their failures then "
+                     "show on Failed Runs.", "account_tree")
+            next_step(api, "pipelines")
         return
     banner_state = st.session_state.get("health", {}).get("banners", {})
     admin = is_human_admin(api)
@@ -964,14 +982,16 @@ def _load_template() -> None:
 
 
 def page_run_triage(api: TriageApi) -> None:
-    ui.page_header("Run Triage", "Investigate a failure now. Investigation is read-only; nothing is changed.",
-                   "play_circle")
+    ui.page_header("Advanced: paste a failure", "Investigate a failure from a raw payload, e.g. from a platform "
+                   "without a connection or for testing. For Airflow, use Connect Airflow, then Failed Runs. "
+                   "Investigation is read-only; nothing is changed.", "play_circle")
     pipelines = [p["pipeline_id"] for p in (call(api.get, "/pipelines") or [])]
     if not pipelines:
         with ui.card("no-pipelines"):
-            ui.empty("Register a pipeline first", "Triage needs a registered pipeline and its task policies.",
-                     "account_tree")
-            st.button("Register pipeline", on_click=go_to, args=("Register Pipeline",), type="primary")
+            ui.empty("No pipelines yet", "For Airflow, import pipelines on Connect Airflow and diagnose from Failed "
+                     "Runs. A pipeline of another platform must be registered first.", "account_tree")
+            next_step(api, "triage")
+            st.button("Register pipeline", on_click=go_to, args=("Register Pipeline",))
         return
     form_col, help_col = st.columns([2, 1], gap="medium")
     with form_col, ui.card("triage-form"):
@@ -1026,7 +1046,8 @@ def _incident_picker(api: TriageApi) -> str | None:
     ids = [i["incident_id"] for i in incidents]
     if not ids:
         with ui.card("no-incidents"):
-            ui.empty("No incidents yet", "Run a triage or send a failure webhook to create one.", "inbox")
+            ui.empty("No incidents yet", "Connect your Airflow, then diagnose a failed run from Failed Runs.", "inbox")
+            next_step(api, "incidents")
         return None
     labels = {i["incident_id"]: f"{i['incident_id']} · {i['pipeline_id']}/{i['task_id']} · {i['state']}"
               for i in incidents}
@@ -1926,7 +1947,9 @@ def page_reports(api: TriageApi) -> None:
     reports = call(api.get, "/reports") or []
     if not reports:
         with ui.card("no-reports"):
-            ui.empty("No reports yet", "Reports appear after the first triage.", "summarize")
+            ui.empty("No reports yet", "Reports appear after the first diagnosis. Connect your Airflow, then "
+                     "diagnose a failed run from Failed Runs.", "summarize")
+            next_step(api, "reports")
         return
     with ui.card("report-filters"):
         a, b, c = st.columns(3)

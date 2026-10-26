@@ -1024,7 +1024,9 @@ operator, and neither do addresses that are never allowed (link-local, cloud met
 repeat the host that was typed, and reading a connection's DAGs or failed runs answers with the same fixed reasons as
 Connect's check, never an exception's text.
 
-**Pages:** Overview, Pipelines, Register Pipeline, Run Triage, Incident Details, Approvals Queue, Evidence Explorer, Audit Log, Reports, Diagnosis Quality, Settings.
+**Pages:** Overview, Connect Airflow, Failed Runs, Pipelines, Register Pipeline, Incident Details, Approvals Queue, Evidence Explorer, Audit Log, Reports, Diagnosis Quality, Settings, and last, **Advanced: paste a failure** (Run Triage: a raw failure payload, for a platform without a connection or for testing; its page key is still `Run Triage`).
+
+**The way in:** Connect Airflow, then Failed Runs. An empty page (Overview, Pipelines, Incident Details, Reports, the advanced page) says so and offers one button: **Connect Airflow** while nothing is connected, **Failed Runs** once something is. The buttons only navigate.
 
 **Reports** lists one row per incident, newest first (pipeline, task, run, the Solution card's headline, class, rerun safety, state, time), under a one-line summary such as "5 incidents: 1 fixed and verified, 4 need a person". Superseded incidents are hidden unless you ask for them; pick a row to open it in Incident Details; the rows shown download as CSV or Markdown, and the full report rows as JSON.
 
