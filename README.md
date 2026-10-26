@@ -1141,6 +1141,21 @@ days later. The Code Integrity log (`Microsoft-Windows-CodeIntegrity/Operational
 file and the policy. If it happens, run the PostgreSQL tests inside a Linux container instead; SQLite and the
 in-memory store are not affected.
 
+## Where rate limits are counted
+
+Most rate-limit counters live in the memory of the API process, not in the database. Several API processes each
+keep their own count, and a restart starts every count from zero, so a limit holds per process and per process
+lifetime only.
+
+| Limit | Counted in |
+|---|---|
+| `LOGIN_ATTEMPTS_PER_MINUTE`, `FAILED_RUNS_PER_MINUTE` | API process memory |
+| `WRITE_CHECKS_PER_HOUR` (write-access check) | API process memory |
+| `CONNECT_CHECKS_PER_PRINCIPAL_PER_10_MINUTES`, `CONNECTION_TESTS_PER_CONNECTION_PER_HOUR`, `CONNECT_CHECKS_PER_HOUR` | API process memory |
+| `HEALING_SETUP_REQUESTS_PER_PIPELINE_PER_HOUR` and one request per principal per pipeline per hour | API process memory |
+| Password lockout (failed attempts, locked until) | the database: kept across restarts and shared by processes |
+| `MAX_ACTIONS_PER_DAG_PER_HOUR`, `MAX_HEALING_CYCLES` | the database (counted from stored plans and incidents): kept and shared |
+
 ## Environment variables
 
 All variables are listed in `.env.example` with safe defaults.

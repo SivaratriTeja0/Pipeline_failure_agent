@@ -97,6 +97,17 @@ A **one-time** probe ran on 2026-10-12 with the write credentials. It tried oper
 2. **Keep the write credentials only in the agent's secret store** (`env:` references or `SECRETS_ENCRYPTION_KEY`). Rotate them, and on 3.x let the JWT expire (24 h by default) rather than issuing long-lived tokens.
 3. **Watch Airflow's audit log** for any action by the write user other than `post_clear_task_instances`.
 
+### The 403 wording of Connect's read-credential check (unverified)
+
+When the check's DAG listing gets a 403 on Airflow 2 (API v1), the reason names the permission: `the account may not
+read DAGs (403): on Airflow 2 it needs the "can read on DAGs" permission, which the Viewer role has`
+(`api/read_check.py`). This comes from how Airflow 2's FAB permissions protect `GET /dags`. It is **not verified
+against a live 403**: no run so far has used a read account without DAG read access, and the read probe above used
+the Viewer role, which has it. On Airflow 3 (API v2) the permission depends on the auth manager (SimpleAuthManager by
+default, FAB optionally), so the reason says only `the account may not read DAGs (403)`. To verify the Airflow 2
+wording, create a FAB role without `can_read` on DAGs on a local 2.10.5, connect with a user holding only that role,
+and compare the reason.
+
 ### Repeating the permission probe by hand
 
 Run this only against the local, throwaway Airflow, as the operator, from the Airflow UI or with your own HTTP client. Use the **write** user's credentials (on 3.x, a JWT from `POST /auth/token`). Work on a run you can throw away, and undo anything that succeeds with the admin account. For each row of the table above, issue the request and note the status: 2xx means allowed, 403 means denied. Any other status, such as 404 or 422, means the request itself was wrong, so fix it and retry:
