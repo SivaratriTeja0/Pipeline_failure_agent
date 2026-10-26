@@ -61,6 +61,10 @@ class AirflowUnavailableError(AdapterError):
 class AirflowAuthError(AdapterError):
     """401/403 from Airflow."""
 
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
 
 class AirflowNotFoundError(AdapterError):
     """404 from Airflow."""
@@ -179,7 +183,7 @@ class AirflowReadClient:
             self.fake_airflow_detected = True
         status = response.status_code
         if status in (401, 403):
-            raise AirflowAuthError(f"Airflow refused read credentials ({status}) for {path}")
+            raise AirflowAuthError(f"Airflow refused read credentials ({status}) for {path}", status)
         if status == 404:
             raise AirflowNotFoundError(f"not found: {path}")
         if status >= 500:

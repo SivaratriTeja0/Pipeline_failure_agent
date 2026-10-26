@@ -715,7 +715,12 @@ flowchart LR
 
 **1. Connect Airflow** (`POST /airflow-connections`, ENGINEER or ADMIN).
 - Fields: name, base URL, API version (v1), environment, and read credentials (username and password, or a token).
-- **Test connection** calls the read client only (health and version).
+- **Connect checks the read credentials before saving them**, GET only through the read client: the version, the
+  health, and one DAG listed (Airflow 2 answers `/health` and `/version` without authentication, so only the DAG
+  listing proves the account). A 401 or 403 refuses the save with the reason, and nothing is stored. An Airflow
+  that cannot be reached, or that answers oddly, is saved with the reason, so you can **Test** later. Replacing
+  the read credentials (`PUT /airflow-connections/{id}/read-credentials`) is checked the same way: a refused
+  replacement changes nothing. **Test connection** runs the same check on the saved credentials.
 - `GET /airflow-connections` never returns a credential.
 
 Credentials are sealed by `security/secret_store.py`. Each value is either an `env:VARIABLE_NAME` reference (only

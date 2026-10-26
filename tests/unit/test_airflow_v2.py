@@ -113,8 +113,11 @@ def test_connect_flow_accepts_v2_and_still_refuses_unverified_versions():
     from tests.integration.test_guided_fix import KEY, public
     from tests.api_helpers import build_api
 
-    api = build_api(env={"SECRETS_ENCRYPTION_KEY": KEY, "CREDENTIAL_ENV_READ_NAMES": "AF3_READ_TOKEN"},
+    api = build_api(env={"SECRETS_ENCRYPTION_KEY": KEY, "CREDENTIAL_ENV_READ_NAMES": "AF3_READ_TOKEN",
+                         "AF3_READ_TOKEN": "af3-read-token-example"},
                     url_resolver=public)
+    # Connect checks the credentials with GETs (read_check): they reach FAKE AIRFLOW in-process, never the network
+    api.container.connections._transport = api.container.fake_read_http._transport
     base = {"name": "Airflow 3", "base_url": "https://airflow3.example", "environment": "production",
             "username": None, "password": None, "token": "env:AF3_READ_TOKEN"}
     created = api.post("/airflow-connections", who="human-engineer", json={**base, "api_version": "v2"})

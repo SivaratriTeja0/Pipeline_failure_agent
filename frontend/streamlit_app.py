@@ -1144,9 +1144,12 @@ def page_connect(api: TriageApi) -> None:
     # and Streamlit does not leave faded copies of them on screen while the page redraws after a save.
     flash_slot = st.container()
     flash = st.session_state.pop("connect_flash", None)
+    warning = st.session_state.pop("connect_warning", None)
     if flash:
         with flash_slot:
             st.success(flash[0])
+            if warning:
+                st.warning(warning, icon=":material/warning:")
             _show_write_check(flash[1])
             if flash[2]:  # navigation only (open_healing_settings): nothing is sent or turned on
                 st.button("Set up healing", key="connect-setup-healing", icon=":material/settings:",
@@ -1205,8 +1208,14 @@ def page_connect(api: TriageApi) -> None:
                         "username": username or None, "password": password or None, "token": token or None}
                 created = call(api.post, "/airflow-connections", body)
                 if created:
-                    _saved_then_redraw(f"Connected {created['name']} ({created['connection_id']}). Now import its "
-                                       "DAGs below.")
+                    check = created.get("read_check") or {}
+                    if check.get("ok"):
+                        _saved_then_redraw(f"Connected {created['name']} ({created['connection_id']}): "
+                                           f"{check.get('detail')}. Now import its DAGs below.")
+                    else:  # saved, but Airflow could not confirm the credentials (a refusal is an error instead)
+                        st.session_state["connect_warning"] = (f"Saved, but the credentials were {check.get('detail')}"
+                                                               if check else None)
+                        _saved_then_redraw(f"Saved {created['name']} ({created['connection_id']}).")
 
     if not conns:
         return

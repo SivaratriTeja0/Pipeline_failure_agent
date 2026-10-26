@@ -1074,10 +1074,10 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
     def create_connection(body: ConnectionRequest, principal: Principal = engineer) -> dict[str, Any]:
         creds = body.model_dump(include={"username", "password", "token"})
         with c.lock:
-            view = c.connections.create(name=body.name, base_url=body.base_url, api_version=body.api_version,
-                                        environment=body.environment, credentials=creds, principal=principal,
-                                        web_url=body.web_url)
-        return view.model_dump(mode="json")
+            view, check = c.connections.create(name=body.name, base_url=body.base_url, api_version=body.api_version,
+                                               environment=body.environment, credentials=creds, principal=principal,
+                                               web_url=body.web_url)
+        return {**view.model_dump(mode="json"), "read_check": check}
 
     @app.put("/airflow-connections/{connection_id}/web-url")
     def set_web_url(connection_id: str, body: WebUrlRequest, principal: Principal = human_admin) -> dict[str, Any]:
@@ -1112,8 +1112,8 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         """SPEC B4: credentials only (the base URL and API version never change: another Airflow is a new
         connection). A new credential version; every unexecuted plan of the connection's pipelines is BLOCKED."""
         with c.lock:
-            return c.connections.set_read_credentials(connection_id, body.model_dump(), principal).model_dump(
-                mode="json")
+            view, check = c.connections.set_read_credentials(connection_id, body.model_dump(), principal)
+        return {**view.model_dump(mode="json"), "read_check": check}
 
     @app.post("/airflow-connections/{connection_id}/test-write")
     def test_write_access(connection_id: str, principal: Principal = human_admin) -> dict[str, Any]:

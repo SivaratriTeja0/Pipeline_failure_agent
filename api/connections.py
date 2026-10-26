@@ -30,7 +30,7 @@ import httpx
 
 from actions.airflow_actions import AirflowActionConfig, WriteAccessResult, build_airflow_executor, check_write_access
 from adapters.airflow.adapter import AirflowAdapter
-from adapters.airflow.client import AirflowReadClient, AirflowReadConfig
+from adapters.airflow.client import AirflowAuthError, AirflowReadClient, AirflowReadConfig
 from adapters.airflow.safe_http import build_guarded_client, client_auth
 from adapters.base.interfaces import AdapterError, RemediationExecutor
 from actions.lifecycle import Lifecycle
@@ -244,7 +244,9 @@ class ConnectionManager:
             raise ConnectionRequestError(f"web address refused: {exc}") from exc
 
     def create(self, *, name: str, base_url: str, api_version: str, environment: str, credentials: dict[str, str | None],
-               principal: Principal, web_url: str | None = None) -> AirflowConnectionView:
+               principal: Principal, web_url: str | None = None) -> tuple[AirflowConnectionView, dict[str, Any]]:
+        """Saved only after the read credentials are checked (read_check): refused by Airflow (401/403) means
+        nothing is saved; an Airflow that cannot be reached is saved, with the reason."""
         if api_version not in SUPPORTED_VERSIONS:
             raise ConnectionRequestError(f"API version {api_version!r} is not supported (supported: {SUPPORTED_VERSIONS})")
         base_url = base_url.strip().rstrip("/")
@@ -254,8 +256,12 @@ class ConnectionManager:
             raise ConnectionRequestError("read credentials are required: username and password, or a token")
         try:
             sealed = self.secrets.seal(credentials, READ)
+            resolved = self.secrets.unseal(sealed, READ)
         except SecretStoreError as exc:
             raise ConnectionRequestError(str(exc)) from exc
+        check = self.read_check(base_url, api_version, resolved)
+        if check["refused"]:
+            raise ConnectionRequestError(f"{check['detail']}. Nothing was saved.")
         kind = SecretStore.describe(sealed)
         view = AirflowConnectionView(
             connection_id="conn-" + _secrets.token_hex(6), name=name.strip()[:128], base_url=base_url,
@@ -267,8 +273,9 @@ class ConnectionManager:
         self._c.audit.record(incident_id=f"connection:{view.connection_id}", actor=principal.audit_actor,
                              event_type=AuditEventType.AIRFLOW_CONNECTED,
                              payload={"name": view.name, "base_url": view.base_url, "environment": view.environment,
-                                      "read_auth": view.read_auth, "demo": view.demo, "web_url": view.web_url})
-        return view
+                                      "read_auth": view.read_auth, "demo": view.demo, "web_url": view.web_url,
+                                      "read_check": {"ok": check["ok"], "detail": check["detail"]}})
+        return view, check
 
     def set_web_url(self, connection_id: str, web_url: str | None, principal: Principal) -> AirflowConnectionView:
         """HUMAN ADMIN only (checked by the route): the browser address for links, when it differs from base_url."""
@@ -318,16 +325,42 @@ class ConnectionManager:
         return self._shown(self._stored(connection_id))
 
     def test(self, connection_id: str) -> dict[str, Any]:
-        """Read-only check: health and version through the read client."""
+        """Read-only check of the saved read credentials (the same check as when they are saved)."""
+        stored = self._stored(connection_id)
+        demo = self._is_fake(stored.view.base_url)
         try:
-            client = self.runtime(connection_id).adapter.read_client
+            creds = self.secrets.unseal(stored.read_secret, READ)
+        except SecretStoreError as exc:
+            return {"ok": False, "detail": f"the read credentials cannot be used: {exc}", "demo": demo}
+        return {**self.read_check(stored.view.base_url, stored.view.api_version, creds), "demo": demo}
+
+    def read_check(self, base_url: str, api_version: str, creds: dict[str, str | None]) -> dict[str, Any]:
+        """GET only, through the read client (SPEC B4, I9): the version and health, then one DAG listed, because
+        Airflow 2 answers /health and /version without authentication. ``refused`` is the 401/403 status, if any.
+        Never contains a credential."""
+        try:
+            http = self._http(base_url, creds, write=False)
+        except (ConnectionRequestError, UnsafeUrlError, ValueError) as exc:
+            return {"ok": False, "refused": None, "airflow_version": None, "scheduler": None,
+                    "detail": f"not checked: {exc}"}
+        try:
+            client = AirflowReadClient(AirflowReadConfig(base_url=base_url, api_version=api_version), http=http)
             version = client.version()
             health = client.health()
-        except (AdapterError, ConnectionRequestError, SecretStoreError, UnsafeUrlError, ValueError) as exc:
-            return {"ok": False, "detail": f"{type(exc).__name__}: {exc}"}
-        return {"ok": True, "airflow_version": version.version,
+            client.list_dags(limit=1)
+        except AirflowAuthError as exc:
+            return {"ok": False, "refused": exc.status, "airflow_version": None, "scheduler": None,
+                    "detail": f"Airflow refused the read credentials ({exc.status}): check the username and password, "
+                              "or the token, and that the account may read DAGs"}
+        except (AdapterError, ConnectionRequestError, UnsafeUrlError, ValueError) as exc:
+            return {"ok": False, "refused": None, "airflow_version": None, "scheduler": None,
+                    "detail": f"not checked: {type(exc).__name__}: {exc}. Use Test once Airflow can be reached."}
+        finally:
+            if not self._is_fake(base_url):
+                http.close()
+        return {"ok": True, "refused": None, "airflow_version": version.version,
                 "scheduler": health.scheduler.status if health.scheduler else None,
-                "demo": self._is_fake(self._stored(connection_id).view.base_url)}
+                "detail": f"Airflow {version.version} answered and the read account can read DAGs"}
 
     def _check_attempt(self, connection_id: str, principal: Principal, credential_version: int) -> None:
         """SPEC B4: in LIVE, at most WRITE_CHECKS_PER_HOUR checks per connection (429 beyond). Audited if refused."""
@@ -400,10 +433,10 @@ class ConnectionManager:
         return self.view(connection_id)
 
     def set_read_credentials(self, connection_id: str, credentials: dict[str, str | None],
-                             principal: Principal) -> AirflowConnectionView:
+                             principal: Principal) -> tuple[AirflowConnectionView, dict[str, Any]]:
         """ENGINEER or ADMIN (checked by the route): replace the read credentials. The base URL and API version
         cannot change here (a different Airflow is a new connection); the read account must differ from the write
-        account."""
+        account. Checked like Connect (read_check): refused by Airflow means nothing changes."""
         stored = self._stored(connection_id)
         if not (credentials.get("token") or (credentials.get("username") and credentials.get("password"))):
             raise ConnectionRequestError("read credentials are required: username and password, or a token")
@@ -422,12 +455,15 @@ class ConnectionManager:
                 raise ConnectionRequestError("read access must use a different Airflow account from write access "
                                              "(SPEC B4): these credentials are the write account's. Nothing was "
                                              "changed.")
+        check = self.read_check(stored.view.base_url, stored.view.api_version, read)
+        if check["refused"]:
+            raise ConnectionRequestError(f"{check['detail']}. Nothing was changed.")
         kind = SecretStore.describe(sealed)
         read_auth = "env_reference" if kind == "env_reference" else SecretStore.auth_kind(credentials)
         old_version = self.repo.credential_state(connection_id).credential_version
         self._replace(connection_id, principal, "read", old_version, read_secret=sealed, read_auth=read_auth,
                       write_check=None)
-        return self.view(connection_id)
+        return self.view(connection_id), check
 
     def _replace(self, connection_id: str, principal: Principal, credential: str, old_version: int, *,
                  event: AuditEventType = AuditEventType.AIRFLOW_CREDENTIALS_REPLACED, replaced: bool = True,
