@@ -28,6 +28,7 @@ from security.credential_refs import ReferencePolicy
 from security.secret_store import DOCUMENTED_EXAMPLE_KEYS, SecretStore, SecretStoreError
 from tests.api_helpers import build_api
 from tests.integration.test_guided_fix import GUIDED_READER, GUIDED_WRITER, KEY, card_of, diagnose, guided_api
+from tests.log_capture import json_logs  # noqa: F401 - a fixture, used by name
 
 WRITER = GUIDED_WRITER  # what guided_api saved as write access
 NEW_WRITER = {"username": "ravi-writer-2", "password": "writer-password-example-2"}
@@ -581,7 +582,7 @@ def test_I26_plans_already_queued_running_or_uncertain_are_left_to_the_executor(
 # ---------------------------------------------------------------- nothing leaves
 
 
-def test_I26_no_credential_resolved_value_or_fingerprint_appears_anywhere(caplog):
+def test_I26_no_credential_resolved_value_or_fingerprint_appears_anywhere(caplog, json_logs):
     caplog.set_level(logging.DEBUG)
     api, cid = guided_api(env=REF_ENV)
     _with_reference(api, cid)
@@ -598,6 +599,8 @@ def test_I26_no_credential_resolved_value_or_fingerprint_appears_anywhere(caplog
                                                                "password": "x-example"}).text]
     bodies.append(json.dumps([e.payload for e in api.container.audit_store.all()]))
     bodies.append(caplog.text)
+    bodies.append("\n".join(json_logs))  # every JSON log line, extra fields included (tests/log_capture.py)
+    assert any('"msg": "' in line for line in json_logs)  # the log check is not vacuous
     bodies.append(json.dumps([n.text() for n in api.console.sent]))
     everything = "\n".join(bodies)
     for value in (fingerprint, REF_ENV["RAVI_WRITE_PASSWORD"], WRITER["password"], GUIDED_READER["password"]):

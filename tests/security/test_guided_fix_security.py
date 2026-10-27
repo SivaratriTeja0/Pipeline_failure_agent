@@ -16,6 +16,7 @@ from security.change_screening import asks_for_secret, screen_suggested_change
 from security.secret_store import SecretStore, SecretStoreError
 from security.url_safety import UnsafeUrlError, UrlPolicy, check_address, check_base_url
 from tests.api_helpers import build_api
+from tests.log_capture import json_logs  # noqa: F401 - a fixture, used by name
 
 KEY = SecretStore.generate_key()
 PLANTED_USER = "planted-user-7f3a"
@@ -47,7 +48,7 @@ def connect(api, who="human-engineer", **overrides):
     return api.post("/airflow-connections", who=who, json=body)
 
 
-def test_planted_credentials_appear_nowhere(caplog):
+def test_planted_credentials_appear_nowhere(caplog, json_logs):
     caplog.set_level(logging.DEBUG)
     provider = RecordingProvider()
     api = build_api(env={"SECRETS_ENCRYPTION_KEY": KEY}, provider=provider)
@@ -85,8 +86,11 @@ def test_planted_credentials_appear_nowhere(caplog):
     audit = json.dumps([e.model_dump(mode="json") for e in api.container.audit_store.all()])
     notes = json.dumps([n.model_dump(mode="json") for n in api.console.sent], default=str)
     haystacks = {"database": "\n".join(dumped), "responses": "\n".join(responses), "audit": audit,
-                 "notifications": notes, "logs": caplog.text, "llm_prompts": "\n".join(provider.prompts)}
+                 "notifications": notes, "logs": "\n".join(json_logs) + "\n" + caplog.text,
+                 "llm_prompts": "\n".join(provider.prompts)}
     assert provider.prompts, "the diagnosis must have used the LLM provider"
+    # the log check is not vacuous: the JSON lines the app wrote, extra fields included, were captured
+    assert any('"msg": "notices_console_only"' in line and '"detail"' in line for line in json_logs), json_logs[:3]
     for secret in (PLANTED_PASSWORD, PLANTED_WRITE, PLANTED_USER):
         leaks = [name for name, hay in haystacks.items() if secret in hay]
         assert leaks == [], f"{secret} leaked into {leaks}"
