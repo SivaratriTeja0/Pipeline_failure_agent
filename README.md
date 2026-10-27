@@ -613,6 +613,12 @@ A real (billed) LLM is never used by accident:
 
 > **The write role is broader than the agent uses, on both Airflow lines** (live permission probe, [docs/airflow_compat.md](docs/airflow_compat.md#permission-names-and-the-permission-probe)): with the write credentials Airflow 2.10.5 also allows pausing DAGs and marking task or run states; Airflow 3.3.2's `user` role also allows triggering runs and deleting DAG runs. Variables, Connections and Pools are denied on both. The agent's action client refuses everything except `POST …/clearTaskInstances` (verified live: it was the write user's only request), but anyone holding the credentials could do more. Narrow it with DAG-level permissions for the onboarded DAGs only, and keep the credentials in the agent's secret store.
 
+**What Connect Airflow shows** next to the credential fields (SPEC Part P), word for word:
+- Read account: give it the Airflow role Viewer, which is read-only.
+- Write account on Airflow 2: a dedicated clear role (for example TriageClear) with can_edit on DAGs, DAG Runs and Task Instances, and can_read on DAGs, DAG Runs, Task Instances and Task Logs. Never Admin.
+- Write account on Airflow 3 with the SimpleAuthManager: the role user (viewer cannot clear). Never admin.
+- Always beside the write fields: This role allows more than clearing: on Airflow 2.10.5 it can also pause DAGs and mark task or run states; on Airflow 3.3.2 the user role can also trigger runs and delete DAG runs. The agent sends only clearTaskInstances, but anyone holding these credentials could do more. Scope the role to the onboarded DAGs and give this account to no one else.
+
 **Checked when you save write access.** The write account must be a different account from the read account: Connect Airflow refuses write credentials with the same token or username (case ignored), and an `env:` reference that is not set on the server. In LIVE, saving write access (or pressing **Test write access**) asks Airflow, as the write user, for one `clearTaskInstances` preview with `dry_run=true` (fixed in code) for the latest run of an imported pipeline. Airflow only lists what it would clear. A 401 or 403 refuses the save with the reason; no imported pipeline, no run or Airflow unreachable saves it marked "not verified". In DRY_RUN nothing but GET is sent, so write access is saved as "not verified in DRY_RUN".
 
 ### Write access in LIVE

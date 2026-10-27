@@ -47,7 +47,8 @@ from api.connections import ConnectionRequestError, RateLimiter
 from api.container import FAKE_AIRFLOW_LABEL, AppContainer
 from api.metrics import CONTENT_TYPE, render_metrics
 from api.webhooks import SIGNATURE_HEADER, verify_webhook
-from api.healing_setup import SetupRequestLimiter, missing_for_healing
+from api.healing_setup import (CHECKLIST_NOTE, SetupRequestLimiter, healing_checklist, missing_for_healing,
+                               task_checklist)
 from api.plain_errors import operator_hint
 from api.read_check import plain_read_failure
 from notifications.notifier import NOTE_MAX, approver_self_added_notification, clean_note, healing_setup_notification
@@ -771,6 +772,19 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         return {"pipeline_id": reg.pipeline_id, "requested_by": principal.principal_id, "missing": missing,
                 "note": "Sent to the configured channel. Nothing was changed: an ADMIN sets up healing in Register "
                         "Pipeline, and the operator sets the server's mode and switch."}
+
+    @app.get("/pipelines/{pipeline_id}/healing-checklist")
+    def healing_checklist_view(pipeline_id: str, principal: Principal = reader) -> dict[str, Any]:
+        """SPEC Part P: what healing needs for this pipeline, each item done, missing or waiting, with who does it.
+        Read-only, and the same computation as the healing setup request (Part Q). It never makes a plan
+        executable: approval, policy and the live re-check still decide (L5-L7)."""
+        reg = registration(pipeline_id)
+        items = healing_checklist(c.settings, reg, c.store.is_halted(), c.connections.view)
+        now, ttl = c.clock(), c.settings.idempotency_declaration_days
+        declarations = {d.task_id: declaration_view(d, reg.policy_for(d.task_id), now=now, ttl_days=ttl)
+                        for d in c.store.declarations_for(reg.pipeline_id)}
+        return {"pipeline_id": reg.pipeline_id, "items": items, "tasks": task_checklist(reg, declarations),
+                "complete": all(item["state"] == "done" for item in items), "note": CHECKLIST_NOTE}
 
     def pipeline_view(reg: PipelineRegistration) -> dict[str, Any]:
         """The registration plus each owner idempotency declaration as the Pipelines page shows it (SPEC F1)."""

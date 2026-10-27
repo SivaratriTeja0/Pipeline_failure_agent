@@ -24,6 +24,7 @@ from report_export import (failing_code_line, incident_markdown, outcome_summary
                            reports_csv, reports_markdown)
 from status_view import DRY_RUN_HINT, resolved_count, split_attention  # noqa: E402
 from glossary import GLOSSARY, SIDEBAR_ORDER, explain  # noqa: E402
+from airflow_roles import READ_ROLE, WRITE_WARNING, write_role  # noqa: E402
 
 PAGES = ["Overview", "Connect Airflow", "Failed Runs", "Pipelines", "Register Pipeline", "Incident Details",
          "Approvals Queue", "Evidence Explorer", "Audit Log", "Reports", "Diagnosis Quality", "Settings", "Users",
@@ -725,6 +726,7 @@ def page_pipelines(api: TriageApi) -> None:
                    ("Healing setting", f"{status}: {detail}")])
             declarations_summary(p)
             check_declarations_summary(p)
+            healing_checklist_panel(api, p["pipeline_id"])
             with st.expander(f"Details · healing setting: {status}"):
                 policies, capabilities, raw = st.tabs(["Task policies", "Capabilities", "Raw registration"])
                 with policies:
@@ -743,6 +745,30 @@ def page_pipelines(api: TriageApi) -> None:
                                      width="stretch", hide_index=True)
                 with raw:
                     st.json(p)
+
+
+CHECK_ICONS = {"done": ":material/check_circle:", "missing": ":material/radio_button_unchecked:",
+               "waiting": ":material/hourglass_empty:", "declared": ":material/verified:",
+               "at_diagnosis": ":material/search:"}
+
+
+def healing_checklist_panel(api: TriageApi, pipeline_id: str) -> None:
+    """SPEC Part P: what healing needs, each item done or missing with who does it. It only shows; nothing here
+    changes a setting, and a complete checklist never makes a plan executable."""
+    view = call(api.get, f"/pipelines/{pipeline_id}/healing-checklist")
+    if not view:
+        return
+    done = sum(item["state"] == "done" for item in view["items"])
+    with st.expander(f"Healing checklist · {done} of {len(view['items'])} done", icon=":material/checklist:"):
+        for item in view["items"]:
+            st.markdown(f"{CHECK_ICONS[item['state']]} **{item['label']}** · {item['state']} · who: {item['who']}")
+            if item["state"] != "done":
+                st.caption(item["missing"] or item["detail"])
+        if view["tasks"]:
+            st.markdown("**Rerun safety, per task** (who: ENGINEER)")
+            for task in view["tasks"]:
+                st.markdown(f"{CHECK_ICONS[task['state']]} `{task['task_id']}`: {task['detail']}")
+        st.caption(view["note"])
 
 
 def _day(value: str | None) -> str:
@@ -1290,6 +1316,7 @@ def page_connect(api: TriageApi) -> None:
             else:
                 username = st.text_input("Username")
                 password = st.text_input("Password", type="password")
+            st.caption(READ_ROLE)
             st.caption("A value can be an env:VARIABLE_NAME reference. Typed values are encrypted at rest and never "
                        "shown again, logged, or sent to the AI.")
             if st.form_submit_button("Connect", type="primary", icon=":material/link:"):
@@ -1383,6 +1410,8 @@ def page_connect(api: TriageApi) -> None:
                    "In LIVE, saving them asks Airflow for one dry-run clear preview as the write user (nothing "
                    "changes), so a user that may not clear is refused here instead of at Accept & fix.")
         conn = _connection_picker(conns, "write-conn")
+        st.caption(write_role((conn or {}).get("api_version")))
+        st.warning(WRITE_WARNING, icon=":material/warning:")
         with st.form("write-creds", border=False, clear_on_submit=True):
             w_user = st.text_input("Write username")
             w_pass = st.text_input("Write password", type="password")
