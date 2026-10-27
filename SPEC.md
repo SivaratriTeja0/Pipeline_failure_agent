@@ -176,6 +176,15 @@ Provider selection (LLM_PROVIDER, deterministic, decided at startup in core/conf
 - OpenAIProvider was added at the project owner's request (V1 deviation from "Anthropic only"). It sits behind the same LLMProvider interface, so the trust boundary is unchanged: it receives only masked, delimited evidence, is offered no tools, and its text is parsed into strict schemas; deterministic code still decides confidence, rerun safety, the action and the task list. Evidence text (masked) is sent to whichever provider is configured.
 - Tests and the MOCK evaluator never use a real provider: the test suite blanks both keys, and the evaluator uses a real model only with --live.
 
+Per-connection LLM consent (default off).
+- Each Airflow connection has llm_consent, off by default, set only by a HUMAN ADMIN on Connect Airflow and audited (LLM_CONSENT_CHANGED: who, connection, on or off).
+- Consent is read immediately before every LLM request, never only at diagnosis. With it off, nothing from that connection's incidents is sent to any LLM provider: investigation, re-investigation and the solution prose run on the deterministic path only, and the report says "AI not used: no consent for this connection". Rerun safety, confidence, class, selection and approval are deterministic either way (unchanged).
+- Incidents diagnosed before consent was withdrawn keep their reports as they are, with text already written by the model still labelled as such. From the withdrawal on, no further request about them goes to a provider: a later cycle, a fix-applied re-collection or a re-triage runs on the deterministic path and says why. Their plans, approvals and plan hashes are unchanged (the model's text is not part of the hash). What was sent before the withdrawal cannot be recalled from the provider; the Connect page says so when consent is turned off.
+- Turning consent on applies from the next LLM request; it never re-runs past diagnoses.
+- The DAG-file excerpt (Part H) is sent only when SEND_CODE_EXCERPT_TO_LLM=true and the connection's consent is on.
+- Pipelines without a connection follow LLM_CONSENT_WITHOUT_CONNECTION (default false).
+- Named tests: test_consent_off_sends_nothing_to_provider (investigation and solution prose, request-recording provider); test_consent_withdrawn_mid_incident_stops_later_cycles; test_reports_before_withdrawal_unchanged; test_consent_change_admin_only_and_audited; test_excerpt_needs_both_switches; test_no_connection_follows_llm_consent_without_connection.
+
 B4. Credential separation
 Read credentials → AirflowReadClient: GET only. A test asserts it has no code path issuing non-GET requests.
 Write credentials → AirflowActionClient: used only by the executor (its pre-flight dry-run and the approved clear) and by the write-access check below. Under HEALING_EXECUTION_MODE=LIVE, write credentials come only from the plan's own Airflow connection (B5, "Write credentials in LIVE"), never from server environment variables.
@@ -187,6 +196,12 @@ Write-access check (LIVE only). When an ADMIN saves write credentials, or presse
 - 401 or 403: the save is refused with the reason (the credentials are wrong, or the user may not clear).
 - No DAG run to preview, or Airflow unreachable: the credentials are saved marked "not verified", with the reason. The executor's own dry-run listing still guards every real clear.
 - Success: the connection's write access is "verified", bound to four things recorded with it: the credential version, the credential fingerprint (below), that the server was in LIVE, and the time. It counts as verified only while all four still hold and the time is less than WRITE_CHECK_MAX_AGE_HOURS ago (default 24); otherwise it is "not verified", with the reason.
+
+Read-credential check (Connect Airflow, read replacement, Test). Connect Airflow, replacing read credentials, and Test check the read credentials with GET requests only, through the read client and the URL-safety rules, redirects never followed: Airflow's version, its health, and one DAG listed (Airflow 2 answers /version and /health without authentication, so only the listing proves the account).
+- Each request has CONNECT_CHECK_REQUEST_TIMEOUT_SECONDS and the whole check CONNECT_CHECK_DEADLINE_SECONDS.
+- 401 or 403 refuses the save; nothing is stored or changed. Unreachable, slow, redirecting or odd answers save with the reason; an account that sees no DAGs saves with a warning. Every reason is one of a fixed set of texts; no response body, header or credential is ever part of a reason, a log line or an audit payload.
+- Every attempt is audited (CONNECTION_CHECKED) and limited (per principal, per connection for Test, per target host and port, per server), as in B5.
+- Airflow 2 or 3 is detected first: GET /api/v2/version, then /api/v1/version. A 200 whose version has the matching major version, or a 401/403, identifies the API. When neither does, Connect is refused with reason version_unknown and the person then chooses Airflow 2 or 3. A version sent by a client is used when detection fails, accepted when it agrees, and refused (version_mismatch) when detection finds the other version.
 
 Credential fingerprint. When write credentials are verified and when a plan is approved, the server records a keyed fingerprint of the resolved credential values: HMAC-SHA256 under a key derived from SECRETS_ENCRYPTION_KEY, over the resolved username, password and token. This covers env: references, whose value can change on the server without any change in the agent. The fingerprint is compared again when the credentials are used (L6, L7, and immediately before dispatch, L8); a different value gives BLOCKED with "credential value changed", and nothing is sent. The fingerprint is never shown, logged or returned, and it cannot be used to recover a credential.
 The request is built only by code in actions/ and is recorded in the audit log without credentials. In DRY_RUN nothing but GET is ever sent to Airflow (I9 unchanged); write access saved there is marked "not verified in DRY_RUN".
@@ -255,12 +270,16 @@ CONNECTION_TESTS_PER_CONNECTION_PER_HOUR=6       # Tests of one connection per h
 CONNECT_CHECKS_PER_HOST_PER_HOUR=20              # read-credential checks against one Airflow host and port per hour, across all principals
 CONNECT_CHECKS_PER_HOUR=60                       # read-credential checks per hour on the whole server
 NOTIFY_SLACK_WEBHOOK_URL=
+TRUSTED_PROXIES=                      # reverse proxies whose X-Forwarded-For is read (Part M); empty = header ignored
+LLM_CONSENT_WITHOUT_CONNECTION=false  # may incidents of pipelines without a connection be sent to an LLM (B3)
+RETENTION_DAYS=180                    # closed incidents' evidence values, excerpts, reports and notice text kept this long (Part X; later stage)
 
 Startup validation (fail fast):
 - AUTH_PROVIDER=demo is refused when HEALING_EXECUTION_MODE=LIVE (see L5).
 - LIVE requires HEALING_ENABLED=true, DEMO_MODE=false, AUTH_PROVIDER=token and a valid SECRETS_ENCRYPTION_KEY (it encrypts typed credentials and keys the credential fingerprint, B4).
 - LIVE is refused when any AIRFLOW_WRITE_* variable is set: write credentials owned by the operator are not used in LIVE, so their presence must not suggest otherwise.
 - The credential-reference lists are validated as in B4.
+- TRUSTED_PROXIES is validated as in Part M.
 - Outside DEMO_MODE, DEPLOYMENT_CUSTOMER_ID is required and must match the database (A8).
 - The database schema version must match the code (B6).
 
@@ -517,7 +536,7 @@ Failing line from the DAG file (read-only). When the failed attempt's log has a 
 - Which version and label. Airflow 2 serves the file as it is now and prints the source line under each frame; the excerpt's line is compared with it. Equal: "matches the line Python printed". Different: "differs from the line Python printed: the file may have changed since the failure", followed by "(Airflow last parsed it at <time>)" when Airflow reports a last-parsed time; such an item is MISMATCHED and never influences confidence. Airflow 3 prints no source line; it serves the source it stored for the DAG version recorded on the failed task instance. Airflow can replace that stored source when the file changes without a new DAG version (seen live on 3.3.2: editing a function body kept version 1 and replaced its source), so nothing confirms the excerpt is the code that failed. It is labelled "source stored for DAG version <N>; Airflow can replace it when the file changes without a new version, so it may not be the code that failed", never "matches", and it is always MISMATCHED: it never influences confidence. If that version cannot be read there is no excerpt (no fallback to the latest). No label ever says the excerpt is the code that ran. Reliability is MEDIUM at most, and the item never counts toward the HIGH confidence conditions (Part G).
 - Limits (fixed in code). The excerpt is the line plus 5 lines either side: at most 11 lines and 2,000 bytes. Only the excerpt is stored, never the file. A file over 512 KB or 10,000 lines, not strict UTF-8, containing NUL bytes, rejected by ast.parse, or shorter than the frame's line number gives UNAVAILABLE with the reason (fail closed). A read failure or an unreadable file gives UNAVAILABLE and never stops the triage.
 - Secrets. Before anything else sees it, the excerpt is scrubbed by rules for code, on top of the Part M scrubber: values assigned to names that suggest a secret (password, secret, token, key, credential, dsn, conn and similar), including dictionary entries, headers, f-strings and environment-variable fallbacks; connection strings in URL or key=value form; long high-entropy and base64-like string literals. Scrubbing is heuristic: it cannot recognise every secret, which is one reason the model does not see code by default. If secrets make up most of the excerpt it is UNAVAILABLE ("the excerpt is mostly secret"). PII masking follows, then the prompt-injection scan, on the scrubbed text.
-- The LLM. The excerpt is sent to the model only when SEND_CODE_EXCERPT_TO_LLM=true (default false), only scrubbed, masked and delimited as untrusted evidence, and never when the injection scan flagged it. People see it on the card and the Evidence Explorer whether or not the model does.
+- The LLM. The excerpt is sent to the model only when SEND_CODE_EXCERPT_TO_LLM=true (default false) and the connection's LLM consent is on (B3), only scrubbed, masked and delimited as untrusted evidence, and never when the injection scan flagged it. People see it on the card and the Evidence Explorer whether or not the model does.
 - Machine-readable, not a log. Rules that expect a log line or a traceback (the pre-classifier, the [triage] marker, the final error, transient and fix detection, cause-cleared evidence, the stack-trace reading) ignore DAG_CODE_EXCERPT items; code text can never satisfy them.
 - Display. The card, the Evidence Explorer (grouped as DAG code, apart from logs) and the downloaded report show the excerpt as inert plain text with the file name, line number and label. Nothing in it is rendered as markup or a link, or acted on. The card says where the error occurred; it never claims to know the fix.
 - Effect. It is evidence only. It never changes rerun safety, the class, the selector, a plan or its hash.
@@ -878,6 +897,39 @@ I26 Customer-owned credentials (A8, B4, B5, B6, L6, L7, L8). Each of these requi
 - the approval record's connection_id, credential_version and credential_fingerprint come from the server, and the same fields in a request body are ignored and logged as suspicious;
 - B6: a database at an older schema version, one without the version table, and one at a newer version each stop startup with the message naming both versions and the action to take (recreate, or run the README's ALTER statements; run newer code for a newer version); after each refusal the database file and every table and row in it are unchanged; a new database is created at the current version.
 Acceptance for I26 (outside pytest, like the live kit): a LIVE hero run through a saved connection, with KIT_* references listed exactly (no wildcard) in the CREDENTIAL_ENV_READ_NAMES and CREDENTIAL_ENV_WRITE_NAMES the kit sets when it starts the agent, passes on Airflow 2.10.5 and on Airflow 3.3.2.
+I27 First admin and user management (Part O). Each of these requires a named test:
+- test_bootstrap_admin_creates_one_human_admin_when_none_exists;
+- test_bootstrap_admin_refused_when_an_enabled_human_admin_exists;
+- test_bootstrap_admin_has_no_password_argument_or_env_and_prompts_twice;
+- test_bootstrap_admin_password_never_printed_logged_or_audited;
+- test_users_endpoints_refuse_non_admin_and_service_principals;
+- test_create_and_reset_return_one_time_password_once_and_never_again;
+- test_one_time_password_allows_only_change_password_until_changed;
+- test_disable_refuses_existing_session_on_next_request;
+- test_disable_refuses_existing_bearer_token_on_next_request;
+- test_reenable_does_not_revive_old_sessions_or_tokens;
+- test_last_enabled_human_admin_cannot_be_disabled;
+- test_last_enabled_human_admin_cannot_lose_admin;
+- test_admin_cannot_change_own_roles_or_disable_self;
+- test_role_grants_record_granting_admin_and_creator;
+- test_identity_in_users_request_body_ignored_and_logged_suspicious;
+- test_every_principal_change_audited_without_password_or_token (API and CLI, each change type);
+- test_no_endpoint_deletes_a_principal;
+- test_service_principals_cannot_be_created_through_the_api.
+I28 Data lifecycle (Part X; built in a later stage, after the new-user test). Each of these requires a named test:
+- test_purge_dry_run_changes_nothing;
+- test_purge_replaces_values_with_tombstones_keeping_digests;
+- test_audit_chain_verifies_after_purge;
+- test_purge_never_touches_open_incidents;
+- test_purge_writes_retention_purged;
+- test_delete_connection_wipes_credentials_and_blocks_unexecuted_plans;
+- test_delete_connection_admin_only_and_audited;
+- test_backup_manifest_has_schema_version_and_customer_id;
+- test_backup_never_contains_the_encryption_key;
+- test_restore_refuses_non_empty_target;
+- test_restore_refuses_other_schema_version;
+- test_restore_refuses_other_customer_id;
+- test_restore_verifies_audit_chain_and_reports.
 PART M: SECURITY
 Untrusted data: logs, data, error messages, Git messages, DB contents are data, never instructions.
 Prompt-injection mechanics: (1) wrap each evidence item in <evidence id="…" untrusted="true">…</evidence> after escaping delimiter text inside it; (2) the system prompt states that block contents are never instructions; (3) a detector flags instruction-like patterns ("ignore previous", "approve", "execute", "retry", "delete", "system:") and adds an injection_suspected limitation; (4) the tool allowlist comes from capabilities only; (5) all LLM output is parsed into Pydantic models; anything invalid is rejected; (6) text inside evidence can never alter approval state, plan contents, policy, or the selector's output.
@@ -886,6 +938,12 @@ PII masking (deterministic): emails, phones, customer IDs, names, addresses, wit
 SQL policy (for any SQL-capable tool): single SELECT or WITH … SELECT only; reject INSERT/UPDATE/DELETE/MERGE/CREATE/ALTER/DROP/TRUNCATE/GRANT/REVOKE/CALL, multiple statements, comment-based bypass; use a tokenizer/parser; validate before any database call.
 Webhook authentication: POST /webhooks/failure requires an HMAC-SHA256 signature verified against WEBHOOK_SECRET. Missing or invalid → 401. Unsigned requests are accepted only when DEMO_MODE=true, and the response says so.
 Parameter safety: IDs used in Airflow URLs must match strict patterns and come from the incident, never from free-form LLM text.
+Trusted proxies (TRUSTED_PROXIES, B5).
+- TRUSTED_PROXIES (default empty): comma-separated IP addresses or CIDR ranges of reverse proxies in front of the API.
+- The client address used for login rate limits and the login audit is the TCP peer, unless the peer is listed. Then X-Forwarded-For is read from the right, skipping listed addresses, and the first address that is not listed (the right-most untrusted hop) is the client. If every address is listed, or the header is missing or malformed, the peer is used.
+- With the list empty, X-Forwarded-For is ignored entirely.
+- Startup refuses a malformed entry, * or any other wildcard, and any range covering all addresses (0.0.0.0/0, ::/0, and their equivalents such as ::ffff:0:0/96).
+- Named tests: test_xff_ignored_when_trusted_proxies_empty; test_spoofed_xff_from_unlisted_peer_ignored; test_listed_proxy_uses_rightmost_untrusted_hop; test_spoofed_left_entries_behind_listed_proxy_ignored; test_all_listed_or_malformed_xff_falls_back_to_peer; test_trusted_proxies_refuses_star_and_catch_all_ranges; test_trusted_proxies_refuses_malformed_entry.
 PART N: DETECTION AND INGESTION
 Webhook: POST /webhooks/failure, fed by a documented Airflow on_failure_callback snippet in demo/ (not auto-installed into Airflow).
 Poller (optional, config flag): periodically lists failed DAG runs via the read client.
@@ -915,11 +973,28 @@ Check-task declarations (L9a; HUMAN ENGINEER or ADMIN; no identity field): POST 
 
 Healing setup request (Part Q; HUMAN ENGINEER or ADMIN; no identity field): POST /pipelines/{id}/healing-setup-request (body: note, optional, at most 500 characters).
 
+User management (HUMAN ADMIN only; no identity field): GET /principals, POST /principals (create a HUMAN principal with roles), PUT /principals/{id}/roles, POST /principals/{id}/disable, POST /principals/{id}/enable, POST /principals/{id}/reset-password; POST /me/password (any signed-in principal: change their own password). There is no endpoint that deletes a principal.
+- First admin (CLI only). python -m api.cli bootstrap-admin --id <principal_id> creates one HUMAN principal with ADMIN (the customer's admin, A8) only when no enabled HUMAN ADMIN exists; otherwise it refuses, names no one, and changes nothing. The password is prompted twice on the terminal (hidden input), or read from stdin with --password-stdin. It is never accepted as a command-line argument or an environment variable, and is never printed, logged or audited. Audited: PRINCIPAL_CREATED, actor "operator (CLI)", naming the principal and its roles.
+- The list shows id, type, roles, enabled, created by, and who last gave each role. SERVICE principals are created only with the CLI. No principal is ever deleted; disabling keeps its history.
+- Create and reset return a one-time password, generated by the server, in that one response only. It is never stored in clear, logged, audited, sent in a notice or shown again. The principal must change it at the next sign-in; until then every request but "change my password" is refused.
+- Identity in a body is ignored and logged as suspicious; who acted comes from the auth layer.
+- Each of these is refused with a plain reason, and nothing is changed or recorded as changed: the last enabled HUMAN ADMIN cannot be disabled and cannot lose ADMIN (by itself or by another ADMIN); an ADMIN cannot change their own roles or disable themselves.
+- Disabling is immediate: from the next request, every session and every bearer token of the disabled principal is refused, including sessions opened before the disable. Re-enabling does not revive them; the principal signs in again.
+- A role given through the API is recorded as given by that ADMIN, and the creator is recorded (feeds L5's distinct-people rule). Grants from the CLI are recorded as "operator (CLI)".
+- Every create, role change, disable, enable and password reset, through the API or the CLI, writes an audit event naming who, the principal and the change (I25), never a password, token, hash or one-time value.
+- Disabling an approver, or removing APPROVER, blocks no plan by itself: approval, policy and the live re-check already refuse an approver who no longer qualifies (L5-L7).
+
+Limits (any signed-in principal): GET /limits. Read-only (Part P).
+
 All endpoints except /health require authentication. Approve requires principal type HUMAN and role APPROVER plus pipeline approver membership (L5). Outside DEMO_MODE the interactive API docs and the OpenAPI schema (/docs, /redoc, /openapi.json) are not served.
 
 PART P: UI (Streamlit, generic terminology)
 
-Pages: Overview, Pipelines (shows each owner idempotency declaration with its declarer, declared date and expiry; a warning when it expires within 14 days; an expired or invalid one marked as no longer counting, with the reason), Register Pipeline (includes healing_enabled, allowed actions, approvers, task execution policies, environment, and per-task owner idempotency declarations with the F1 examples, declarer, dates and re-confirm and revoke buttons), Run Triage, Incident Details, Approvals Queue, Evidence Explorer, Audit Log, Reports, Diagnosis Quality, Settings.
+Pages: Overview, Pipelines (shows each owner idempotency declaration with its declarer, declared date and expiry; a warning when it expires within 14 days; an expired or invalid one marked as no longer counting, with the reason), Register Pipeline (includes healing_enabled, allowed actions, approvers, task execution policies, environment, and per-task owner idempotency declarations with the F1 examples, declarer, dates and re-confirm and revoke buttons), Run Triage, Incident Details, Approvals Queue, Evidence Explorer, Audit Log, Reports, Diagnosis Quality, Settings, Limits, Users.
+
+Limits page (any signed-in principal; GET /limits). It lists every limit, timeout and lifetime in effect: a plain label, the value, what it limits, what happens beyond it (429, BLOCKED, ESCALATED...), and where it is counted (API process memory or the database). The entries come from a fixed list in code, not from the environment. It never shows a secret, credential, reference name or value, fingerprint, the credential-reference lists, or the always-refused names and prefixes of B4. It changes nothing. Named tests: test_limits_lists_every_limit_with_value_and_effect; test_limits_contains_no_secret_or_refused_name (planted values and every refused prefix); test_limits_is_read_only.
+
+Users page (HUMAN ADMIN only): the user management of Part O, with the one-time password shown once after create or reset.
 
 Reports lists one row per incident, newest first: pipeline, task, run, the Solution card's headline, remediation class, rerun safety, state and time, under a one-line summary of the outcomes (for example "5 incidents: 1 fixed and verified, 4 need a person"). Superseded incidents are hidden unless the viewer asks for them. Selecting a row opens it in Incident Details. The rows shown export as CSV and Markdown, and the full report rows as JSON.
 
@@ -984,6 +1059,11 @@ Optional live test kit (demo/live_test/)
 
 A docker-compose file running a local, pinned-version Airflow (builder checks that the REST API and a basic-auth or token backend are enabled for that version) and a throwaway DAG that fails with a connection-reset-style error on the first attempt and succeeds after being cleared. Use it to run the hero demo in LIVE mode before ever pointing the agent at a shared environment. Never run LIVE against shared or production Airflow until the full test suite and this local run pass. Not part of the pytest gate; required deliverable if Docker is available.
 
+PART X: DATA LIFECYCLE (later stage, after the new-user test; I28)
+- Retention. RETENTION_DAYS (default 180) for evidence values, log excerpts, DAG-code excerpts, reports and notification text of incidents closed longer than that. A daily job (or api.cli purge --dry-run|--apply) replaces each value with a tombstone that keeps its digest (so evidence integrity and the audit chain still verify) and writes RETENTION_PURGED. The audit chain itself is never deleted or edited. Open incidents are never purged.
+- Deletion. An ADMIN can delete a connection: its credentials are wiped at once, its pipelines are unregistered (healing off), unexecuted plans are BLOCKED, and the connection row keeps only its id and the audit trail. A whole customer is deleted by deleting the deployment's database (A8: one per customer); the README states this.
+- Backup. python -m api.cli backup <file>: a consistent copy (SQLite online backup; for PostgreSQL the README gives the pg_dump command) with the schema version and DEPLOYMENT_CUSTOMER_ID in a manifest. Credentials stay encrypted; the backup is useless without SECRETS_ENCRYPTION_KEY, which is never in it.
+- Restore. python -m api.cli restore <file> only into an empty database, refused on a different schema version or DEPLOYMENT_CUSTOMER_ID; afterwards the audit chain is verified and the result reported. Never merges.
 PART S: EVALUATION
 
 Fault-injection suite covering the scenarios above.
