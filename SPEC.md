@@ -996,6 +996,22 @@ Limits page (any signed-in principal; GET /limits). It lists every limit, timeou
 
 Users page (HUMAN ADMIN only): the user management of Part O, with the one-time password shown once after create or reset.
 
+Healing checklist (Pipelines; GET /pipelines/{id}/healing-checklist, any signed-in principal, read-only). For each pipeline, every item healing needs, each done or missing with who does it:
+- server in LIVE and HEALING_ENABLED (operator);
+- not halted (HUMAN ADMIN);
+- imported through Connect Airflow;
+- write access saved, and verified in LIVE (HUMAN ADMIN);
+- the pipeline's healing switch on, at least one allowed action, at least one approver (HUMAN ADMIN);
+- for each task, a valid owner idempotency declaration, or else the [triage] marker, which is checked only at each diagnosis and shown as such (ENGINEER);
+- a closing line: an incident diagnosed before everything was done must be diagnosed again (I22).
+The server computes the list with the same code as the healing setup request (Part Q). It only shows: nothing can be ticked or changed from it, and a complete checklist never makes a plan executable; approval, policy and the live re-check still decide (L5-L7).
+
+Airflow roles on Connect Airflow. Next to the credential fields, the page shows which Airflow role each account needs, for the detected or chosen Airflow version:
+- read account: Viewer;
+- write account: on Airflow 2, a dedicated clear role (can_edit on DAGs, DAG Runs and Task Instances, can_read on those plus Task Logs; never Admin); on Airflow 3 with SimpleAuthManager, "user";
+- always beside the write fields, the warning that this role allows more than clearing (2.10.5: pausing DAGs and marking states; 3.3.2: triggering runs and deleting DAG runs), that the agent sends only clearTaskInstances, and that anyone holding the credentials could do more, so the role should be scoped to the onboarded DAGs and the account given to no one else.
+The text is fixed in code, in the same words as the README's "Airflow least-privilege roles".
+
 Reports lists one row per incident, newest first: pipeline, task, run, the Solution card's headline, remediation class, rerun safety, state and time, under a one-line summary of the outcomes (for example "5 incidents: 1 fixed and verified, 4 need a person"). Superseded incidents are hidden unless the viewer asks for them. Selecting a row opens it in Incident Details. The rows shown export as CSV and Markdown, and the full report rows as JSON.
 
 Diagnosis Quality shows how often the agent's diagnoses were right on this deployment's own incidents, measured only from engineer feedback (POST /feedback): confirmed, partly correct or incorrect; over-confidence (HIGH but incorrect); and review coverage (the share of incidents reviewed). These are shown per failure category and separately for MOCK and LIVE LLM runs. With no feedback yet it says so and explains how to review a diagnosis. It never shows the offline evaluation (Part S), which is a maintainer's release check, not something a user acts on.
