@@ -1,0 +1,296 @@
+{
+  "airflow_version": "2.10.5",
+  "api_version": "v1",
+  "started_at": "2026-10-21T06:26:45+00:00",
+  "finished_at": "2026-10-21T06:34:05+00:00",
+  "passed": true,
+  "checks": [
+    {
+      "check": "sales_daily_etl failed as designed (extract, transform success; load failed; validate upstream_failed)",
+      "ok": true,
+      "detail": [
+        "success",
+        "success",
+        "failed",
+        "upstream_failed"
+      ]
+    },
+    {
+      "check": "customer_dim_refresh failed as designed (load_dim_customer failed)",
+      "ok": true,
+      "detail": "failed"
+    },
+    {
+      "check": "finance_export failed as designed (export_to_finance failed)",
+      "ok": true,
+      "detail": "failed"
+    },
+    {
+      "check": "inventory_snapshot failed as designed (build_snapshot failed)",
+      "ok": true,
+      "detail": "failed"
+    },
+    {
+      "check": "the warehouse ping started after the load failed (INFERRED cause-cleared evidence)",
+      "ok": true,
+      "detail": {
+        "load_failed_at": "2026-10-21T06:27:43.273767+00:00",
+        "ping_started_at": "2026-10-21T06:27:52.579403+00:00"
+      }
+    },
+    {
+      "check": "interactive: sales_daily_etl: the failed run now succeeded in Airflow",
+      "ok": true,
+      "detail": "success"
+    },
+    {
+      "check": "interactive: customer_dim_refresh: still failed (nothing was retried)",
+      "ok": true,
+      "detail": "failed"
+    },
+    {
+      "check": "interactive: finance_export: still failed (nothing was retried)",
+      "ok": true,
+      "detail": "failed"
+    },
+    {
+      "check": "interactive: inventory_snapshot: still failed (nothing was retried)",
+      "ok": true,
+      "detail": "failed"
+    },
+    {
+      "check": "interactive: exactly one real clear (clearTaskInstances, dry_run=false), for the sales pipeline",
+      "ok": true,
+      "detail": [
+        {
+          "path": "/api/v1/dags/sales_daily_etl/clearTaskInstances",
+          "request": {
+            "dry_run": false,
+            "dag_run_id": "scheduled__2026-01-01T00:00:00+00:00",
+            "task_ids": [
+              "load_daily_sales",
+              "validate_daily_sales"
+            ],
+            "only_failed": true,
+            "only_running": false,
+            "include_upstream": false,
+            "include_downstream": false,
+            "include_future": false,
+            "include_past": false,
+            "reset_dag_runs": true
+          }
+        }
+      ]
+    },
+    {
+      "check": "interactive: the task instances that changed are exactly the approved set",
+      "ok": true,
+      "detail": {
+        "changed": [
+          "sales_daily_etl/scheduled__2026-01-01T00:00:00+00:00/load_daily_sales",
+          "sales_daily_etl/scheduled__2026-01-01T00:00:00+00:00/validate_daily_sales"
+        ],
+        "expected": [
+          "sales_daily_etl/scheduled__2026-01-01T00:00:00+00:00/load_daily_sales",
+          "sales_daily_etl/scheduled__2026-01-01T00:00:00+00:00/validate_daily_sales"
+        ]
+      }
+    },
+    {
+      "check": "interactive: the read user sent only GET",
+      "ok": true,
+      "detail": [
+        "GET"
+      ]
+    },
+    {
+      "check": "interactive: the write user sent only clearTaskInstances",
+      "ok": true,
+      "detail": [
+        "POST /api/v1/dags/sales_daily_etl/clearTaskInstances"
+      ]
+    },
+    {
+      "check": "interactive: the warehouse holds the loaded day (one row for 2026-01-01)",
+      "ok": true,
+      "detail": "2026-01-01|250|24941.25"
+    },
+    {
+      "check": "teardown removed every container of this test",
+      "ok": true,
+      "detail": []
+    }
+  ],
+  "steps": [
+    {
+      "at": "2026-10-21T06:26:54+00:00",
+      "step": "agent image built from this checkout"
+    },
+    {
+      "at": "2026-10-21T06:26:59+00:00",
+      "step": "airflow 2.10.5 and the warehouse started"
+    },
+    {
+      "at": "2026-10-21T06:27:52+00:00",
+      "step": "least-privilege users created",
+      "reader": "triage_reader",
+      "writer": "triage_writer"
+    },
+    {
+      "at": "2026-10-21T06:27:54+00:00",
+      "step": "pipelines settled",
+      "runs": {
+        "sales_daily_etl": {
+          "state": "failed",
+          "tis": {
+            "extract_orders": "success",
+            "transform_orders": "success",
+            "load_daily_sales": "failed",
+            "validate_daily_sales": "upstream_failed"
+          }
+        },
+        "warehouse_healthcheck": {
+          "state": "success",
+          "tis": {
+            "wait_for_load_attempt": "success",
+            "warehouse_ping": "success"
+          }
+        },
+        "customer_dim_refresh": {
+          "state": "failed",
+          "tis": {
+            "load_dim_customer": "failed"
+          }
+        },
+        "finance_export": {
+          "state": "failed",
+          "tis": {
+            "export_to_finance": "failed"
+          }
+        },
+        "inventory_snapshot": {
+          "state": "failed",
+          "tis": {
+            "build_snapshot": "failed"
+          }
+        }
+      }
+    },
+    {
+      "at": "2026-10-21T06:27:58+00:00",
+      "step": "recording proxy started (the agent's only allowed Airflow host)"
+    },
+    {
+      "at": "2026-10-21T06:28:22+00:00",
+      "step": "LIVE agent and UI started",
+      "url": "http://127.0.0.1:8502"
+    }
+  ],
+  "data": {
+    "runs": {
+      "sales_daily_etl": {
+        "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+        "state": "failed",
+        "tis": {
+          "extract_orders": {
+            "state": "success",
+            "try_number": 1,
+            "start_date": "2026-10-21T06:27:32.666771+00:00",
+            "end_date": "2026-10-21T06:27:32.835893+00:00",
+            "map_index": -1,
+            "duration": 0.169122
+          },
+          "transform_orders": {
+            "state": "success",
+            "try_number": 1,
+            "start_date": "2026-10-21T06:27:36.362519+00:00",
+            "end_date": "2026-10-21T06:27:36.530954+00:00",
+            "map_index": -1,
+            "duration": 0.168435
+          },
+          "load_daily_sales": {
+            "state": "failed",
+            "try_number": 1,
+            "start_date": "2026-10-21T06:27:43.103469+00:00",
+            "end_date": "2026-10-21T06:27:43.273767+00:00",
+            "map_index": -1,
+            "duration": 0.170298
+          },
+          "validate_daily_sales": {
+            "state": "upstream_failed",
+            "try_number": 0,
+            "start_date": "2026-10-21T06:27:43.318730+00:00",
+            "end_date": "2026-10-21T06:27:43.318730+00:00",
+            "map_index": -1,
+            "duration": 0.0
+          }
+        }
+      },
+      "warehouse_healthcheck": {
+        "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+        "state": "success",
+        "tis": {
+          "wait_for_load_attempt": {
+            "state": "success",
+            "try_number": 1,
+            "start_date": "2026-10-21T06:27:48.808690+00:00",
+            "end_date": "2026-10-21T06:27:48.938152+00:00",
+            "map_index": -1,
+            "duration": 0.129462
+          },
+          "warehouse_ping": {
+            "state": "success",
+            "try_number": 1,
+            "start_date": "2026-10-21T06:27:52.579403+00:00",
+            "end_date": "2026-10-21T06:27:52.778328+00:00",
+            "map_index": -1,
+            "duration": 0.198925
+          }
+        }
+      },
+      "customer_dim_refresh": {
+        "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+        "state": "failed",
+        "tis": {
+          "load_dim_customer": {
+            "state": "failed",
+            "try_number": 1,
+            "start_date": "2026-10-21T06:27:23.518796+00:00",
+            "end_date": "2026-10-21T06:27:23.734751+00:00",
+            "map_index": -1,
+            "duration": 0.215955
+          }
+        }
+      },
+      "finance_export": {
+        "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+        "state": "failed",
+        "tis": {
+          "export_to_finance": {
+            "state": "failed",
+            "try_number": 1,
+            "start_date": "2026-10-21T06:27:19.576207+00:00",
+            "end_date": "2026-10-21T06:27:19.796475+00:00",
+            "map_index": -1,
+            "duration": 0.220268
+          }
+        }
+      },
+      "inventory_snapshot": {
+        "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+        "state": "failed",
+        "tis": {
+          "build_snapshot": {
+            "state": "failed",
+            "try_number": 1,
+            "start_date": "2026-10-21T06:27:15.096063+00:00",
+            "end_date": "2026-10-21T06:27:24.371651+00:00",
+            "map_index": -1,
+            "duration": 9.275588
+          }
+        }
+      }
+    },
+    "requests": 96
+  }
+}
