@@ -1033,6 +1033,12 @@ Connect's check, never an exception's text.
 
 **Register Pipeline** asks the same four questions per task as import (how it writes, safe to run twice, what it remembers, two runs at once), and approvers are picked from the people who may approve. A policy the questions cannot express (e.g. `full_refresh`, `snapshot`, or a risk field) is shown as such and kept exactly; it can be edited under **Advanced: task policies as JSON**. `GET /pipelines/{id}` shows each task's answers as a read-only view (`policy_answers`, `null` for such a policy); sent back, it is dropped, so a client that edits `task_policies` gets exactly its edit.
 
+**Plain meanings.** The sidebar's **What do these words mean?** explains the agent's terms (remediation classes,
+rerun safety values, the two confidences, DRY_RUN and LIVE, approver, plan hash, the `[triage]` marker, declarations,
+check tasks and more), from one glossary (`frontend/glossary.py`). On Incident Details, the root-cause confidence,
+remediation confidence and rerun safety carry their meaning as a tooltip, and the remediation class has a one-line
+meaning under it. A test keeps the glossary covering every class, safety and confidence value.
+
 **The way in:** Connect Airflow, then Failed Runs. An empty page (Overview, Pipelines, Incident Details, Reports, the advanced page) says so and offers one button: **Connect Airflow** while nothing is connected, **Failed Runs** once something is. The buttons only navigate.
 
 **Reports** lists one row per incident, newest first (pipeline, task, run, the Solution card's headline, class, rerun safety, state, time), under a one-line summary such as "5 incidents: 1 fixed and verified, 4 need a person". Superseded incidents are hidden unless you ask for them; pick a row to open it in Incident Details; the rows shown download as CSV or Markdown, and the full report rows as JSON.

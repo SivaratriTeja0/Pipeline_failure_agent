@@ -23,6 +23,7 @@ from check_view import CHECK_CAVEAT_TEXT, check_caveat_line, declared_check_rows
 from report_export import (failing_code_line, incident_markdown, outcome_summary, report_rows,  # noqa: E402
                            reports_csv, reports_markdown)
 from status_view import DRY_RUN_HINT, resolved_count, split_attention  # noqa: E402
+from glossary import GLOSSARY, SIDEBAR_ORDER, explain  # noqa: E402
 
 PAGES = ["Overview", "Connect Airflow", "Failed Runs", "Pipelines", "Register Pipeline", "Incident Details",
          "Approvals Queue", "Evidence Explorer", "Audit Log", "Reports", "Diagnosis Quality", "Settings", "Run Triage"]
@@ -225,6 +226,8 @@ def sidebar(health: dict[str, Any]) -> str:
         st.session_state["nav"] = default if default in PAGES else "Overview"
     page = st.sidebar.radio("Page", PAGES, key="nav",
                             format_func=lambda p: f":material/{PAGE_ICONS[p]}: {PAGE_LABELS.get(p, p)}")
+    with st.sidebar.expander("What do these words mean?", icon=":material/menu_book:"):
+        st.markdown("\n".join(f"- **{term.replace('[', '&#91;')}**: {GLOSSARY[term]}" for term in SIDEBAR_ORDER))
     if params.get("incident"):
         st.session_state.setdefault("incident_id", params.get("incident"))
     return page
@@ -1766,9 +1769,11 @@ def page_incident(api: TriageApi) -> None:
                            data=incident_markdown({**report, "dry_run_complete": dry_run_complete}, audit, _server_now().strftime("%Y-%m-%d %H:%M")),
                            file_name=f"incident-{incident_id}.md", mime="text/markdown")
     trio = st.columns(3)
-    trio[0].metric("Root-cause confidence", report["confidence"])
-    trio[1].metric("Remediation confidence", report["remediation_confidence"])
-    trio[2].metric("Rerun safety", report["rerun_safety"])
+    trio[0].metric("Root-cause confidence", report["confidence"],
+                   help=explain("Root-cause confidence", report["confidence"]))
+    trio[1].metric("Remediation confidence", report["remediation_confidence"],
+                   help=explain("Remediation confidence", report["remediation_confidence"]))
+    trio[2].metric("Rerun safety", report["rerun_safety"], help=explain("Rerun safety", report["rerun_safety"]))
 
     remediation = call(api.get, f"/incidents/{incident_id}/remediation") or {}
     with ui.card("tracker"):
@@ -1782,6 +1787,8 @@ def page_incident(api: TriageApi) -> None:
         solution_card(api, incident_id, report)
     with summary, ui.card("incident-diagnosis"):
         st.subheader(f"Remediation class: {report['remediation_class']}")
+        if report["remediation_class"] in GLOSSARY:
+            st.caption(GLOSSARY[report["remediation_class"]])
         ui.kv([("Root cause", report["root_cause"]["text"]),
                ("Primary failure", report["primary_failure"]["text"]),
                ("Suggested fix", ui.Html(html.escape(report["suggested_fix"]["claim"]["text"]) + " "
