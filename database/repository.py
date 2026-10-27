@@ -481,6 +481,10 @@ class SqlPrincipalStore(PrincipalStore):
             if disabled is not None:
                 row.disabled = disabled
 
+    def ids(self) -> list[str]:  # defined before list(), which would shadow the builtin in this class body
+        with self._db.session() as s:
+            return [*s.scalars(select(PrincipalRow.principal_id).order_by(PrincipalRow.principal_id))]
+
     def list(self) -> list[Principal]:
         with self._db.session() as s:
             return [_stored(r).principal for r in s.scalars(select(PrincipalRow).order_by(PrincipalRow.principal_id))]

@@ -22,7 +22,7 @@ import hmac
 import secrets
 import threading
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import Protocol
 
@@ -111,6 +111,17 @@ class AuthProvider(ABC):
         """Who created the principal and gave its roles (SPEC L5). Fixed principals: the operator's."""
         return PrincipalGrants()
 
+    def approver_candidates(self) -> list[str]:
+        """The ids that may be listed in a pipeline's approver_ids now (SPEC L5): enabled HUMAN principals holding
+        APPROVER, sorted. For Register Pipeline's picker; the registration and approval checks stay the authority.
+        Raises AuthProviderUnavailableError if the backend cannot be consulted."""
+        return []
+
+
+def _approvers(principals: Iterable[Principal | None]) -> list[str]:
+    return sorted(p.principal_id for p in principals
+                  if p is not None and p.principal_type is PrincipalType.HUMAN and p.has_role(Role.APPROVER))
+
 
 # ----------------------------------------------------------------------------- demo
 
@@ -149,6 +160,9 @@ class DemoAuthProvider(AuthProvider):
 
     def lookup(self, principal_id: str) -> Principal | None:
         return self._principals.get(principal_id)
+
+    def approver_candidates(self) -> list[str]:
+        return _approvers(self._principals.values())
 
 
 # ----------------------------------------------------------------------------- token
@@ -207,6 +221,10 @@ class PrincipalStore(ABC):
     def record_grants(self, principal_id: str, grants: PrincipalGrants) -> None:
         raise LookupError(f"{type(self).__name__} does not record grants")
 
+    def ids(self) -> list[str]:
+        """Every principal id, enabled or not. Stores that cannot list must fail closed (raise)."""
+        raise LookupError(f"{type(self).__name__} does not list principals")
+
 
 class InMemoryPrincipalStore(PrincipalStore):
     def __init__(self) -> None:
@@ -232,6 +250,9 @@ class InMemoryPrincipalStore(PrincipalStore):
 
     def find_by_id(self, principal_id: str) -> StoredPrincipal | None:
         return next((s for s in self._by_hash.values() if s.principal.principal_id == principal_id), None)
+
+    def ids(self) -> list[str]:
+        return [s.principal.principal_id for s in self._by_hash.values()]
 
     def update(self, principal_id: str, *, roles: frozenset[Role] | None = None, disabled: bool | None = None,
                by: str = OPERATOR_CLI) -> None:
@@ -525,6 +546,14 @@ class TokenAuthProvider(AuthProvider):
         if stored is None or stored.disabled:
             return None
         return stored.principal
+
+    def approver_candidates(self) -> list[str]:
+        try:
+            ids = self._store.ids()
+        except Exception as exc:  # backend failure must fail closed
+            _log.error("auth_store_unavailable", extra={"error": type(exc).__name__})
+            raise AuthProviderUnavailableError("principal store unavailable") from exc
+        return _approvers(self.lookup(principal_id) for principal_id in ids)
 
     def grants(self, principal_id: str) -> PrincipalGrants:
         try:

@@ -85,8 +85,8 @@ def assert_opened_register_pipeline_unchanged(at, url: str, pipeline_id: str, be
     assert toggle.value is False  # shown as saved: off; nothing is turned on
     actions = next(m for m in at.multiselect if m.label == "Allowed actions")
     assert list(actions.value) == list(before["allowed_actions"])  # the saved values only, nothing pre-filled
-    approvers = next(t for t in at.text_input if t.label.startswith("Approver ids"))
-    assert approvers.value == ", ".join(before["approver_ids"])
+    approvers = next(m for m in at.multiselect if m.label == "Approvers")
+    assert list(approvers.value) == list(before["approver_ids"])  # the saved list only, nothing pre-filled
     assert registration(url, pipeline_id) == before  # the server's registration is unchanged
 
 

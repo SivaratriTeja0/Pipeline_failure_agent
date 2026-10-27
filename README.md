@@ -977,7 +977,8 @@ Run with `uvicorn api.main:app`. All endpoints except `/health` require authenti
 | `POST /auth/logout` | the signed-in session (revokes it) |
 | `POST /auth/password` | the signed-in HUMAN, for their own password only (`current_password`, `new_password`); ends all of their sessions |
 | `GET /me`, `GET /settings` | any authenticated principal |
-| `POST /pipelines/register` | ENGINEER or ADMIN; enabling healing or changing approvers needs a HUMAN ADMIN |
+| `POST /pipelines/register` | ENGINEER or ADMIN; enabling healing or changing approvers needs a HUMAN ADMIN. Optional `task_answers` (task id → the four import answers) become policies with the import mapping; a task without answers (or with `null`) keeps the policy it is sent with; a policy and answers that disagree for one task are refused (422) |
+| `GET /approver-candidates` | ENGINEER or ADMIN; the ids that may be listed as approvers now (enabled HUMAN principals holding APPROVER), for Register Pipeline's picker. Registration and approval still check every listed id |
 | `GET /pipelines`, `GET /pipelines/{id}`, `GET /capabilities/{pipeline_id}` | any |
 | `POST /triage` | ENGINEER or ADMIN (HUMAN or SERVICE); duplicates and symptoms are deduplicated into the open incident |
 | `GET /triage/{incident_id}`, `GET /reports`, `GET /incidents`, `GET /incidents/{id}/reports` | any |
@@ -1025,6 +1026,8 @@ repeat the host that was typed, and reading a connection's DAGs or failed runs a
 Connect's check, never an exception's text.
 
 **Pages:** Overview, Connect Airflow, Failed Runs, Pipelines, Register Pipeline, Incident Details, Approvals Queue, Evidence Explorer, Audit Log, Reports, Diagnosis Quality, Settings, and last, **Advanced: paste a failure** (Run Triage: a raw failure payload, for a platform without a connection or for testing; its page key is still `Run Triage`).
+
+**Register Pipeline** asks the same four questions per task as import (how it writes, safe to run twice, what it remembers, two runs at once), and approvers are picked from the people who may approve. A policy the questions cannot express (e.g. `full_refresh`, `snapshot`, or a risk field) is shown as such and kept exactly; it can be edited under **Advanced: task policies as JSON**. `GET /pipelines/{id}` shows each task's answers as a read-only view (`policy_answers`, `null` for such a policy); sent back, it is dropped, so a client that edits `task_policies` gets exactly its edit.
 
 **The way in:** Connect Airflow, then Failed Runs. An empty page (Overview, Pipelines, Incident Details, Reports, the advanced page) says so and offers one button: **Connect Airflow** while nothing is connected, **Failed Runs** once something is. The buttons only navigate.
 

@@ -62,6 +62,20 @@ def policy_from_answers(answers: TaskAnswers) -> TaskExecutionPolicy:
                                concurrency_behavior=_OVERLAP[answers.overlap])
 
 
+def answers_from_policy(policy: TaskExecutionPolicy) -> TaskAnswers | None:
+    """The four answers that give exactly this policy, or None when no answers do (a task type or field the
+    questions cannot express, e.g. full_refresh or a risk field set). Exact: policy_from_answers of the result
+    equals the policy, field for field, so saving these answers unchanged never changes the policy."""
+    writes = next((k for k, v in _WRITES.items() if v == (policy.task_type, policy.write_mode)), None)
+    repeat = next((k for k, v in _REPEAT.items() if v is policy.idempotent), None)
+    state = next((k for k, v in _STATE.items() if v == policy.state_mechanism), None)
+    overlap = next((k for k, v in _OVERLAP.items() if v == policy.concurrency_behavior), None)
+    if None in (writes, repeat, state, overlap):
+        return None
+    answers = TaskAnswers(writes=writes, repeat_safe=repeat, state=state, overlap=overlap)
+    return answers if policy_from_answers(answers) == policy else None
+
+
 def registration_from_answers(*, pipeline_id: str, platform: str, environment: str, connection_id: str | None,
                               task_ids: list[str], answers: Mapping[str, TaskAnswers],
                               pipeline_name: str | None = None) -> PipelineRegistration:

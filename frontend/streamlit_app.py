@@ -881,10 +881,6 @@ def declarations_card(api: TriageApi, current: dict[str, Any]) -> None:
                     st.success("Revoked. Plans that rested on it were voided.")
 
 
-POLICY_TEMPLATE = {"load": {"task_type": "upsert", "write_mode": "merge", "idempotent": True,
-                            "state_mechanism": "none", "concurrency_behavior": "forbid_overlap"}}
-
-
 def page_register(api: TriageApi) -> None:
     ui.page_header("Register Pipeline", "Describe a pipeline so the agent can triage it, and decide whether it may "
                    "ever heal.", "add_circle")
@@ -893,11 +889,9 @@ def page_register(api: TriageApi) -> None:
         ui.section("How healing is gated", "shield")
         st.markdown("- **Off by default.** Turning healing on needs a HUMAN ADMIN.\n"
                     "- **Three switches:** global `HEALING_ENABLED`, this pipeline's flag, and LIVE mode.\n"
-                    "- **Every plan needs approval** from a listed approver (or an ADMIN), for the exact plan.\n"
-                    "- **Task policies drive rerun safety.** Unknown idempotency means UNKNOWN safety, which blocks.")
-        ui.section("Task policy fields", "data_object")
-        st.caption("task_type · write_mode · idempotent (true/false/null) · state_mechanism (none, watermark, "
-                   "checkpoint, …) · concurrency_behavior")
+                    "- **Every plan needs approval** from a listed approver, for the exact plan. The ADMIN role "
+                    "alone never approves.\n"
+                    "- **The four answers drive rerun safety.** 'Don't know' means UNKNOWN safety, which blocks.")
     existing = {p["pipeline_id"]: p for p in (call(api.get, "/pipelines") or [])}
     if st.session_state.get("register_start") not in ("New pipeline", *existing):
         st.session_state.pop("register_start", None)  # opened for a pipeline that is no longer registered
@@ -909,6 +903,17 @@ def page_register(api: TriageApi) -> None:
         form_col.caption(f":material/link: Imported from Airflow connection {current['connection_id']}; saving keeps "
                          "that link.")
     suffix = start  # new widget keys per choice, so the defaults below are applied
+    try:  # the picker's choices; the server checks every listed id again when saving and when approving
+        candidates = api.get("/approver-candidates").get("approver_ids", [])
+    except Exception:  # noqa: BLE001 - e.g. a VIEWER: the list stays empty and saving is refused anyway
+        candidates = []
+    if current:
+        tasks = sorted((current.get("task_policies") or {}).keys())
+    else:  # outside the form, so the questions below follow it at once
+        typed = form_col.text_input("Task ids (comma-separated)", "load", key=f"register-tasks-{suffix}",
+                                    help="For Airflow, the DAG's task ids. Importing on Connect Airflow reads them "
+                                         "for you.")
+        tasks = list(dict.fromkeys(t.strip() for t in typed.split(",") if t.strip()))
     with form_col, ui.card("register-form"), st.form(f"register-{suffix}", border=False):
         ui.section("Identity", "badge")
         a, b = st.columns(2)
@@ -926,12 +931,36 @@ def page_register(api: TriageApi) -> None:
         a, b = st.columns(2)
         actions = a.multiselect("Allowed actions", ["RETRY_FAILED_TASK", "RETRY_FAILED_DAG_RUN"],
                                 default=current.get("allowed_actions", ["RETRY_FAILED_TASK"]))
-        approvers = b.text_input("Approver ids (comma-separated)", ", ".join(current.get("approver_ids") or []),
-                                 placeholder="alice, bob")
-        ui.section("Task execution policies", "tune", "JSON: task_id → policy")
-        policies = st.text_area("Task execution policies (JSON: task_id -> policy)",
-                                json.dumps(current.get("task_policies") or POLICY_TEMPLATE, indent=2), height=200,
-                                label_visibility="collapsed")
+        listed = list(current.get("approver_ids") or [])
+        approvers = b.multiselect(
+            "Approvers", sorted(set(candidates) | set(listed)), default=listed,
+            format_func=lambda p: p if p in candidates else f"{p} (cannot approve now)",
+            help="Enabled people who hold APPROVER. Changing this list needs a HUMAN ADMIN; an ADMIN can list "
+                 "themselves only if they also hold APPROVER.")
+        ui.section("Tasks", "tune", "the same four questions as on import")
+        st.caption("Answer per task. 'Don't know' is always fine: the agent then refuses to re-run that task "
+                   "automatically.")
+        task_answers: dict[str, dict[str, str]] = {}
+        for task in tasks:
+            known = (current.get("policy_answers") or {}).get(task, {} if not current else None)
+            if known is None and task in (current.get("task_policies") or {}):
+                kind = current["task_policies"][task].get("task_type", "custom")
+                st.caption(f"**{task}**: a {kind} policy these questions cannot express; it is kept as it is "
+                           "(edit it under Advanced).")
+                continue
+            st.markdown(f"**{task}**")
+            cols = st.columns(4)
+            task_answers[task] = {
+                q: cols[i].selectbox(label, list(ANSWER_LABELS[q]), format_func=ANSWER_LABELS[q].get,
+                                     index=list(ANSWER_LABELS[q]).index((known or {}).get(q, "dont_know")),
+                                     key=f"reg-{suffix}-{task}-{q}")
+                for i, (q, label) in enumerate(QUESTIONS.items())}
+        with st.expander("Advanced: task policies as JSON", icon=":material/data_object:"):
+            st.caption("Only for policies the four questions cannot express (e.g. full_refresh or snapshot). A task "
+                       "answered above takes its answers instead.")
+            custom = {t: p for t, p in (current.get("task_policies") or {}).items()
+                      if (current.get("policy_answers") or {}).get(t) is None}
+            policies = st.text_area("Task policies as JSON (advanced)", json.dumps(custom, indent=2), height=140)
         ui.section("Declared upstream dependencies", "account_tree",
                    "JSON: task_id -> other DAGs (or tasks) it waits for")
         upstream = st.text_area(
@@ -945,19 +974,18 @@ def page_register(api: TriageApi) -> None:
             try:
                 body = {"pipeline_id": pipeline_id, "pipeline_name": name, "platform": platform,
                         "environment": environment, "healing_enabled": healing, "allowed_actions": actions,
-                        "approver_ids": [x.strip() for x in approvers.split(",") if x.strip()],
-                        "task_policies": json.loads(policies or "{}"),
+                        "approver_ids": list(approvers),
+                        "task_policies": json.loads(policies or "{}"), "task_answers": task_answers,
                         "upstream_dependencies": json.loads(upstream or "{}")}
             except ValueError:
-                st.error("Task policies and declared upstream dependencies must be valid JSON.")
+                st.error("The advanced task policies and the declared upstream dependencies must be valid JSON.")
                 return
             if healing and not actions:
                 st.error("Turning healing on needs at least one allowed action (e.g. RETRY_FAILED_TASK); with none, "
                          "every plan would be blocked.")
                 return
             if healing and not body["approver_ids"]:
-                st.error("Turning healing on needs at least one approver id (e.g. your own); with none, no plan "
-                         "could be approved.")
+                st.error("Turning healing on needs at least one approver; with none, no plan could be approved.")
                 return
             if current:  # keep what this form does not show
                 body = {**current, **body}

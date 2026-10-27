@@ -66,7 +66,9 @@ from core.models.enums import (
 from core.models.base import RUN_ID_PATTERN, TASK_ID_PATTERN
 from core.models.guided import PlatformLink, SolutionCard, TaskAnswers
 from core.models.pipeline import PipelineRegistration
-from core.onboarding import MARKER_TIP, QUESTION_HELP, OnboardingError, registration_from_answers
+from core.models.policy import TaskExecutionPolicy
+from core.onboarding import (MARKER_TIP, QUESTION_HELP, OnboardingError, answers_from_policy, policy_from_answers,
+                             registration_from_answers)
 from core.models.remediation import RemediationPlan, compute_plan_hash
 from core.models.report import UniversalTriageReport
 from core.remediation.audit import verify_audit_chain
@@ -535,7 +537,23 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         # view a client sends back is dropped, never stored.
         raw.pop("idempotency_declarations", None)
         raw.pop("check_declarations", None)
+        raw.pop("policy_answers", None)  # GET's read-only view of the answers: sent back, it is dropped like these
+        # Register Pipeline's four questions per task (task_answers, sent on purpose): turned into policies with the
+        # import mapping; every task without answers keeps the policy it was sent with (a policy the questions cannot
+        # express is never rewritten). A task sent with both, disagreeing, is refused: nothing is guessed.
+        task_answers = raw.pop("task_answers", None) or {}
+        if not isinstance(task_answers, dict):
+            raise HTTPException(422, "task_answers must map each task id to its four answers")
         try:
+            answered = {task: policy_from_answers(TaskAnswers.model_validate(a))
+                        for task, a in task_answers.items() if a is not None}
+            sent = raw.get("task_policies") or {}
+            clash = sorted(t for t, p in answered.items()
+                           if t in sent and TaskExecutionPolicy.model_validate(sent[t]) != p)
+            if clash:
+                raise HTTPException(422, f"task_policies and task_answers disagree for {', '.join(clash)}: send one "
+                                         "of them for each task. Nothing was saved.")
+            raw["task_policies"] = {**sent, **{t: p.model_dump(mode="json") for t, p in answered.items()}}
             body = PipelineRegistration.model_validate(raw)
         except ValidationError as exc:
             raise RequestValidationError(exc.errors()) from exc
@@ -655,7 +673,19 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         checks = [check_declaration_view(d, reg.task_policies.get(d.task_id), now=now,
                                          ttl_days=c.settings.check_declaration_days)
                   for d in c.store.check_declarations_for(reg.pipeline_id)]
-        return {**reg.model_dump(mode="json"), "idempotency_declarations": views, "check_declarations": checks}
+        answers = {task: (a.model_dump() if (a := answers_from_policy(policy)) is not None else None)
+                   for task, policy in reg.task_policies.items()}  # None: the four questions cannot express it
+        return {**reg.model_dump(mode="json"), "idempotency_declarations": views, "check_declarations": checks,
+                "policy_answers": answers}  # read-only; POST /pipelines/register takes task_answers
+
+    @app.get("/approver-candidates")
+    def approver_candidates(principal: Principal = engineer) -> dict[str, list[str]]:
+        """Who may be listed in approver_ids now (SPEC L5): enabled HUMAN principals holding APPROVER. Ids only,
+        for Register Pipeline's picker; registration and approval still check every listed id themselves."""
+        try:
+            return {"approver_ids": c.auth.approver_candidates()}
+        except AuthProviderUnavailableError as exc:
+            raise HTTPException(503, "authentication provider unavailable") from exc
 
     @app.get("/pipelines")
     def list_pipelines(principal: Principal = reader) -> list[dict[str, Any]]:
