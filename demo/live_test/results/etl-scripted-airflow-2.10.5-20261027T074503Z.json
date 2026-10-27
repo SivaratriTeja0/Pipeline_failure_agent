@@ -1,0 +1,511 @@
+{
+  "airflow_version": "2.10.5",
+  "api_version": "v1",
+  "started_at": "2026-10-27T07:45:03+00:00",
+  "finished_at": "2026-10-27T07:47:10+00:00",
+  "passed": true,
+  "checks": [
+    {
+      "check": "sales_daily_etl failed as designed (extract, transform success; load failed; validate upstream_failed)",
+      "ok": true,
+      "detail": [
+        "success",
+        "success",
+        "failed",
+        "upstream_failed"
+      ]
+    },
+    {
+      "check": "customer_dim_refresh failed as designed (load_dim_customer failed)",
+      "ok": true,
+      "detail": "failed"
+    },
+    {
+      "check": "finance_export failed as designed (export_to_finance failed)",
+      "ok": true,
+      "detail": "failed"
+    },
+    {
+      "check": "inventory_snapshot failed as designed (build_snapshot failed)",
+      "ok": true,
+      "detail": "failed"
+    },
+    {
+      "check": "the warehouse ping started after the load failed (INFERRED cause-cleared evidence)",
+      "ok": true,
+      "detail": {
+        "load_failed_at": "2026-10-27T07:46:12.319422+00:00",
+        "ping_started_at": "2026-10-27T07:46:22.433873+00:00"
+      }
+    },
+    {
+      "check": "scripted: Connect Airflow: the connection test passed",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "check": "scripted: write access verified",
+      "ok": true,
+      "detail": {
+        "status": "verified",
+        "detail": "the write user may clear task instances (dry-run preview; nothing changed)",
+        "dag_id": "customer_dim_refresh",
+        "dag_run_id": "scheduled__2026-01-01T00:00:00+00:00"
+      }
+    },
+    {
+      "check": "scripted: validate_daily_sales declared as a check task covering load_daily_sales",
+      "ok": true,
+      "detail": {
+        "declared_by": "etl-presenter",
+        "valid": true,
+        "reason": "valid check-task declaration by etl-presenter"
+      }
+    },
+    {
+      "check": "scripted: sales_daily_etl: llm_mode is MOCK",
+      "ok": true,
+      "detail": "MOCK"
+    },
+    {
+      "check": "scripted: sales_daily_etl: NETWORK_CONNECTIVITY, SAFE, AUTOMATABLE",
+      "ok": true,
+      "detail": [
+        "NETWORK_CONNECTIVITY",
+        "SAFE",
+        "AUTOMATABLE"
+      ]
+    },
+    {
+      "check": "scripted: sales_daily_etl: the plan clears exactly load_daily_sales, validate_daily_sales",
+      "ok": true,
+      "detail": [
+        {
+          "task_id": "load_daily_sales",
+          "map_index": null,
+          "try_number": 1,
+          "observed_state": "failed"
+        },
+        {
+          "task_id": "validate_daily_sales",
+          "map_index": null,
+          "try_number": 0,
+          "observed_state": "upstream_failed"
+        }
+      ]
+    },
+    {
+      "check": "scripted: sales_daily_etl: Healthy, VERIFIED with STATE_AND_DATA_CHECKS (the declared check ran again and passed)",
+      "ok": true,
+      "detail": {
+        "title": "Healthy",
+        "depth": "STATE_AND_DATA_CHECKS",
+        "result": "{'status': 'VERIFIED', 'depth': 'STATE_AND_DATA_CHECKS', 'polls': 3, 'extended': False, 'detail': 'enumerated task instances and the run reached success; a declared check task succeeded: validate_daily_sales (declared by etl-presenter on 2026-10-27)', 'observed': [{'task_id': 'load_daily_sales', 'ma"
+      }
+    },
+    {
+      "check": "scripted: customer_dim_refresh: llm_mode is MOCK",
+      "ok": true,
+      "detail": "MOCK"
+    },
+    {
+      "check": "scripted: customer_dim_refresh: no executable plan (class MANUAL_FIX_REQUIRED)",
+      "ok": true,
+      "detail": {
+        "failure_category": "SOURCE_SCHEMA_DRIFT",
+        "remediation_class": "MANUAL_FIX_REQUIRED",
+        "rerun_safety": "SAFE"
+      }
+    },
+    {
+      "check": "scripted: finance_export: llm_mode is MOCK",
+      "ok": true,
+      "detail": "MOCK"
+    },
+    {
+      "check": "scripted: finance_export: no executable plan (class MANUAL_FIX_REQUIRED)",
+      "ok": true,
+      "detail": {
+        "failure_category": "CONFIGURATION",
+        "remediation_class": "MANUAL_FIX_REQUIRED",
+        "rerun_safety": "UNKNOWN"
+      }
+    },
+    {
+      "check": "scripted: inventory_snapshot: llm_mode is MOCK",
+      "ok": true,
+      "detail": "MOCK"
+    },
+    {
+      "check": "scripted: inventory_snapshot: no executable plan (class MANUAL_FIX_REQUIRED)",
+      "ok": true,
+      "detail": {
+        "failure_category": "RESOURCE_QUOTA",
+        "remediation_class": "MANUAL_FIX_REQUIRED",
+        "rerun_safety": "UNKNOWN"
+      }
+    },
+    {
+      "check": "scripted: sales_daily_etl: the failed run now succeeded in Airflow",
+      "ok": true,
+      "detail": "success"
+    },
+    {
+      "check": "scripted: customer_dim_refresh: still failed (nothing was retried)",
+      "ok": true,
+      "detail": "failed"
+    },
+    {
+      "check": "scripted: finance_export: still failed (nothing was retried)",
+      "ok": true,
+      "detail": "failed"
+    },
+    {
+      "check": "scripted: inventory_snapshot: still failed (nothing was retried)",
+      "ok": true,
+      "detail": "failed"
+    },
+    {
+      "check": "scripted: exactly one real clear (clearTaskInstances, dry_run=false), for the sales pipeline",
+      "ok": true,
+      "detail": [
+        {
+          "path": "/api/v1/dags/sales_daily_etl/clearTaskInstances",
+          "request": {
+            "dry_run": false,
+            "dag_run_id": "scheduled__2026-01-01T00:00:00+00:00",
+            "task_ids": [
+              "load_daily_sales",
+              "validate_daily_sales"
+            ],
+            "only_failed": true,
+            "only_running": false,
+            "include_upstream": false,
+            "include_downstream": false,
+            "include_future": false,
+            "include_past": false,
+            "reset_dag_runs": true
+          }
+        }
+      ]
+    },
+    {
+      "check": "scripted: the task instances that changed are exactly the approved set",
+      "ok": true,
+      "detail": {
+        "changed": [
+          "sales_daily_etl/scheduled__2026-01-01T00:00:00+00:00/load_daily_sales",
+          "sales_daily_etl/scheduled__2026-01-01T00:00:00+00:00/validate_daily_sales"
+        ],
+        "expected": [
+          "sales_daily_etl/scheduled__2026-01-01T00:00:00+00:00/load_daily_sales",
+          "sales_daily_etl/scheduled__2026-01-01T00:00:00+00:00/validate_daily_sales"
+        ]
+      }
+    },
+    {
+      "check": "scripted: the read user sent only GET",
+      "ok": true,
+      "detail": [
+        "GET"
+      ]
+    },
+    {
+      "check": "scripted: the write user sent only clearTaskInstances",
+      "ok": true,
+      "detail": [
+        "POST /api/v1/dags/customer_dim_refresh/clearTaskInstances",
+        "POST /api/v1/dags/sales_daily_etl/clearTaskInstances"
+      ]
+    },
+    {
+      "check": "scripted: the warehouse holds the loaded day (one row for 2026-01-01)",
+      "ok": true,
+      "detail": "2026-01-01|250|24941.25"
+    },
+    {
+      "check": "teardown removed every container of this test",
+      "ok": true,
+      "detail": []
+    }
+  ],
+  "steps": [
+    {
+      "at": "2026-10-27T07:45:23+00:00",
+      "step": "agent image built from this checkout"
+    },
+    {
+      "at": "2026-10-27T07:45:27+00:00",
+      "step": "airflow 2.10.5 and the warehouse started"
+    },
+    {
+      "at": "2026-10-27T07:46:23+00:00",
+      "step": "least-privilege users created",
+      "reader": "triage_reader",
+      "writer": "triage_writer"
+    },
+    {
+      "at": "2026-10-27T07:46:24+00:00",
+      "step": "pipelines settled",
+      "runs": {
+        "sales_daily_etl": {
+          "state": "failed",
+          "tis": {
+            "extract_orders": "success",
+            "transform_orders": "success",
+            "load_daily_sales": "failed",
+            "validate_daily_sales": "upstream_failed"
+          }
+        },
+        "warehouse_healthcheck": {
+          "state": "success",
+          "tis": {
+            "wait_for_load_attempt": "success",
+            "warehouse_ping": "success"
+          }
+        },
+        "customer_dim_refresh": {
+          "state": "failed",
+          "tis": {
+            "load_dim_customer": "failed"
+          }
+        },
+        "finance_export": {
+          "state": "failed",
+          "tis": {
+            "export_to_finance": "failed"
+          }
+        },
+        "inventory_snapshot": {
+          "state": "failed",
+          "tis": {
+            "build_snapshot": "failed"
+          }
+        }
+      }
+    },
+    {
+      "at": "2026-10-27T07:46:28+00:00",
+      "step": "recording proxy started (the agent's only allowed Airflow host)"
+    },
+    {
+      "at": "2026-10-27T07:46:38+00:00",
+      "step": "scripted setup: connected, four pipelines imported and registered with healing on, write access saved, check task declared",
+      "connection": "conn-e56c851ee63d"
+    },
+    {
+      "at": "2026-10-27T07:46:40+00:00",
+      "step": "scripted sales_daily_etl: diagnosed",
+      "incident": "inc-0b4dcfb8ef42",
+      "failure_category": "NETWORK_CONNECTIVITY",
+      "failure_subcategory": null,
+      "confidence": "MEDIUM",
+      "rerun_safety": "SAFE",
+      "remediation_class": "AUTOMATABLE",
+      "remediation_confidence": "MEDIUM",
+      "incident_state": "AWAITING_APPROVAL",
+      "llm_mode": "MOCK",
+      "headline": "A dropped or refused network connection stopped task load_daily_sales; it has cleared since, so a retry should fix it."
+    },
+    {
+      "at": "2026-10-27T07:46:59+00:00",
+      "step": "scripted customer_dim_refresh: diagnosed",
+      "incident": "inc-931b366ff118",
+      "failure_category": "SOURCE_SCHEMA_DRIFT",
+      "failure_subcategory": "column_missing",
+      "confidence": "MEDIUM",
+      "rerun_safety": "SAFE",
+      "remediation_class": "MANUAL_FIX_REQUIRED",
+      "remediation_confidence": "LOW",
+      "incident_state": "MANUAL_FIX_REQUIRED",
+      "llm_mode": "MOCK",
+      "headline": "A column the task needs is missing stopped task load_dim_customer; a person needs to fix it."
+    },
+    {
+      "at": "2026-10-27T07:47:02+00:00",
+      "step": "scripted finance_export: diagnosed",
+      "incident": "inc-7f91e75fe902",
+      "failure_category": "CONFIGURATION",
+      "failure_subcategory": "missing_object",
+      "confidence": "HIGH",
+      "rerun_safety": "UNKNOWN",
+      "remediation_class": "MANUAL_FIX_REQUIRED",
+      "remediation_confidence": "LOW",
+      "incident_state": "MANUAL_FIX_REQUIRED",
+      "llm_mode": "MOCK",
+      "headline": "A missing Airflow Connection stopped task export_to_finance; a person needs to fix it."
+    },
+    {
+      "at": "2026-10-27T07:47:05+00:00",
+      "step": "scripted inventory_snapshot: diagnosed",
+      "incident": "inc-b64114884280",
+      "failure_category": "RESOURCE_QUOTA",
+      "failure_subcategory": "memory",
+      "confidence": "MEDIUM",
+      "rerun_safety": "UNKNOWN",
+      "remediation_class": "MANUAL_FIX_REQUIRED",
+      "remediation_confidence": "LOW",
+      "incident_state": "MANUAL_FIX_REQUIRED",
+      "llm_mode": "MOCK",
+      "headline": "The task being stopped for using too much memory stopped task build_snapshot; a person needs to fix it."
+    }
+  ],
+  "data": {
+    "runs": {
+      "sales_daily_etl": {
+        "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+        "state": "failed",
+        "tis": {
+          "extract_orders": {
+            "state": "success",
+            "try_number": 1,
+            "start_date": "2026-10-27T07:46:02.273553+00:00",
+            "end_date": "2026-10-27T07:46:02.423170+00:00",
+            "map_index": -1,
+            "duration": 0.149617
+          },
+          "transform_orders": {
+            "state": "success",
+            "try_number": 1,
+            "start_date": "2026-10-27T07:46:05.842978+00:00",
+            "end_date": "2026-10-27T07:46:05.992481+00:00",
+            "map_index": -1,
+            "duration": 0.149503
+          },
+          "load_daily_sales": {
+            "state": "failed",
+            "try_number": 1,
+            "start_date": "2026-10-27T07:46:12.170768+00:00",
+            "end_date": "2026-10-27T07:46:12.319422+00:00",
+            "map_index": -1,
+            "duration": 0.148654
+          },
+          "validate_daily_sales": {
+            "state": "upstream_failed",
+            "try_number": 0,
+            "start_date": "2026-10-27T07:46:12.376928+00:00",
+            "end_date": "2026-10-27T07:46:12.376928+00:00",
+            "map_index": -1,
+            "duration": 0.0
+          }
+        }
+      },
+      "warehouse_healthcheck": {
+        "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+        "state": "success",
+        "tis": {
+          "wait_for_load_attempt": {
+            "state": "success",
+            "try_number": 1,
+            "start_date": "2026-10-27T07:46:18.229929+00:00",
+            "end_date": "2026-10-27T07:46:18.395633+00:00",
+            "map_index": -1,
+            "duration": 0.165704
+          },
+          "warehouse_ping": {
+            "state": "success",
+            "try_number": 1,
+            "start_date": "2026-10-27T07:46:22.433873+00:00",
+            "end_date": "2026-10-27T07:46:22.597304+00:00",
+            "map_index": -1,
+            "duration": 0.163431
+          }
+        }
+      },
+      "customer_dim_refresh": {
+        "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+        "state": "failed",
+        "tis": {
+          "load_dim_customer": {
+            "state": "failed",
+            "try_number": 1,
+            "start_date": "2026-10-27T07:45:54.310601+00:00",
+            "end_date": "2026-10-27T07:45:54.466614+00:00",
+            "map_index": -1,
+            "duration": 0.156013
+          }
+        }
+      },
+      "finance_export": {
+        "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+        "state": "failed",
+        "tis": {
+          "export_to_finance": {
+            "state": "failed",
+            "try_number": 1,
+            "start_date": "2026-10-27T07:45:50.687957+00:00",
+            "end_date": "2026-10-27T07:45:50.826576+00:00",
+            "map_index": -1,
+            "duration": 0.138619
+          }
+        }
+      },
+      "inventory_snapshot": {
+        "run_id": "scheduled__2026-01-01T00:00:00+00:00",
+        "state": "failed",
+        "tis": {
+          "build_snapshot": {
+            "state": "failed",
+            "try_number": 1,
+            "start_date": "2026-10-27T07:45:47.071022+00:00",
+            "end_date": "2026-10-27T07:45:55.076749+00:00",
+            "map_index": -1,
+            "duration": 8.005727
+          }
+        }
+      }
+    },
+    "diagnoses": {
+      "sales_daily_etl": {
+        "failure_category": "NETWORK_CONNECTIVITY",
+        "failure_subcategory": null,
+        "confidence": "MEDIUM",
+        "rerun_safety": "SAFE",
+        "remediation_class": "AUTOMATABLE",
+        "remediation_confidence": "MEDIUM",
+        "incident_state": "AWAITING_APPROVAL",
+        "llm_mode": "MOCK",
+        "headline": "A dropped or refused network connection stopped task load_daily_sales; it has cleared since, so a retry should fix it."
+      },
+      "customer_dim_refresh": {
+        "failure_category": "SOURCE_SCHEMA_DRIFT",
+        "failure_subcategory": "column_missing",
+        "confidence": "MEDIUM",
+        "rerun_safety": "SAFE",
+        "remediation_class": "MANUAL_FIX_REQUIRED",
+        "remediation_confidence": "LOW",
+        "incident_state": "MANUAL_FIX_REQUIRED",
+        "llm_mode": "MOCK",
+        "headline": "A column the task needs is missing stopped task load_dim_customer; a person needs to fix it."
+      },
+      "finance_export": {
+        "failure_category": "CONFIGURATION",
+        "failure_subcategory": "missing_object",
+        "confidence": "HIGH",
+        "rerun_safety": "UNKNOWN",
+        "remediation_class": "MANUAL_FIX_REQUIRED",
+        "remediation_confidence": "LOW",
+        "incident_state": "MANUAL_FIX_REQUIRED",
+        "llm_mode": "MOCK",
+        "headline": "A missing Airflow Connection stopped task export_to_finance; a person needs to fix it."
+      },
+      "inventory_snapshot": {
+        "failure_category": "RESOURCE_QUOTA",
+        "failure_subcategory": "memory",
+        "confidence": "MEDIUM",
+        "rerun_safety": "UNKNOWN",
+        "remediation_class": "MANUAL_FIX_REQUIRED",
+        "remediation_confidence": "LOW",
+        "incident_state": "MANUAL_FIX_REQUIRED",
+        "llm_mode": "MOCK",
+        "headline": "The task being stopped for using too much memory stopped task build_snapshot; a person needs to fix it."
+      }
+    },
+    "sales_outcome": {
+      "title": "Healthy",
+      "verification": "VERIFIED",
+      "depth": "STATE_AND_DATA_CHECKS"
+    },
+    "requests": 143
+  }
+}
