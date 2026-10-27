@@ -1,8 +1,8 @@
 {
   "airflow_version": "3.3.2",
   "api_version": "v2",
-  "started_at": "2026-10-12T14:32:14+00:00",
-  "finished_at": "2026-10-12T14:33:41+00:00",
+  "started_at": "2026-10-27T06:25:59+00:00",
+  "finished_at": "2026-10-27T06:30:31+00:00",
   "passed": true,
   "checks": [
     {
@@ -12,23 +12,26 @@
         "extract": {
           "state": "success",
           "try_number": 1,
-          "start_date": "2026-10-12T14:32:34.698666Z",
-          "end_date": "2026-10-12T14:32:44.254979Z",
-          "map_index": -1
+          "start_date": "2026-10-27T06:26:20.827785Z",
+          "end_date": "2026-10-27T06:26:27.952153Z",
+          "map_index": -1,
+          "duration": 7.124
         },
         "load": {
           "state": "failed",
           "try_number": 1,
-          "start_date": "2026-10-12T14:32:44.525785Z",
-          "end_date": "2026-10-12T14:32:44.630698Z",
-          "map_index": -1
+          "start_date": "2026-10-27T06:26:28.436368Z",
+          "end_date": "2026-10-27T06:26:28.552898Z",
+          "map_index": -1,
+          "duration": 0.117
         },
         "publish": {
           "state": "upstream_failed",
           "try_number": 0,
-          "start_date": "2026-10-12T14:32:45.497582Z",
-          "end_date": "2026-10-12T14:32:45.497582Z",
-          "map_index": -1
+          "start_date": "2026-10-27T06:26:29.495420Z",
+          "end_date": "2026-10-27T06:26:29.495420Z",
+          "map_index": -1,
+          "duration": 0.0
         }
       }
     },
@@ -36,8 +39,8 @@
       "check": "probe task started after load failed (valid cause-cleared evidence)",
       "ok": true,
       "detail": {
-        "load_failed_at": "2026-10-12T14:32:44.630698Z",
-        "probe_started_at": "2026-10-12T14:32:50.822716Z"
+        "load_failed_at": "2026-10-27T06:26:28.552898Z",
+        "probe_started_at": "2026-10-27T06:26:34.653120Z"
       }
     },
     {
@@ -114,36 +117,40 @@
       "check": "LIVE: every cleared task instance ran again and succeeded",
       "ok": true,
       "detail": {
-        "triage_live_test/scheduled__2026-01-01T00:00:00+00:00/publish": [
-          {
-            "state": "upstream_failed",
-            "try_number": 0,
-            "start_date": "2026-10-12T14:32:45.497582Z",
-            "end_date": "2026-10-12T14:32:45.497582Z",
-            "map_index": -1
-          },
-          {
-            "state": "success",
-            "try_number": 1,
-            "start_date": "2026-10-12T14:33:31.048997Z",
-            "end_date": "2026-10-12T14:33:31.358566Z",
-            "map_index": -1
-          }
-        ],
         "triage_live_test/scheduled__2026-01-01T00:00:00+00:00/load": [
           {
             "state": "failed",
             "try_number": 1,
-            "start_date": "2026-10-12T14:32:44.525785Z",
-            "end_date": "2026-10-12T14:32:44.630698Z",
-            "map_index": -1
+            "start_date": "2026-10-27T06:26:28.436368Z",
+            "end_date": "2026-10-27T06:26:28.552898Z",
+            "map_index": -1,
+            "duration": 0.117
           },
           {
             "state": "success",
             "try_number": 2,
-            "start_date": "2026-10-12T14:33:29.874870Z",
-            "end_date": "2026-10-12T14:33:30.001759Z",
-            "map_index": -1
+            "start_date": "2026-10-27T06:30:18.160288Z",
+            "end_date": "2026-10-27T06:30:18.327216Z",
+            "map_index": -1,
+            "duration": 0.167
+          }
+        ],
+        "triage_live_test/scheduled__2026-01-01T00:00:00+00:00/publish": [
+          {
+            "state": "upstream_failed",
+            "try_number": 0,
+            "start_date": "2026-10-27T06:26:29.495420Z",
+            "end_date": "2026-10-27T06:26:29.495420Z",
+            "map_index": -1,
+            "duration": 0.0
+          },
+          {
+            "state": "success",
+            "try_number": 1,
+            "start_date": "2026-10-27T06:30:18.497272Z",
+            "end_date": "2026-10-27T06:30:18.659354Z",
+            "map_index": -1,
+            "duration": 0.162
           }
         ]
       }
@@ -200,11 +207,19 @@
       }
     },
     {
-      "check": "LIVE: the only other non-GET request is Airflow's own dry-run listing, just before the clear",
+      "check": "LIVE: exactly one write-access check when write access was saved (dry_run=true, reset_dag_runs=false, by the write user, answered 200, before the executor's listing)",
       "ok": true,
       "detail": [
-        "POST /api/v2/dags/triage_live_test/clearTaskInstances dry_run=True",
-        "POST /api/v2/dags/triage_live_test/clearTaskInstances dry_run=False"
+        "triage_writer /api/v2/dags/triage_live_test/clearTaskInstances status=200"
+      ]
+    },
+    {
+      "check": "LIVE: the only other non-GET requests are that check and Airflow's own dry-run listing, just before the clear",
+      "ok": true,
+      "detail": [
+        "POST /api/v2/dags/triage_live_test/clearTaskInstances dry_run=True reset_dag_runs=False",
+        "POST /api/v2/dags/triage_live_test/clearTaskInstances dry_run=True reset_dag_runs=True",
+        "POST /api/v2/dags/triage_live_test/clearTaskInstances dry_run=False reset_dag_runs=True"
       ]
     },
     {
@@ -229,72 +244,85 @@
   ],
   "steps": [
     {
-      "at": "2026-10-12T14:32:19+00:00",
+      "at": "2026-10-27T06:26:04+00:00",
       "step": "airflow started",
       "image": "apache/airflow:3.3.2"
     },
     {
-      "at": "2026-10-12T14:32:45+00:00",
+      "at": "2026-10-27T06:26:32+00:00",
       "step": "users from the compose file (SimpleAuthManager): triage_reader=viewer, triage_writer=user; JWTs obtained by the operator (24 h lifetime)"
     },
     {
-      "at": "2026-10-12T14:32:50+00:00",
+      "at": "2026-10-27T06:26:33+00:00",
       "step": "hero run failed",
       "run_id": "scheduled__2026-01-01T00:00:00+00:00",
       "task_instances": {
         "extract": {
           "state": "success",
           "try_number": 1,
-          "start_date": "2026-10-12T14:32:34.698666Z",
-          "end_date": "2026-10-12T14:32:44.254979Z",
-          "map_index": -1
+          "start_date": "2026-10-27T06:26:20.827785Z",
+          "end_date": "2026-10-27T06:26:27.952153Z",
+          "map_index": -1,
+          "duration": 7.124
         },
         "load": {
           "state": "failed",
           "try_number": 1,
-          "start_date": "2026-10-12T14:32:44.525785Z",
-          "end_date": "2026-10-12T14:32:44.630698Z",
-          "map_index": -1
+          "start_date": "2026-10-27T06:26:28.436368Z",
+          "end_date": "2026-10-27T06:26:28.552898Z",
+          "map_index": -1,
+          "duration": 0.117
         },
         "publish": {
           "state": "upstream_failed",
           "try_number": 0,
-          "start_date": "2026-10-12T14:32:45.497582Z",
-          "end_date": "2026-10-12T14:32:45.497582Z",
-          "map_index": -1
+          "start_date": "2026-10-27T06:26:29.495420Z",
+          "end_date": "2026-10-27T06:26:29.495420Z",
+          "map_index": -1,
+          "duration": 0.0
         }
       }
     },
     {
-      "at": "2026-10-12T14:33:00+00:00",
+      "at": "2026-10-27T06:29:31+00:00",
+      "step": "every live-test DAG finished its run before the agent started",
+      "task_instances": 11
+    },
+    {
+      "at": "2026-10-27T06:29:36+00:00",
       "step": "recording proxy started (the agent's only allowed Airflow host)"
     },
     {
-      "at": "2026-10-12T14:33:04+00:00",
+      "at": "2026-10-27T06:29:41+00:00",
       "step": "DRY_RUN: agent API started",
       "container": "triage-live-api-dry_run"
     },
     {
-      "at": "2026-10-12T14:33:08+00:00",
-      "step": "DRY_RUN: principals created; live-admin signed in with a password"
+      "at": "2026-10-27T06:29:49+00:00",
+      "step": "DRY_RUN: principals created; live-admin and live-approver signed in with a password"
     },
     {
-      "at": "2026-10-12T14:33:08+00:00",
+      "at": "2026-10-27T06:29:50+00:00",
       "step": "DRY_RUN: Connect Airflow",
-      "connection": "conn-c8e3186a0b99",
+      "connection": "conn-566aaa242acb",
       "test": {
         "ok": true,
+        "status": "verified",
+        "reason": "verified",
+        "detail": "Airflow answered and the read account can read DAGs",
         "airflow_version": "3.3.2",
         "scheduler": "healthy",
+        "api_version": "v2",
+        "api_version_source": "saved",
         "demo": false
       }
     },
     {
-      "at": "2026-10-12T14:33:09+00:00",
+      "at": "2026-10-27T06:29:50+00:00",
       "step": "DRY_RUN: pipeline imported via Connect Airflow; admin granted write access and enabled healing"
     },
     {
-      "at": "2026-10-12T14:33:11+00:00",
+      "at": "2026-10-27T06:29:52+00:00",
       "step": "DRY_RUN: diagnosed",
       "incident": "inc-1669a532a98f",
       "failure_category": "NETWORK_CONNECTIVITY",
@@ -306,7 +334,7 @@
       "llm_mode": "MOCK"
     },
     {
-      "at": "2026-10-12T14:33:11+00:00",
+      "at": "2026-10-27T06:29:52+00:00",
       "step": "DRY_RUN: plan",
       "action": "RETRY_FAILED_TASK",
       "scope": "FAILED_TASK",
@@ -325,12 +353,12 @@
       "mode": "DRY_RUN"
     },
     {
-      "at": "2026-10-12T14:33:11+00:00",
-      "step": "DRY_RUN: approved by live-admin (password session)",
-      "decided_by": "live-admin"
+      "at": "2026-10-27T06:29:53+00:00",
+      "step": "DRY_RUN: approved by live-approver (password session)",
+      "decided_by": "live-approver"
     },
     {
-      "at": "2026-10-12T14:33:16+00:00",
+      "at": "2026-10-27T06:29:58+00:00",
       "step": "DRY_RUN: outcome",
       "state": "ESCALATED",
       "title": "Dry run complete: nothing was changed",
@@ -340,31 +368,36 @@
       "executed": false
     },
     {
-      "at": "2026-10-12T14:33:21+00:00",
+      "at": "2026-10-27T06:30:05+00:00",
       "step": "LIVE: agent API started",
       "container": "triage-live-api-live"
     },
     {
-      "at": "2026-10-12T14:33:26+00:00",
-      "step": "LIVE: principals created; live-admin signed in with a password"
+      "at": "2026-10-27T06:30:13+00:00",
+      "step": "LIVE: principals created; live-admin and live-approver signed in with a password"
     },
     {
-      "at": "2026-10-12T14:33:26+00:00",
+      "at": "2026-10-27T06:30:13+00:00",
       "step": "LIVE: Connect Airflow",
-      "connection": "conn-f008a54d4685",
+      "connection": "conn-9bbf9b1c0a14",
       "test": {
         "ok": true,
+        "status": "verified",
+        "reason": "verified",
+        "detail": "Airflow answered and the read account can read DAGs",
         "airflow_version": "3.3.2",
         "scheduler": "healthy",
+        "api_version": "v2",
+        "api_version_source": "saved",
         "demo": false
       }
     },
     {
-      "at": "2026-10-12T14:33:26+00:00",
+      "at": "2026-10-27T06:30:14+00:00",
       "step": "LIVE: pipeline imported via Connect Airflow; admin granted write access and enabled healing"
     },
     {
-      "at": "2026-10-12T14:33:28+00:00",
+      "at": "2026-10-27T06:30:16+00:00",
       "step": "LIVE: diagnosed",
       "incident": "inc-1669a532a98f",
       "failure_category": "NETWORK_CONNECTIVITY",
@@ -376,7 +409,7 @@
       "llm_mode": "MOCK"
     },
     {
-      "at": "2026-10-12T14:33:28+00:00",
+      "at": "2026-10-27T06:30:16+00:00",
       "step": "LIVE: plan",
       "action": "RETRY_FAILED_TASK",
       "scope": "FAILED_TASK",
@@ -395,12 +428,12 @@
       "mode": "LIVE"
     },
     {
-      "at": "2026-10-12T14:33:28+00:00",
-      "step": "LIVE: approved by live-admin (password session)",
-      "decided_by": "live-admin"
+      "at": "2026-10-27T06:30:17+00:00",
+      "step": "LIVE: approved by live-approver (password session)",
+      "decided_by": "live-approver"
     },
     {
-      "at": "2026-10-12T14:33:38+00:00",
+      "at": "2026-10-27T06:30:27+00:00",
       "step": "LIVE: outcome",
       "state": "RESOLVED",
       "title": "Healthy",
@@ -408,31 +441,12 @@
       "execution_status": "SUCCESS",
       "verification": "VERIFIED",
       "executed": true
-    },
-    {
-      "at": "2026-10-12T14:33:39+00:00",
-      "step": "fixtures recorded",
-      "directory": "tests\\contract\\fixtures\\airflow_3_3_2_recorded",
-      "files": [
-        "clear.json",
-        "clear_dry_run.json",
-        "dag_details.json",
-        "dag_run.json",
-        "dag_runs.json",
-        "dags.json",
-        "health.json",
-        "pool_task_instances.json",
-        "task_instances.json",
-        "task_log.txt",
-        "tasks.json",
-        "version.json"
-      ]
     }
   ],
   "data": {
     "airflow_reported_version": "3.3.2",
     "dry_run": {
-      "requests": 42,
+      "requests": 51,
       "audit": [
         "FAILURE_RECEIVED",
         "INCIDENT_CREATED",
@@ -446,6 +460,7 @@
         "REMEDIATION_CONFIDENCE_COMPUTED",
         "REMEDIATION_PROPOSED",
         "INCIDENT_STATE_CHANGED",
+        "EVIDENCE_STORED",
         "SOLUTION_CARD_GENERATED",
         "APPROVAL_REQUESTED",
         "INCIDENT_STATE_CHANGED",
@@ -464,7 +479,7 @@
       ]
     },
     "live": {
-      "requests": 50,
+      "requests": 64,
       "audit": [
         "FAILURE_RECEIVED",
         "INCIDENT_CREATED",
@@ -478,6 +493,7 @@
         "REMEDIATION_CONFIDENCE_COMPUTED",
         "REMEDIATION_PROPOSED",
         "INCIDENT_STATE_CHANGED",
+        "EVIDENCE_STORED",
         "SOLUTION_CARD_GENERATED",
         "APPROVAL_REQUESTED",
         "INCIDENT_STATE_CHANGED",
@@ -527,22 +543,22 @@
       "clear_response": {
         "task_instances": [
           {
-            "id": "01a13088-6c44-713e-a3ea-615614ea134f",
+            "id": "01a17c0d-706b-78e4-980c-ac32c7b1ea7b",
             "task_id": "load",
             "dag_id": "triage_live_test",
             "dag_run_id": "scheduled__2026-01-01T00:00:00+00:00",
             "map_index": -1,
             "logical_date": "2026-01-01T00:00:00Z",
             "run_after": "2026-01-01T00:00:00Z",
-            "start_date": "2026-10-12T14:32:44.525785Z",
-            "end_date": "2026-10-12T14:32:44.630698Z",
-            "duration": 0.105,
+            "start_date": "2026-10-27T06:26:28.436368Z",
+            "end_date": "2026-10-27T06:26:28.552898Z",
+            "duration": 0.117,
             "state": null,
             "try_number": 1,
             "max_tries": 1,
             "task_display_name": "load",
             "dag_display_name": "triage_live_test",
-            "hostname": "29fdbaba3804",
+            "hostname": "1e77fae8a781",
             "unixname": "airflow",
             "pool": "default_pool",
             "pool_slots": 1,
@@ -550,9 +566,9 @@
             "priority_weight": 2,
             "operator": "PythonOperator",
             "operator_name": "PythonOperator",
-            "queued_when": "2026-10-12T14:32:44.388407Z",
-            "scheduled_when": "2026-10-12T14:32:44.376553Z",
-            "pid": 146,
+            "queued_when": "2026-10-27T06:26:28.312977Z",
+            "scheduled_when": "2026-10-27T06:26:28.277083Z",
+            "pid": 143,
             "executor": null,
             "executor_config": "{}",
             "note": null,
@@ -565,26 +581,26 @@
             "trigger": null,
             "triggerer_job": null,
             "dag_version": {
-              "id": "01a13087-9548-7b6c-95f5-1f63a7fe8864",
+              "id": "01a17c09-ce26-7cef-a93c-b7793c5513ec",
               "version_number": 1,
               "dag_id": "triage_live_test",
               "bundle_name": "dags-folder",
               "bundle_version": null,
-              "created_at": "2026-10-12T14:32:34.376711Z",
+              "created_at": "2026-10-27T06:26:19.814529Z",
               "dag_display_name": "triage_live_test",
               "bundle_url": null
             }
           },
           {
-            "id": "01a13088-6c4d-7ae4-abb1-e0bb718d691a",
+            "id": "01a17c0d-7075-7e4c-a421-b1856cadc089",
             "task_id": "publish",
             "dag_id": "triage_live_test",
             "dag_run_id": "scheduled__2026-01-01T00:00:00+00:00",
             "map_index": -1,
             "logical_date": "2026-01-01T00:00:00Z",
             "run_after": "2026-01-01T00:00:00Z",
-            "start_date": "2026-10-12T14:32:45.497582Z",
-            "end_date": "2026-10-12T14:32:45.497582Z",
+            "start_date": "2026-10-27T06:26:29.495420Z",
+            "end_date": "2026-10-27T06:26:29.495420Z",
             "duration": 0.0,
             "state": null,
             "try_number": 0,
@@ -610,12 +626,12 @@
             "trigger": null,
             "triggerer_job": null,
             "dag_version": {
-              "id": "01a13087-9548-7b6c-95f5-1f63a7fe8864",
+              "id": "01a17c09-ce26-7cef-a93c-b7793c5513ec",
               "version_number": 1,
               "dag_id": "triage_live_test",
               "bundle_name": "dags-folder",
               "bundle_version": null,
-              "created_at": "2026-10-12T14:32:34.376711Z",
+              "created_at": "2026-10-27T06:26:19.814529Z",
               "dag_display_name": "triage_live_test",
               "bundle_url": null
             }
@@ -629,22 +645,22 @@
       "dry_run_listing": {
         "task_instances": [
           {
-            "id": "01a13087-95b8-77a5-887e-2c70aac81053",
+            "id": "01a17c09-d0b1-7000-87c1-169e58ec5bdf",
             "task_id": "load",
             "dag_id": "triage_live_test",
             "dag_run_id": "scheduled__2026-01-01T00:00:00+00:00",
             "map_index": -1,
             "logical_date": "2026-01-01T00:00:00Z",
             "run_after": "2026-01-01T00:00:00Z",
-            "start_date": "2026-10-12T14:32:44.525785Z",
-            "end_date": "2026-10-12T14:32:44.630698Z",
-            "duration": 0.105,
+            "start_date": "2026-10-27T06:26:28.436368Z",
+            "end_date": "2026-10-27T06:26:28.552898Z",
+            "duration": 0.117,
             "state": "failed",
             "try_number": 1,
             "max_tries": 0,
             "task_display_name": "load",
             "dag_display_name": "triage_live_test",
-            "hostname": "29fdbaba3804",
+            "hostname": "1e77fae8a781",
             "unixname": "airflow",
             "pool": "default_pool",
             "pool_slots": 1,
@@ -652,9 +668,9 @@
             "priority_weight": 2,
             "operator": "PythonOperator",
             "operator_name": "PythonOperator",
-            "queued_when": "2026-10-12T14:32:44.388407Z",
-            "scheduled_when": "2026-10-12T14:32:44.376553Z",
-            "pid": 146,
+            "queued_when": "2026-10-27T06:26:28.312977Z",
+            "scheduled_when": "2026-10-27T06:26:28.277083Z",
+            "pid": 143,
             "executor": null,
             "executor_config": "{}",
             "note": null,
@@ -667,26 +683,26 @@
             "trigger": null,
             "triggerer_job": null,
             "dag_version": {
-              "id": "01a13087-9548-7b6c-95f5-1f63a7fe8864",
+              "id": "01a17c09-ce26-7cef-a93c-b7793c5513ec",
               "version_number": 1,
               "dag_id": "triage_live_test",
               "bundle_name": "dags-folder",
               "bundle_version": null,
-              "created_at": "2026-10-12T14:32:34.376711Z",
+              "created_at": "2026-10-27T06:26:19.814529Z",
               "dag_display_name": "triage_live_test",
               "bundle_url": null
             }
           },
           {
-            "id": "01a13087-95b9-739e-a0cc-6c7ed4ca45d8",
+            "id": "01a17c09-d0b2-78d0-9975-8ceccb4a5267",
             "task_id": "publish",
             "dag_id": "triage_live_test",
             "dag_run_id": "scheduled__2026-01-01T00:00:00+00:00",
             "map_index": -1,
             "logical_date": "2026-01-01T00:00:00Z",
             "run_after": "2026-01-01T00:00:00Z",
-            "start_date": "2026-10-12T14:32:45.497582Z",
-            "end_date": "2026-10-12T14:32:45.497582Z",
+            "start_date": "2026-10-27T06:26:29.495420Z",
+            "end_date": "2026-10-27T06:26:29.495420Z",
             "duration": 0.0,
             "state": "upstream_failed",
             "try_number": 0,
@@ -712,12 +728,12 @@
             "trigger": null,
             "triggerer_job": null,
             "dag_version": {
-              "id": "01a13087-9548-7b6c-95f5-1f63a7fe8864",
+              "id": "01a17c09-ce26-7cef-a93c-b7793c5513ec",
               "version_number": 1,
               "dag_id": "triage_live_test",
               "bundle_name": "dags-folder",
               "bundle_version": null,
-              "created_at": "2026-10-12T14:32:34.376711Z",
+              "created_at": "2026-10-27T06:26:19.814529Z",
               "dag_display_name": "triage_live_test",
               "bundle_url": null
             }

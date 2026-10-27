@@ -370,12 +370,15 @@ def agent_pass(report: Report, ops: AirflowOps, agent: Agent, run_id: str) -> di
     mode = agent.mode
     agent.start()
     report.step(f"{mode}: agent API started", container=agent.name)
-    admin_password = secrets.token_urlsafe(24)
+    admin_password, approver_password = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
     agent.principal("live-engineer", "ENGINEER")
     agent.principal("live-admin", "ADMIN", password=admin_password)
+    # SPEC L5: only a listed HUMAN APPROVER approves; the ADMIN role never does
+    agent.principal("live-approver", "APPROVER", password=approver_password)
     engineer = agent.tokens["live-engineer"]
     admin = agent.login("live-admin", admin_password)  # a real password sign-in -> session token
-    report.step(f"{mode}: principals created; live-admin signed in with a password")
+    approver = agent.login("live-approver", approver_password)
+    report.step(f"{mode}: principals created; live-admin and live-approver signed in with a password")
 
     read_creds = ({"username": None, "password": None, "token": "env:KIT_READ_TOKEN"} if agent.airflow_tokens
                   else {"username": "env:KIT_READ_USERNAME", "password": "env:KIT_READ_PASSWORD", "token": None})
@@ -398,7 +401,7 @@ def agent_pass(report: Report, ops: AirflowOps, agent: Agent, run_id: str) -> di
                json={"pipeline_id": DAG_ID, "answers": ANSWERS})
     agent.call("PUT", f"/airflow-connections/{cid}/write-credentials", admin, json=write_creds)
     registration = agent.call("GET", f"/pipelines/{DAG_ID}", engineer)
-    registration.update(healing_enabled=True, allowed_actions=["RETRY_FAILED_TASK"], approver_ids=["live-admin"])
+    registration.update(healing_enabled=True, allowed_actions=["RETRY_FAILED_TASK"], approver_ids=["live-approver"])
     agent.call("POST", "/pipelines/register", admin, json=registration)
     report.step(f"{mode}: pipeline imported via Connect Airflow; admin granted write access and enabled healing")
 
@@ -414,7 +417,7 @@ def agent_pass(report: Report, ops: AirflowOps, agent: Agent, run_id: str) -> di
     report.check(f"{mode}: diagnosis is AUTOMATABLE with SAFE rerun safety (scripted MOCK LLM)",
                  rep["remediation_class"] == "AUTOMATABLE" and rep["rerun_safety"] == "SAFE"
                  and rep["llm_mode"] == "MOCK", diagnosis)
-    solution = agent.call("GET", f"/incidents/{incident}/solution", admin)
+    solution = agent.call("GET", f"/incidents/{incident}/solution", approver)  # the approver sees Accept & fix
     view, plan = solution["plan"], solution["plan"]["plan"]
     approved_set = sorted((t["task_id"], t.get("map_index"), t["try_number"]) for t in plan["task_instances_to_clear"])
     report.step(f"{mode}: plan", action=plan["action_type"], scope=plan["recovery_scope"], tasks=approved_set,
@@ -424,8 +427,8 @@ def agent_pass(report: Report, ops: AirflowOps, agent: Agent, run_id: str) -> di
     seq_before = len(recorded())
     body = {"plan_version": plan["plan_version"], "displayed_plan_hash": view["server_plan_hash"],
             "conditions_acknowledged": [c["condition_id"] for c in plan["conditions"]]}
-    approval = agent.call("POST", solution["card"]["primary_action"]["endpoint"], admin, json=body)
-    report.step(f"{mode}: approved by live-admin (password session)", decided_by=approval.get("decided_by"))
+    approval = agent.call("POST", solution["card"]["primary_action"]["endpoint"], approver, json=body)
+    report.step(f"{mode}: approved by live-approver (password session)", decided_by=approval.get("decided_by"))
 
     def settled() -> dict[str, Any] | None:
         progress = agent.call("GET", f"/incidents/{incident}/progress", engineer)
@@ -449,6 +452,18 @@ def agent_pass(report: Report, ops: AirflowOps, agent: Agent, run_id: str) -> di
 
 def recorded() -> list[dict[str, Any]]:
     return httpx.get(f"{RECORDER}/_recorder/log", timeout=10).json()
+
+
+FINISHED = frozenset({"success", "failed", "upstream_failed", "skipped", "removed"})
+
+
+def quiet(ops: "AirflowOps") -> dict[str, dict] | None:
+    """Every task instance of every live-test DAG, once each DAG has a run and all of them are finished; else None."""
+    tis = ops.all_task_instances()
+    dags_with_runs = {key.split("/", 1)[0] for key in tis}
+    if set(ALL_DAGS) - dags_with_runs:
+        return None
+    return tis if all((ti or {}).get("state") in FINISHED for ti in tis.values()) else None
 
 
 def changed(before: dict[str, dict], after: dict[str, dict]) -> dict[str, tuple]:
@@ -1038,6 +1053,11 @@ def main(argv: list[str] | None = None) -> int:
             report.check("probe task started after load failed (valid cause-cleared evidence)",
                          probe_ti["start_date"] > tis["load"]["end_date"],
                          {"load_failed_at": tis["load"]["end_date"], "probe_started_at": probe_ti["start_date"]})
+            # The other DAGs in the folder (the rehearsal's scenarios) run on their own too. The "nothing else
+            # changed" checks compare snapshots, so the baseline must be quiet: every task instance finished.
+            settled_tis = wait_for("every live-test DAG to finish its run", lambda: quiet(ops), 600, interval=5)
+            report.step("every live-test DAG finished its run before the agent started",
+                        task_instances=len(settled_tis))
             pause(args.pause, failed_dag_message(target, container, run_id))
         start_recorder(network, report)
 

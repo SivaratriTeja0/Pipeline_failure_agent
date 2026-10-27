@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Least-privilege users for the agent (run inside the live-test Airflow container).
-#   triage_reader : Viewer role         -> AIRFLOW_READ_*  (GET only)
-#   triage_writer : TriageClear role    -> AIRFLOW_WRITE_* (clear task instances only)
+#   triage_reader : Viewer role         -> the connection's read credentials  (GET only)
+#   triage_writer : TriageClear role    -> the connection's write credentials (clear task instances only)
 # Passwords come from the environment of this shell; nothing is hard-coded.
 set -euo pipefail
 : "${TRIAGE_READER_PASSWORD:?set TRIAGE_READER_PASSWORD}"
