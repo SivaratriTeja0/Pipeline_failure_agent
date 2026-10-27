@@ -16,7 +16,7 @@ from tests.api_helpers import build_api
 from tests.log_capture import json_logs  # noqa: F401 - a fixture, used by name
 
 E = AuditEventType
-CLI_PASSWORD = "operator-typed-passphrase-7"
+CLI_PASSWORD = "test-only-operator-passphrase-7"
 
 
 def events(api, principal_id, kind=None):
@@ -202,9 +202,9 @@ def test_one_time_password_allows_only_change_password_until_changed():
         refused = api.client.request(method, path, headers=bearer(session))
         assert refused.status_code == 403 and "change your password" in refused.json()["detail"], (path, refused.text)
     changed = api.client.post("/auth/password", headers=bearer(session),
-                              json={"current_password": one_time, "new_password": "dora-chosen-passphrase"})
+                              json={"current_password": one_time, "new_password": "dora-test-only-passphrase"})
     assert changed.status_code == 200, changed.text
-    again = sign_in(api, "dora", "dora-chosen-passphrase")
+    again = sign_in(api, "dora", "dora-test-only-passphrase")
     assert again.json()["must_change_password"] is False
     assert api.client.get("/me", headers=bearer(again.json()["token"])).status_code == 200
 
