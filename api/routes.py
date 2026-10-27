@@ -1162,21 +1162,22 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
             return c.connections.test_write_access(connection_id, principal).model_dump()
 
     @app.get("/airflow-connections/{connection_id}/dags")
-    def connection_dags(connection_id: str, principal: Principal = reader) -> dict[str, Any]:
+    def connection_dags(connection_id: str, limit: int = Query(20, ge=1, le=50), offset: int = Query(0, ge=0),
+                        refresh: bool = False, principal: Principal = reader) -> dict[str, Any]:
+        """One page of the DAGs the read account can see (cached for a minute; refresh=true reads Airflow again)."""
         try:
-            dags = c.connections.dags(connection_id)
+            listing = c.connections.dags(connection_id, limit=limit, offset=offset, refresh=refresh)
         except AdapterError as exc:
             raise HTTPException(502, "Airflow could not be read: " + plain_read_failure(
                 exc, "dags", c.connections.view(connection_id).api_version) + ".") from exc
-        return {"connection": c.connections.view(connection_id).model_dump(mode="json"), "dags": dags,
+        return {"connection": c.connections.view(connection_id).model_dump(mode="json"), **listing,
                 "questions": QUESTION_HELP, "marker_tip": MARKER_TIP}
 
     @app.post("/airflow-connections/{connection_id}/pipelines", status_code=201)
     def onboard_pipeline(connection_id: str, body: OnboardRequest, principal: Principal = engineer) -> dict[str, Any]:
         view = c.connections.view(connection_id)
         try:
-            dag = next((d for d in c.connections.runtime(connection_id).adapter.list_pipelines()
-                        if d["pipeline_id"] == body.pipeline_id), None)
+            dag = c.connections.runtime(connection_id).adapter.pipeline(body.pipeline_id)  # that DAG only
         except AdapterError as exc:
             raise HTTPException(502, "Airflow could not be read: " + plain_read_failure(
                 exc, "dags", c.connections.view(connection_id).api_version) + ".") from exc

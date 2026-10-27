@@ -64,6 +64,10 @@ if TYPE_CHECKING:
 _log = get_logger(__name__)
 READ, WRITE = CredentialPurpose.READ, CredentialPurpose.WRITE
 FAKE_BASE_URL = "http://fake-airflow"
+# Connect Airflow's DAG list: at most this many DAGs are listed, and the list and each DAG's tasks are reused for
+# this long (per connection and credential version, on the server clock) before Airflow is read again
+DAG_LIST_CAP = 1000
+DAG_CACHE_TTL = timedelta(seconds=60)
 SUPPORTED_VERSIONS = ("v1", "v2")  # v1: Airflow 2.x (basic auth or token); v2: Airflow 3.x (token only)
 
 
@@ -196,6 +200,9 @@ class ConnectionManager:
                                           per_host=s.connect_checks_per_host_per_hour,
                                           per_server=s.connect_checks_per_hour, clock=container.clock)
         self._monotonic: Callable[[], float] = time.monotonic  # the check's deadline; tests inject a clock
+        # (connection, credential version, "*" for the DAG list or a dag_id for its tasks) -> (read at, value)
+        self._dag_cache: dict[tuple[str, int, str], tuple[datetime, Any]] = {}
+        self._dag_cache_lock = threading.Lock()
 
     # ------------------------------------------------------------------ helpers
 
@@ -672,14 +679,39 @@ class ConnectionManager:
 
     # ------------------------------------------------------------------ discovery + failed runs
 
-    def dags(self, connection_id: str) -> list[dict[str, Any]]:
+    def dags(self, connection_id: str, *, limit: int = 20, offset: int = 0, refresh: bool = False) -> dict[str, Any]:
+        """One page of the DAGs this connection's read account can see, each with its task ids. The list (up to
+        DAG_LIST_CAP) and each DAG's tasks are cached per connection and credential version for DAG_CACHE_TTL on
+        the server clock; tasks are read only for the DAGs on the page. GET only. Raises AdapterError."""
+        adapter = self.runtime(connection_id).adapter
+        version = self.repo.credential_state(connection_id).credential_version
+        now = self._c.clock()
+        key = (connection_id, version)
+        with self._dag_cache_lock:
+            if refresh:
+                self._dag_cache = {k: v for k, v in self._dag_cache.items() if k[:2] != key}
+            cached = self._dag_cache.get(key + ("*",))
+            if cached is None or now - cached[0] >= DAG_CACHE_TTL:
+                summaries, skipped, truncated = adapter.list_dag_summaries(cap=DAG_LIST_CAP)
+                cached = (now, (summaries, skipped, truncated))
+                self._dag_cache = {k: v for k, v in self._dag_cache.items() if k[:2] != key}  # tasks too: re-read
+                self._dag_cache[key + ("*",)] = cached
+            summaries, skipped, truncated = cached[1]
         registered = {p.pipeline_id: p for p in self._c.repo.list_pipelines()}
         out = []
-        for dag in self.runtime(connection_id).adapter.list_pipelines():
+        for dag in summaries[offset: offset + limit]:
+            with self._dag_cache_lock:
+                tasks = self._dag_cache.get(key + (dag["pipeline_id"],))
+            if tasks is None or now - tasks[0] >= DAG_CACHE_TTL:
+                tasks = (now, adapter.dag_task_ids(dag["pipeline_id"]))
+                with self._dag_cache_lock:
+                    self._dag_cache[key + (dag["pipeline_id"],)] = tasks
             reg = registered.get(dag["pipeline_id"])
-            out.append({**dag, "registered": reg is not None and reg.connection_id == connection_id,
+            out.append({**dag, "task_ids": tasks[1],
+                        "registered": reg is not None and reg.connection_id == connection_id,
                         "registered_elsewhere": reg is not None and reg.connection_id != connection_id})
-        return out
+        return {"dags": out, "total": len(summaries), "skipped": skipped, "truncated": truncated,
+                "limit": limit, "offset": offset}
 
     def _latest(self, incident_ids: list[str]) -> tuple[str | None, str | None, bool, str]:
         """The newest incident for a failed run (following superseded_by), its state, whether an explicit re-triage

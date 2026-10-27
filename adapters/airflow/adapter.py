@@ -18,7 +18,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
-from adapters.airflow.client import AirflowReadClient
+from adapters.airflow.client import AirflowNotFoundError, AirflowReadClient
 from adapters.airflow.schemas import AirflowTask, AirflowTaskInstance
 from adapters.base.evidence import DEMO_LABEL, build_evidence
 from adapters.base.interfaces import AdapterError, PipelineAdapter
@@ -293,16 +293,41 @@ class AirflowAdapter(PipelineAdapter):
                 "logical_date": run.logical_date.isoformat() if run.logical_date else None,
                 "source": "diagnose"}
 
-    def list_pipelines(self, limit: int = 100) -> list[dict[str, Any]]:
-        """DAGs visible to the read credentials, each with its task ids (GET only). Raises AdapterError."""
+    def list_dag_summaries(self, cap: int = 1000) -> tuple[list[dict[str, Any]], int, bool]:
+        """The active DAGs visible to the read credentials, without their tasks, read in pages of 100 (GET only):
+        (DAGs whose id passes the pattern, how many of the first ``cap`` failed it, whether Airflow has more than
+        ``cap``). Raises AdapterError."""
         out: list[dict[str, Any]] = []
-        for dag in self._client.list_dags(limit=limit).dags:
-            if not PIPELINE_ID_RE.match(dag.dag_id):
-                continue
-            tasks = [t.task_id for t in self._client.get_tasks(dag.dag_id) if TASK_ID_RE.match(t.task_id)]
-            out.append({"pipeline_id": dag.dag_id, "is_paused": dag.is_paused, "owners": dag.owners,
-                        "has_import_errors": dag.has_import_errors, "task_ids": tasks})
-        return out
+        skipped, offset, total = 0, 0, None
+        while offset < cap and (total is None or offset < total):
+            batch = self._client.list_dags(limit=min(100, cap - offset), offset=offset)
+            total = batch.total_entries
+            if not batch.dags:
+                break
+            for dag in batch.dags:
+                if PIPELINE_ID_RE.match(dag.dag_id):
+                    out.append({"pipeline_id": dag.dag_id, "is_paused": dag.is_paused, "owners": dag.owners,
+                                "has_import_errors": dag.has_import_errors})
+                else:
+                    skipped += 1
+            offset += len(batch.dags)
+        return out, skipped, (total or 0) > cap
+
+    def dag_task_ids(self, dag_id: str) -> list[str]:
+        """One DAG's task ids whose id passes the pattern (GET only). Raises AdapterError."""
+        return [t.task_id for t in self._client.get_tasks(dag_id) if TASK_ID_RE.match(t.task_id)]
+
+    def pipeline(self, dag_id: str) -> dict[str, Any] | None:
+        """One DAG with its task ids, or None when the read credentials cannot see it (GET only). Raises
+        AdapterError for any other failure."""
+        if not PIPELINE_ID_RE.match(dag_id):
+            return None
+        try:
+            dag = self._client.get_dag(dag_id)
+        except AirflowNotFoundError:
+            return None
+        return {"pipeline_id": dag.dag_id, "is_paused": dag.is_paused, "owners": dag.owners,
+                "has_import_errors": dag.has_import_errors, "task_ids": self.dag_task_ids(dag.dag_id)}
 
     def _later_runs_of_task(self, req: ReadRequest, failed_ti: AirflowTaskInstance
                             ) -> tuple[EvidenceItem | None, dict[str, Any] | None]:

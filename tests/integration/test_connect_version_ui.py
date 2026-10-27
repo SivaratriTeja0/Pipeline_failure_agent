@@ -77,3 +77,30 @@ def test_after_detection_failed_the_form_asks_and_sends_the_choice(server, bodie
     assert bodies[-1]["api_version"] == "v1"
     assert any("Connected Chosen" in s.value for s in at.success)
     assert "connect_choose_version" not in at.session_state  # asked once, then forgotten
+
+
+def test_the_import_card_pages_the_dag_list_and_refresh_reads_airflow_again(server, monkeypatch):
+    seen: list[str] = []
+    original = httpx.Client.send
+
+    def record(self, request, *args, **kwargs):
+        if request.url.path.endswith("/dags"):
+            seen.append(str(request.url.query, "ascii") if isinstance(request.url.query, bytes)
+                        else str(request.url.query))
+        return original(self, request, *args, **kwargs)
+    engineer = {"X-Demo-Principal": "demo-engineer"}
+    if not httpx.get(f"{server}/airflow-connections", headers=engineer).json():  # independent of the tests above
+        assert httpx.post(f"{server}/airflow-connections", headers=engineer, timeout=30, json={
+            "name": "Pager", "base_url": "http://fake-airflow", "environment": "development",
+            "username": "env:UI_TEST_AIRFLOW_USERNAME", "password": "env:UI_TEST_AIRFLOW_PASSWORD"}).status_code == 201
+    monkeypatch.setattr(httpx.Client, "send", record)
+    at = app_for(server, "Connect Airflow")
+    assert not at.exception, [e.value for e in at.exception]
+    assert any(c.value.startswith("DAGs 1–") for c in at.caption)
+    assert next(b for b in at.button if b.label == "Next").disabled is True  # the fake has fewer than 20 DAGs
+    assert next(b for b in at.button if b.label == "Previous").disabled is True
+    assert seen and all("limit=20" in q and "offset=0" in q and "refresh" not in q for q in seen)
+    seen.clear()
+    next(b for b in at.button if b.label == "Refresh").click()
+    at.run()
+    assert any("refresh=true" in q for q in seen)

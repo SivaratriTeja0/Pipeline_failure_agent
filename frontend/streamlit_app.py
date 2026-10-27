@@ -1193,6 +1193,7 @@ def _saved_then_redraw(message: str, write_check: dict[str, Any] | None = None,
     st.rerun()
 
 
+DAG_PAGE = 20  # DAGs per page on Connect Airflow's import card (the API caps a page at 50)
 AIRFLOW_VERSIONS = {"Airflow 2": "v1", "Airflow 3": "v2"}  # the REST API version each one serves
 
 
@@ -1312,9 +1313,32 @@ def page_connect(api: TriageApi) -> None:
     with ui.card("conn-import"):
         ui.section("Import pipelines", "playlist_add", "only what the agent cannot read from Airflow is asked")
         conn = _connection_picker(conns, "import-conn")
-        data = call(api.get, f"/airflow-connections/{conn['connection_id']}/dags") if conn else None
+        if not conn:
+            return
+        offset_key, refresh_key = f"dag-offset-{conn['connection_id']}", f"dag-refresh-{conn['connection_id']}"
+        offset = st.session_state.get(offset_key, 0)
+        refresh = st.session_state.pop(refresh_key, False)
+        data = call(lambda: api.get(f"/airflow-connections/{conn['connection_id']}/dags", limit=DAG_PAGE,
+                                    offset=offset, **({"refresh": "true"} if refresh else {})))
         if not data:
             return
+        total, shown = data.get("total", 0), len(data.get("dags", []))
+        nav = st.columns([3, 1, 1, 1], vertical_alignment="center")
+        nav[0].caption(f"DAGs {offset + 1}–{offset + shown} of {total}" if shown else f"No DAGs on this page "
+                       f"({total} in all)")
+        nav[1].button("Previous", key=f"dag-prev-{conn['connection_id']}", disabled=offset == 0,
+                      on_click=lambda: st.session_state.update({offset_key: max(0, offset - DAG_PAGE)}))
+        nav[2].button("Next", key=f"dag-next-{conn['connection_id']}", disabled=offset + DAG_PAGE >= total,
+                      on_click=lambda: st.session_state.update({offset_key: offset + DAG_PAGE}))
+        nav[3].button("Refresh", key=f"dag-refresh-btn-{conn['connection_id']}", icon=":material/refresh:",
+                      help="The list is reused for a minute; this reads Airflow again.",
+                      on_click=lambda: st.session_state.update({refresh_key: True}))
+        if data.get("skipped"):
+            st.caption(f"{data['skipped']} DAG id(s) are not shown: they contain characters the agent does not "
+                       "accept in an id.")
+        if data.get("truncated"):
+            st.warning(f"Only the first {total} DAGs are listed. Import the ones you need from these, or ask the "
+                       "person who runs this agent.", icon=":material/warning:")
         help_text = data.get("questions", {})
         if data.get("marker_tip"):
             st.info(data["marker_tip"], icon=":material/edit_note:")

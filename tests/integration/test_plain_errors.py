@@ -138,6 +138,7 @@ def test_reading_a_connection_answers_with_a_fixed_plain_reason(path):
             lambda r: httpx.Response(401, json={"detail": "secret body text"})))
     api.container.connections._http = http
     api.container.connections._runtimes.clear()
+    api.container.connections._dag_cache.clear()  # setup listed the built-in fake's DAGs; this is another Airflow
     response = api.get(f"/airflow-connections/{cid}/{path}")
     reason = "Airflow did not accept these credentials (401): check the username and password, or the token"
     if path == "dags":

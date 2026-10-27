@@ -781,7 +781,11 @@ Write credentials are separate and optional, and only a HUMAN ADMIN can set, rep
 - Redirects are never followed, requests to any other host are refused, and timeouts and a response-size cap always
   apply.
 
-**2. Onboarding.** The agent lists the DAGs (`GET /airflow-connections/{id}/dags`) and reads each task list. Ravi
+**2. Onboarding.** The agent lists the DAGs (`GET /airflow-connections/{id}/dags?limit=20&offset=0`), a page at a
+time with the total, and reads the task list only for the DAGs on that page. The list (up to 1,000 DAGs, read from
+Airflow 100 at a time) and each DAG's tasks are reused for a minute per connection and credential version;
+`refresh=true` (the **Refresh** button) reads Airflow again. DAG ids the agent does not accept are counted, not
+dropped silently, and a list cut at 1,000 says so. Importing one pipeline reads only that DAG and its tasks. Ravi
 answers, per task, only what Airflow cannot tell it:
 - how the task writes (append, overwrite, upsert, merge or none);
 - whether it is safe to repeat;
