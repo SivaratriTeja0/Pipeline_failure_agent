@@ -678,8 +678,9 @@ def page_pipelines(api: TriageApi) -> None:
                        "account_tree")
     action.button("Register pipeline", icon=":material/add:", type="primary", width="stretch",
                   on_click=go_to, args=("Register Pipeline",))
-    st.caption("Healing runs only when all three switches are on: the global HEALING_ENABLED, the pipeline's own "
-               "healing_enabled flag, and HEALING_EXECUTION_MODE=LIVE. Every action still needs human approval.")
+    st.caption("Healing runs only when the global HEALING_ENABLED, the pipeline's own healing switch and "
+               "HEALING_EXECUTION_MODE=LIVE are all on and, in LIVE, the pipeline's Airflow connection has verified "
+               "write access. Every action still needs approval from a listed approver.")
     pipelines = call(api.get, "/pipelines") or []
     if not pipelines:
         with ui.card("no-pipelines"):
@@ -1505,8 +1506,9 @@ def accept_dialog(api: TriageApi, solution: dict[str, Any]) -> None:
     st.info(solution["card"]["what_happens_if_accepted"], icon=":material/info:")
     healing_off = solution.get("healing_off_reasons") or []
     if healing_off:
-        st.warning("Healing is turned off (" + "; ".join(healing_off) + "). Your approval will be recorded, but the "
-                   "plan will be blocked and nothing in Airflow changes.", icon=":material/block:")
+        # SPEC L5: approval is refused while policy would block the plan; nothing is recorded
+        st.warning("Approval is refused while healing is off (" + "; ".join(healing_off) + "). Nothing is recorded "
+                   "and nothing in Airflow changes.", icon=":material/block:")
     elif solution.get("dry_run"):
         st.warning("DRY_RUN: the agent will only record what it would have cleared. Nothing in Airflow changes.")
     acknowledged = [c["condition_id"] for c in plan["conditions"]

@@ -25,7 +25,8 @@ COPY tools ./tools
 # UI theme and toolbarMode=viewer (Streamlit reads .streamlit/config.toml from the working directory).
 COPY .streamlit/config.toml ./.streamlit/config.toml
 
-# evaluation/results is excluded from the image (.dockerignore); the UI's Evaluation page writes latest.json there.
+# evaluation/results is excluded from the image (.dockerignore); the maintainer's offline evaluation
+# (python -m evaluation.evaluator) writes latest.json there. The UI never does (SPEC Part S).
 RUN useradd --create-home --uid 10001 triage && mkdir -p /data /app/evaluation/results \
     && chown triage /data /app/evaluation/results
 USER triage
