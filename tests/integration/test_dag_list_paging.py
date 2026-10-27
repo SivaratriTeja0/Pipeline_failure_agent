@@ -14,7 +14,7 @@ import re
 import httpx
 import pytest
 
-from tests.integration.test_guided_fix import guided_api
+from tests.integration.test_guided_fix import GUIDED_READER, guided_api
 
 ANSWERS = {"writes": "upsert", "repeat_safe": "yes", "state": "none", "overlap": "not_allowed"}
 
@@ -117,7 +117,8 @@ def test_new_read_credentials_do_not_use_the_old_cache():
     page(api, cid, limit=10)
     lists = len(list_reads(seen))
     replaced = api.client.put(f"/airflow-connections/{cid}/read-credentials", headers=api.h("human-engineer"),
-                              json={"username": "ravi-reader-3", "password": "another-password-1", "token": None})
+                              json={"username": "ravi-reader-3", "token": None,  # fake test data
+                                    "password": GUIDED_READER["password"] + "-rotated"})
     assert replaced.status_code == 200, replaced.text
     page(api, cid, limit=10)
     assert len(list_reads(seen)) == lists + 1  # a new credential version: read again with the new account
