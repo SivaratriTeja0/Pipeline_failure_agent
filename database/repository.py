@@ -39,6 +39,7 @@ from core.remediation.audit import AuditStore
 from database.schema import has_tables, initialise_new
 from database.models import (
     PrincipalGrantRow,
+    PasswordMustChangeRow,
     AirflowConnectionCredentialRow,
     AirflowConnectionRow,
     AirflowConnectionWebRow,
@@ -69,6 +70,7 @@ from security.auth import (
     StoredCredential,
     StoredPrincipal,
     StoredSession,
+    unusable_token_hash,
 )
 
 HALTED_FLAG = "healing_halted"
@@ -480,6 +482,8 @@ class SqlPrincipalStore(PrincipalStore):
                 row.roles = sorted(r.value for r in roles)
             if disabled is not None:
                 row.disabled = disabled
+            if disabled:  # SPEC Part O: the token dies with the disable; re-enabling never revives it
+                row.token_hash = unusable_token_hash()
 
     def ids(self) -> list[str]:  # defined before list(), which would shadow the builtin in this class body
         with self._db.session() as s:
@@ -503,7 +507,8 @@ class SqlCredentialStore(CredentialStore):
                 return None
             return StoredCredential(principal_id=row.principal_id, password_hash=row.password_hash,
                                     failed_attempts=row.failed_attempts,
-                                    locked_until=datetime.fromisoformat(row.locked_until) if row.locked_until else None)
+                                    locked_until=datetime.fromisoformat(row.locked_until) if row.locked_until else None,
+                                    must_change=s.get(PasswordMustChangeRow, principal_id) is not None)
 
     def save_credential(self, credential: StoredCredential) -> None:
         with self._db.session() as s:
@@ -512,6 +517,11 @@ class SqlCredentialStore(CredentialStore):
             row.failed_attempts = credential.failed_attempts
             row.locked_until = _iso(credential.locked_until) if credential.locked_until else None
             s.add(row)
+            mark = s.get(PasswordMustChangeRow, credential.principal_id)
+            if credential.must_change and mark is None:
+                s.add(PasswordMustChangeRow(principal_id=credential.principal_id, set_at=_iso(utcnow())))
+            elif not credential.must_change and mark is not None:
+                s.delete(mark)
 
     def add_session(self, session: StoredSession) -> None:
         with self._db.session() as s:

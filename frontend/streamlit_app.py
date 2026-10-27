@@ -26,7 +26,8 @@ from status_view import DRY_RUN_HINT, resolved_count, split_attention  # noqa: E
 from glossary import GLOSSARY, SIDEBAR_ORDER, explain  # noqa: E402
 
 PAGES = ["Overview", "Connect Airflow", "Failed Runs", "Pipelines", "Register Pipeline", "Incident Details",
-         "Approvals Queue", "Evidence Explorer", "Audit Log", "Reports", "Diagnosis Quality", "Settings", "Run Triage"]
+         "Approvals Queue", "Evidence Explorer", "Audit Log", "Reports", "Diagnosis Quality", "Settings", "Users",
+         "Run Triage"]
 # How a page is named in the sidebar. Run Triage (a raw failure payload) is the advanced route: for Airflow, the way
 # in is Connect Airflow, then Failed Runs. Its key stays "Run Triage" so links (?page=Run+Triage) keep working.
 PAGE_LABELS = {"Run Triage": "Advanced: paste a failure"}
@@ -46,7 +47,7 @@ def client() -> TriageApi:
 
 
 def sign_out_locally(notice: str | None = None) -> None:
-    for key in ("token", "me", "session_expires_at"):
+    for key in ("token", "me", "session_expires_at", "must_change_password"):
         st.session_state.pop(key, None)
     if notice:
         st.session_state["auth_notice"] = notice
@@ -136,7 +137,8 @@ BRAND = "#F15A22"  # Feuji orange
 LOGO_FILES = [Path(__file__).resolve().parent / "assets" / name for name in ("logo.png", "logo.svg")]
 PAGE_ICONS = {"Overview": "home", "Connect Airflow": "link", "Failed Runs": "running_with_errors", "Pipelines": "database", "Register Pipeline": "add", "Run Triage": "play_arrow",
               "Incident Details": "description", "Approvals Queue": "task_alt", "Evidence Explorer": "search",
-              "Audit Log": "schedule", "Reports": "bar_chart", "Diagnosis Quality": "rate_review", "Settings": "settings"}
+              "Audit Log": "schedule", "Reports": "bar_chart", "Diagnosis Quality": "rate_review", "Settings": "settings",
+              "Users": "group"}
 
 _SIDEBAR_CSS = """<style>
 section[data-testid="stSidebar"]{background:#fff;
@@ -374,7 +376,8 @@ def _password_sign_in(username: str, password: str) -> None:
     except Exception as exc:
         st.error(unreachable_text(exc))
         return
-    st.session_state.update(token=result["token"], me=result["principal"], session_expires_at=result["expires_at"])
+    st.session_state.update(token=result["token"], me=result["principal"], session_expires_at=result["expires_at"],
+                            must_change_password=bool(result.get("must_change_password")))
     st.rerun()
 
 
@@ -418,7 +421,8 @@ def page_login(health: dict[str, Any]) -> None:
                 st.session_state["show_forgot"] = not st.session_state.get("show_forgot", False)
             if st.session_state.get("show_forgot"):
                 st.info("Passwords are stored only as one-way hashes, so they cannot be recovered. Ask an "
-                        "administrator to set a new one: `python -m api.cli set-password --id <your username>`.")
+                        "administrator to reset yours on the Users page: you get a one-time password, which you "
+                        "change when you sign in.")
             if submitted:
                 _password_sign_in(username, password)
             st.markdown('<div class="tr-or">Or</div>', unsafe_allow_html=True)
@@ -2154,11 +2158,95 @@ def page_settings(api: TriageApi) -> None:
                 st.error(f"Healing halted; blocked plans: {result['blocked_plans']}")
 
 
+ROLE_CHOICES = ["VIEWER", "ENGINEER", "APPROVER", "ADMIN"]
+
+
+def _show_one_time(principal_id: str, one_time: str) -> None:
+    """The one-time password, in this render only: it is never kept in the session or shown again."""
+    st.success(f"One-time password for {principal_id}. It is shown now and never again: give it to the person "
+               "directly. They must change it when they first sign in.")
+    st.code(one_time, language=None)
+
+
+def page_users(api: TriageApi) -> None:
+    ui.page_header("Users", "Who can sign in, with which roles. HUMAN ADMIN only.", "group")
+    try:
+        listing = api.get("/principals")
+    except ApiError as exc:
+        if exc.status == 404:
+            st.info("Users are managed here only with token sign-in (AUTH_PROVIDER=token). DEMO MODE has fixed "
+                    "demo principals.")
+        elif exc.status == 403:
+            st.info("Only a HUMAN ADMIN manages users. Ask your administrator.")
+        else:
+            st.error(exc.describe(API_URL))
+        return
+    except Exception as exc:
+        st.error(unreachable_text(exc))
+        return
+    rows = listing["principals"]
+    with ui.card("users-list"):
+        ui.section("Principals", "group", f"{len(rows)} in total; none is ever deleted")
+        st.dataframe([{"principal": r["principal_id"], "type": r["principal_type"], "roles": ", ".join(r["roles"]),
+                       "enabled": r["enabled"], "created by": r["created_by"],
+                       "roles given by": ", ".join(f"{k}: {v}" for k, v in r["role_granted_by"].items())}
+                      for r in rows], width="stretch", hide_index=True)
+        st.caption("SERVICE principals (API tokens for automation) are created only by the operator with the CLI.")
+    with ui.card("users-create"):
+        ui.section("Add a person", "person_add", "gets a one-time password")
+        with st.form("create-user", border=False, clear_on_submit=True):
+            new_id = st.text_input("Username", placeholder="e.g. priya.sharma")
+            roles = st.multiselect("Roles", ROLE_CHOICES)
+            if st.form_submit_button("Create", type="primary") and new_id and roles:
+                created = call(api.post, "/principals", {"principal_id": new_id.strip(), "roles": roles})
+                if created:
+                    _show_one_time(created["principal_id"], created["one_time_password"])
+    if not rows:
+        return
+    with ui.card("users-change"):
+        ui.section("Change a person", "manage_accounts", "every change is audited")
+        target = st.selectbox("Principal", [r["principal_id"] for r in rows], key="users_target")
+        row = next(r for r in rows if r["principal_id"] == target)
+        me = (st.session_state.get("me") or {}).get("principal_id")
+        if target == me:
+            st.caption("You cannot change your own roles or disable yourself: another ADMIN must do it.")
+        new_roles = st.multiselect("Roles", ROLE_CHOICES, default=row["roles"], key=f"roles_{target}")
+        save, toggle, reset = st.columns(3)
+        if save.button("Save roles", disabled=target == me or not new_roles, width="stretch"):
+            if call(api.put, f"/principals/{target}/roles", {"roles": new_roles}):
+                st.success(f"Roles saved for {target}.")
+        action = "disable" if row["enabled"] else "enable"
+        if toggle.button(action.capitalize(), disabled=target == me, width="stretch"):
+            done = call(api.post, f"/principals/{target}/{action}", {})
+            if done:
+                st.success(done["note"])
+        if row["principal_type"] == "HUMAN" and reset.button("Reset password", width="stretch"):
+            done = call(api.post, f"/principals/{target}/reset-password", {})
+            if done:
+                _show_one_time(target, done["one_time_password"])
+
+
+def page_first_password() -> None:
+    """After signing in with a one-time password, nothing else is allowed until it is changed (SPEC Part O)."""
+    ui.page_header("Choose your password", "You signed in with a one-time password. Choose your own to continue.",
+                   "password")
+    with ui.card("first-password"):
+        with st.form("first-password-form", border=False, clear_on_submit=True):
+            current = st.text_input("One-time password", type="password")
+            new = st.text_input("New password (at least 12 characters)", type="password")
+            repeat = st.text_input("Repeat new password", type="password")
+            if st.form_submit_button("Set my password", type="primary"):
+                _change_password(current, new, repeat)
+    if st.button("Sign out", icon=":material/logout:"):
+        sign_out_locally("You have signed out.")
+        st.rerun()
+
+
 RENDERERS = {"Overview": page_overview, "Connect Airflow": page_connect, "Failed Runs": page_failed_runs,
              "Pipelines": page_pipelines, "Register Pipeline": page_register,
              "Run Triage": page_run_triage, "Incident Details": page_incident, "Approvals Queue": page_approvals,
              "Evidence Explorer": page_evidence, "Audit Log": page_audit, "Reports": page_reports,
-             "Diagnosis Quality": page_quality, "Settings": page_settings}
+             "Diagnosis Quality": page_quality, "Settings": page_settings, "Users": page_users}
 
 
 def main() -> None:
@@ -2176,6 +2264,9 @@ def main() -> None:
         page_login(health)
         return
     ui.inject_css()
+    if st.session_state.get("must_change_password"):
+        page_first_password()
+        return
     page = sidebar(health)
     banners(health)
     # On a page switch the page area is first replaced by an empty slot, which drops the previous page's cards at once;

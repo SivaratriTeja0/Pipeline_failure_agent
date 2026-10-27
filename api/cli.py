@@ -1,8 +1,10 @@
 """Administrative CLI for the TokenAuthProvider (spec L5).
 
+    python -m api.cli bootstrap-admin --id admin   (the first HUMAN ADMIN, only while none is enabled; prompts)
     python -m api.cli create-principal --id alice --type HUMAN --roles ENGINEER,APPROVER
     python -m api.cli list-principals
-    python -m api.cli disable-principal --id alice
+    python -m api.cli disable-principal --id alice      (ends its sessions and voids its token at once)
+    python -m api.cli enable-principal --id alice       (earlier sessions and tokens stay void)
     python -m api.cli set-roles --id alice --roles VIEWER
     python -m api.cli set-password --id alice          (prompts; HUMAN principals only, for UI sign-in)
     python -m api.cli export-labelled --out labelled.jsonl  (incidents engineers gave feedback on)
@@ -14,8 +16,10 @@ The bearer token is printed exactly once at creation; only its SHA-256 hash is s
 stored only as salted scrypt hashes; setting one ends that principal's existing sign-in sessions. Uses
 DATABASE_URL (default sqlite:///./triage.db).
 
-Every principal change (create, roles, disable, password) is written to the hash-chained audit log, by
-"operator (CLI)", naming the principal and the change and never the password or token (SPEC A8, I25).
+Every principal change (create, roles, disable, enable, password) is written to the hash-chained audit log, by
+"operator (CLI)", naming the principal and the change and never the password or token (SPEC A8, I25). The last
+enabled HUMAN ADMIN cannot be disabled or lose ADMIN (SPEC Part O). Passwords are typed at a prompt (twice) or read
+from stdin; they are never a command-line argument or an environment variable.
 """
 
 import argparse
@@ -36,6 +40,7 @@ from database.transfer import TransferError, copy_database, table_counts
 from evaluation.feedback import LABELS
 from security.secret_store import SecretStore
 from security.auth import OPERATOR_CLI, PasswordLogin, PasswordPolicyError, create_principal
+from security.user_admin import UserAdmin, UserAdminError
 
 
 def _roles(raw: str) -> frozenset[Role]:
@@ -86,6 +91,9 @@ def main(argv: list[str] | None = None) -> int:
     load_dotenv()
     parser = argparse.ArgumentParser(prog="python -m api.cli")
     sub = parser.add_subparsers(dest="command", required=True)
+    bootstrap = sub.add_parser("bootstrap-admin", help="create the first HUMAN ADMIN (only while none is enabled)")
+    bootstrap.add_argument("--id", required=True)
+    bootstrap.add_argument("--password-stdin", action="store_true", help="read the password from stdin")
     create = sub.add_parser("create-principal")
     create.add_argument("--id", required=True)
     create.add_argument("--type", choices=[t.value for t in PrincipalType], default="HUMAN")
@@ -93,6 +101,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("list-principals")
     disable = sub.add_parser("disable-principal")
     disable.add_argument("--id", required=True)
+    enable = sub.add_parser("enable-principal")
+    enable.add_argument("--id", required=True)
     roles = sub.add_parser("set-roles")
     roles.add_argument("--id", required=True)
     roles.add_argument("--roles", required=True)
@@ -160,7 +170,23 @@ def main(argv: list[str] | None = None) -> int:
         audit.record(incident_id=f"auth:{principal_id}", actor="SYSTEM", event_type=event,
                      payload={"principal_id": principal_id, "by": OPERATOR_CLI, **change})
 
-    if args.command == "create-principal":
+    admin = UserAdmin(store, PasswordLogin(store, SqlCredentialStore(db)),
+                      lambda event, principal_id, by, actor, change: audited(event, principal_id, **change))
+
+    if args.command == "bootstrap-admin":
+        secret = _password(args.id, args.password_stdin)
+        if secret is None:
+            return 1
+        try:
+            admin.bootstrap_admin(args.id, secret)
+        except PasswordPolicyError as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 1
+        except UserAdminError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(f"created {args.id} (HUMAN, ADMIN) with the password you typed; sign in on the UI")
+    elif args.command == "create-principal":
         principal, token = create_principal(store, args.id, PrincipalType(args.type), _roles(args.roles))
         audited(AuditEventType.PRINCIPAL_CREATED, principal.principal_id,
                 principal_type=principal.principal_type.value, roles=sorted(r.value for r in principal.roles))
@@ -170,18 +196,18 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "list-principals":
         for p in store.list():
             print(f"{p.principal_id}\t{p.principal_type.value}\t{','.join(sorted(r.value for r in p.roles))}")
-    elif args.command == "disable-principal":
-        store.update(args.id, disabled=True)
-        audited(AuditEventType.PRINCIPAL_DISABLED, args.id)
-        print(f"disabled {args.id}")
+    elif args.command in ("disable-principal", "enable-principal"):
+        disabling = args.command == "disable-principal"
+        try:
+            (admin.disable if disabling else admin.enable)(None, args.id)
+        except UserAdminError as exc:
+            print(_refusal(exc), file=sys.stderr)
+            return 1
+        print(f"{'disabled' if disabling else 'enabled'} {args.id}")
     elif args.command == "set-password":
-        if args.password_stdin:
-            secret = sys.stdin.readline().rstrip("\r\n")
-        else:
-            secret = getpass.getpass(f"New password for {args.id}: ")
-            if getpass.getpass("Repeat password: ") != secret:
-                print("passwords do not match", file=sys.stderr)
-                return 1
+        secret = _password(args.id, args.password_stdin)
+        if secret is None:
+            return 1
         try:
             PasswordLogin(store, SqlCredentialStore(db)).set_password(args.id, secret)
         except PasswordPolicyError as exc:
@@ -190,16 +216,30 @@ def main(argv: list[str] | None = None) -> int:
         audited(AuditEventType.PASSWORD_CHANGED, args.id, change="password set; sign-in sessions ended")
         print(f"password set for {args.id}; existing sign-in sessions were ended")
     else:
-        found = store.find_by_id(args.id)
-        if found is None:
-            print(f"refused: unknown principal {args.id}", file=sys.stderr)
+        try:
+            admin.set_roles(None, args.id, _roles(args.roles))
+        except UserAdminError as exc:
+            print(_refusal(exc), file=sys.stderr)
             return 1
-        old, new = found.principal.roles, _roles(args.roles)
-        store.update(args.id, roles=new, by=OPERATOR_CLI)
-        audited(AuditEventType.PRINCIPAL_ROLES_CHANGED, args.id, added=sorted(r.value for r in new - old),
-                removed=sorted(r.value for r in old - new), roles=sorted(r.value for r in new))
         print(f"updated roles for {args.id}")
     return 0
+
+
+def _refusal(exc: UserAdminError) -> str:
+    text = str(exc)
+    return text if text.startswith("refused") else f"refused: {text}"
+
+
+def _password(principal_id: str, from_stdin: bool) -> str | None:
+    """A password typed at a hidden prompt (twice) or read from stdin; never an argument or an environment
+    variable (SPEC Part O). None when the two prompts differ."""
+    if from_stdin:
+        return sys.stdin.readline().rstrip("\r\n")
+    secret = getpass.getpass(f"New password for {principal_id}: ")
+    if getpass.getpass("Repeat password: ") != secret:
+        print("passwords do not match; nothing was changed", file=sys.stderr)
+        return None
+    return secret
 
 
 if __name__ == "__main__":

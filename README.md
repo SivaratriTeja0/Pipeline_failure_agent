@@ -455,7 +455,15 @@ sequenceDiagram
 
 **Auth providers.** Both implement `AuthProvider.authenticate(request) -> Principal | None` and `lookup(principal_id)`:
 - **DemoAuthProvider:** fixed demo principals selected with the `X-Demo-Principal` header. It is refused at startup when `HEALING_EXECUTION_MODE=LIVE` or `DEMO_MODE=false`.
-- **TokenAuthProvider:** bearer tokens stored only as SHA-256 hashes in the database. Manage them with the CLI: `python -m api.cli create-principal | list-principals | set-roles | disable-principal | set-password`. An OIDC provider can be added later without touching approval code.
+- **TokenAuthProvider:** bearer tokens stored only as SHA-256 hashes in the database. Manage them with the CLI: `python -m api.cli bootstrap-admin | create-principal | list-principals | set-roles | disable-principal | enable-principal | set-password`. An OIDC provider can be added later without touching approval code.
+- **First admin and the Users page (SPEC Part O, I27):**
+  - **First admin.** On a new deployment the operator runs `python -m api.cli bootstrap-admin --id <customer admin>` once. It works only while no enabled HUMAN ADMIN exists. The password is typed twice at a hidden prompt (or piped with `--password-stdin`); it is never a command-line argument or an environment variable, and it is never printed, logged or audited.
+  - **Users page.** That ADMIN, and any other HUMAN ADMIN, then manages people on the **Users** page (API: `/principals`): add a person with roles, change roles, disable, enable, reset a password.
+  - **One-time passwords.** Adding a person and resetting a password show a one-time password once. The person must change it at their first sign-in, and until then the API allows nothing but `POST /auth/password`.
+  - **Disabling is immediate.** The principal's sessions end and its API token stops working at the next request. Re-enabling revives neither: the person signs in again, and a SERVICE principal needs a new token from the CLI.
+  - **Refused, with nothing changed:** disabling the last enabled HUMAN ADMIN or removing its ADMIN role (API and CLI alike), and an ADMIN changing their own roles or disabling themselves.
+  - **What is recorded.** Every change is audited under `auth:<principal>` with who made it, never a password or token. Who created each principal and who gave each role are recorded for the HIGH-risk distinct-people rule.
+  - **Not possible.** No principal is ever deleted, and SERVICE principals are created only with the CLI.
 - **UI sign-in (password sessions):** with token auth, the UI shows a sign-in page. A HUMAN principal with a password (`python -m api.cli set-password --id alice`) signs in through `POST /auth/login` and receives a short-lived session token (`SESSION_TTL_MINUTES`, default 480). Passwords are stored only as salted scrypt hashes and session tokens only as SHA-256 hashes. Five wrong passwords lock the account for 15 minutes. Each client may try at most `LOGIN_ATTEMPTS_PER_MINUTE` sign-ins per minute, and the password check never holds the API's global lock, so sign-in traffic cannot stall approvals or executions. Changing a password or disabling the principal ends its sessions, and `POST /auth/logout` revokes the current one. SERVICE principals cannot have passwords; they use API tokens. Sign-ins, failures and sign-outs are audited under `auth:<principal>`. A session principal goes through exactly the same role, approver-membership and plan-hash checks as any other; the login body is credentials, not an identity claim that any other endpoint would accept.
 
 **Roles:**
@@ -1255,8 +1263,9 @@ All variables are listed in `.env.example` with safe defaults.
 ```bash
 python -m uvicorn api.main:app --port 8000                                # API (validated at startup)
 TRIAGE_API_URL=http://localhost:8000 python -m streamlit run frontend/streamlit_app.py   # UI on :8501
-python -m api.cli create-principal --id alice --type HUMAN --roles ENGINEER,APPROVER   # token auth
-python -m api.cli set-password --id alice                                 # then sign in to the UI
+python -m api.cli bootstrap-admin --id admin   # token auth: the first HUMAN ADMIN (prompts for a password)
+# then sign in to the UI as admin and add people on the Users page
+python -m api.cli create-principal --id robot --type SERVICE --roles VIEWER   # SERVICE principals: CLI only
 docker compose up --build                                                 # or both, in containers
 ```
 
@@ -1379,6 +1388,17 @@ CREATE TABLE principal_grants (
     data JSON NOT NULL
 );
 UPDATE schema_version SET version = 3 WHERE id = 1;
+```
+
+**From version 3 to 4** (one-time passwords from the Users page, SPEC Part O). Passwords set before this step are
+ordinary passwords: nobody is asked to change theirs.
+
+```sql
+CREATE TABLE password_must_change (
+    principal_id VARCHAR(128) NOT NULL PRIMARY KEY REFERENCES principals (principal_id),
+    set_at VARCHAR(40) NOT NULL
+);
+UPDATE schema_version SET version = 4 WHERE id = 1;
 ```
 
 ## Adding a new platform

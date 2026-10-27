@@ -153,6 +153,16 @@ class CredentialRow(Base):
     locked_until: Mapped[str | None] = mapped_column(String(40), nullable=True)
 
 
+class PasswordMustChangeRow(Base):
+    """SPEC Part O (schema version 4): a principal whose password is a one-time value an ADMIN set. While a row
+    exists, the principal may only change their password. No row: an ordinary password."""
+
+    __tablename__ = "password_must_change"
+
+    principal_id: Mapped[str] = mapped_column(ForeignKey("principals.principal_id"), primary_key=True)
+    set_at: Mapped[str] = mapped_column(String(40))
+
+
 class SessionRow(Base):
     """Sign-in sessions: the SHA-256 hash of the session token only, never the token."""
 

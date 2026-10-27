@@ -172,6 +172,12 @@ def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def unusable_token_hash() -> str:
+    """The hash of a random token nobody was given: what a disabled principal's token hash becomes (SPEC Part O),
+    so its old token never matches again, even after it is re-enabled."""
+    return hash_token(secrets.token_urlsafe(32))
+
+
 OPERATOR_CLI = "operator (CLI)"  # SPEC L5, A8: who created a principal or gave a role, when the CLI did it
 
 
@@ -263,6 +269,9 @@ class InMemoryPrincipalStore(PrincipalStore):
                 if roles is not None:
                     self._grants[principal_id] = self.grants(principal_id).after_roles_change(
                         stored.principal.roles, roles, by)
+                if disabled:  # SPEC Part O: the token dies with the disable; re-enabling never revives it
+                    del self._by_hash[token_hash]
+                    token_hash = unusable_token_hash()
                 self._by_hash[token_hash] = StoredPrincipal(
                     principal=principal, token_hash=token_hash,
                     disabled=stored.disabled if disabled is None else disabled)
@@ -331,6 +340,7 @@ class StoredCredential(BaseModel):
     password_hash: str
     failed_attempts: int = 0
     locked_until: datetime | None = None
+    must_change: bool = False  # SPEC Part O: a one-time password; only "change my password" until it is changed
 
 
 class StoredSession(BaseModel):
@@ -434,7 +444,9 @@ class PasswordLogin:
         self._clock = clock
         self._lock = threading.Lock()  # guards the failure counter / lockout read-modify-write only
 
-    def set_password(self, principal_id: str, password: str) -> None:
+    def set_password(self, principal_id: str, password: str, *, must_change: bool = False) -> None:
+        """Set a password and end the principal's sessions. ``must_change`` marks a one-time password (SPEC
+        Part O): until the principal changes it, only POST /auth/password is allowed."""
         stored = self._principals.find_by_id(principal_id)
         if stored is None:
             raise PasswordPolicyError(f"unknown principal {principal_id!r}")
@@ -443,8 +455,18 @@ class PasswordLogin:
         if len(password) < MIN_PASSWORD_LENGTH:
             raise PasswordPolicyError(f"password must be at least {MIN_PASSWORD_LENGTH} characters")
         self._credentials.save_credential(StoredCredential(principal_id=principal_id,
-                                                           password_hash=hash_password(password)))
+                                                           password_hash=hash_password(password),
+                                                           must_change=must_change))
         self._credentials.revoke_sessions_for(principal_id)  # a password change ends existing sessions
+
+    def must_change(self, principal_id: str) -> bool:
+        """True while the principal still holds a one-time password (SPEC Part O)."""
+        credential = self._credentials.get_credential(principal_id)
+        return credential is not None and credential.must_change
+
+    def end_sessions(self, principal_id: str) -> None:
+        """End every sign-in session of the principal (SPEC Part O: disabling is immediate)."""
+        self._credentials.revoke_sessions_for(principal_id)
 
     def login(self, principal_id: str, password: str) -> LoginResult:
         stored = self._verify(principal_id, password)

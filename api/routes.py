@@ -19,6 +19,8 @@ Role checks happen here and again inside the healing services (defence in depth)
   POST /incidents/{id}/recheck           HUMAN ENGINEER or ADMIN (read-only re-check of an attested fix)
   POST /remediation/{id}/request-approval  any HUMAN (notifies approvers; changes nothing)
   POST /pipelines/{id}/healing-setup-request  HUMAN ENGINEER or ADMIN (one notice, rate-limited; changes nothing)
+  /principals (list, create, roles, disable, enable, reset-password)  HUMAN ADMIN (SPEC Part O; nothing deletes)
+  a one-time password                    allows only POST /auth/password until it is changed
 
 An approved plan executes in a background task after the approval response is returned; the
 approval call itself never dispatches anything synchronously.
@@ -79,6 +81,7 @@ from core.safety.check_declaration import CheckTaskDeclaration, check_declaratio
 from core.safety.declaration import DeclarationError, IdempotencyDeclaration, declaration_view
 from evaluation.feedback import feedback_accuracy, similar_incidents
 from security.auth import AuthProviderUnavailableError, LoginError, PasswordPolicyError, TokenAuthProvider
+from security.user_admin import UserAdmin, UserAdminError
 from security.secret_store import SecretStoreError
 from tools.invoker import tool_availability
 
@@ -188,6 +191,17 @@ class HealingSetupRequest(BaseModel):
     note: str | None = Field(default=None, max_length=NOTE_MAX)
 
 
+class NewPrincipalRequest(BaseModel):
+    """SPEC Part O: a HUMAN principal and its roles. Who creates it comes from the auth layer, never from here."""
+
+    principal_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.@\-]{0,127}$")
+    roles: list[Role] = Field(min_length=1, max_length=len(Role))
+
+
+class RolesRequest(BaseModel):
+    roles: list[Role] = Field(min_length=1, max_length=len(Role))
+
+
 class LoginRequest(BaseModel):
     """Credentials for password sign-in. Identity is proven by the password, then carried only by the
     issued session token; no other endpoint accepts an identity from a request body."""
@@ -289,6 +303,14 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
             raise HTTPException(503, "authentication provider unavailable") from exc
         if principal is None:
             raise HTTPException(401, "authentication required", headers={"WWW-Authenticate": "Bearer"})
+        if principal.auth_method == "password" and c.login is not None and request.url.path != "/auth/password":
+            try:  # SPEC Part O: a one-time password allows nothing but changing it
+                must_change = c.login.must_change(principal.principal_id)
+            except Exception as exc:  # an unreadable mark fails closed
+                raise HTTPException(503, "authentication provider unavailable") from exc
+            if must_change:
+                raise HTTPException(403, "change your password first: a one-time password allows only "
+                                         "POST /auth/password")
         return principal
 
     def require(roles: frozenset[Role], *, human: bool = False) -> Callable[..., Principal]:
@@ -469,6 +491,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                        event_type=AuditEventType.LOGIN_SUCCEEDED,
                        payload={"expires_at": result.expires_at.isoformat()})
         return {"token": result.token, "token_type": "bearer", "expires_at": result.expires_at.isoformat(),
+                "must_change_password": c.login.must_change(principal.principal_id),
                 "principal": {"principal_id": principal.principal_id,
                               "principal_type": principal.principal_type.value,
                               "roles": sorted(r.value for r in principal.roles), "can_approve": principal.can_approve}}
@@ -506,6 +529,90 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         c.audit.record(incident_id=actor_key, actor=principal.audit_actor, event_type=AuditEventType.PASSWORD_CHANGED,
                        payload={"sessions_revoked": True})
         return {"changed": True, "signed_out": True}
+
+    # ------------------------------------------------------------------ users (SPEC Part O, I27)
+
+    def record_principal_change(event: AuditEventType, principal_id: str, by: str, actor: str,
+                                change: dict[str, Any]) -> None:
+        c.audit.record(incident_id=f"auth:{principal_id}", actor=actor, event_type=event,
+                       payload={"principal_id": principal_id, "by": by, **change})
+
+    users = None if c.login is None else UserAdmin(c.principals, c.login, record_principal_change)
+
+    def user_admin() -> UserAdmin:
+        if users is None:
+            raise HTTPException(404, "user management is available only with AUTH_PROVIDER=token")
+        return users
+
+    def users_body(raw: dict[str, Any] | None, model: type[BaseModel], principal: Principal) -> Any:
+        """Only the model's fields are used. Anything else (who acts, who created, who granted) is ignored and
+        logged; who acts comes only from the auth layer. A SERVICE principal is never created here."""
+        raw = raw or {}
+        if str(raw.get("principal_type", "HUMAN")).upper() != "HUMAN":
+            raise HTTPException(422, "SERVICE principals are created only with the CLI (python -m api.cli "
+                                     "create-principal --type SERVICE)")
+        ignored = sorted(set(raw) - set(model.model_fields) - {"principal_type"})
+        if ignored:
+            _log.warning("principal_request_identity_ignored",
+                         extra={"fields": ignored, "principal": principal.principal_id})
+        try:
+            return model.model_validate({k: v for k, v in raw.items() if k in model.model_fields})
+        except ValidationError as exc:
+            raise RequestValidationError(exc.errors()) from exc
+
+    def user_change(action: Callable[[], Any]) -> Any:
+        try:
+            return action()
+        except UserAdminError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+        except PasswordPolicyError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/principals")
+    def list_principals(principal: Principal = human_admin) -> dict[str, Any]:
+        """Every principal with its type, roles, whether it is enabled, who created it and who gave each role."""
+        return {"principals": user_admin().listing()}
+
+    @app.post("/principals", status_code=201)
+    def create_user(raw: dict[str, Any] | None = Body(None), principal: Principal = human_admin) -> dict[str, Any]:
+        """A HUMAN principal with a one-time password, shown in this response only."""
+        admin = user_admin()
+        body = users_body(raw, NewPrincipalRequest, principal)
+        created, one_time = user_change(lambda: admin.create(principal, body.principal_id, frozenset(body.roles)))
+        return {"principal_id": created.principal_id, "roles": sorted(r.value for r in created.roles),
+                "one_time_password": one_time, "must_change_password": True,
+                "note": "Shown once and never again. Give it to the person directly; they must change it at their "
+                        "first sign-in."}
+
+    @app.put("/principals/{principal_id}/roles")
+    def set_user_roles(principal_id: str, raw: dict[str, Any] | None = Body(None),
+                       principal: Principal = human_admin) -> dict[str, Any]:
+        admin = user_admin()
+        body = users_body(raw, RolesRequest, principal)
+        user_change(lambda: admin.set_roles(principal, principal_id, frozenset(body.roles)))
+        return {"principal_id": principal_id, "roles": sorted(r.value for r in body.roles)}
+
+    @app.post("/principals/{principal_id}/disable")
+    def disable_user(principal_id: str, principal: Principal = human_admin) -> dict[str, Any]:
+        """Immediate: every session and the bearer token of the principal stop working at the next request."""
+        admin = user_admin()
+        user_change(lambda: admin.disable(principal, principal_id))
+        return {"principal_id": principal_id, "enabled": False,
+                "note": "Every session and token of this principal stopped working now."}
+
+    @app.post("/principals/{principal_id}/enable")
+    def enable_user(principal_id: str, principal: Principal = human_admin) -> dict[str, Any]:
+        admin = user_admin()
+        user_change(lambda: admin.enable(principal, principal_id))
+        return {"principal_id": principal_id, "enabled": True,
+                "note": "Earlier sessions and tokens stay void: the person signs in again."}
+
+    @app.post("/principals/{principal_id}/reset-password")
+    def reset_user_password(principal_id: str, principal: Principal = human_admin) -> dict[str, Any]:
+        admin = user_admin()
+        one_time = user_change(lambda: admin.reset_password(principal, principal_id))
+        return {"principal_id": principal_id, "one_time_password": one_time, "must_change_password": True,
+                "note": "Shown once and never again. Their sessions ended; they must change it at the next sign-in."}
 
     def auth_provider_ok() -> bool:
         """Probe the auth backend (A-12): a lookup of a principal that cannot exist must answer, not fail."""

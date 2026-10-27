@@ -401,6 +401,8 @@ class AuditEventType(str, Enum):
     PRINCIPAL_CREATED = "PRINCIPAL_CREATED"
     PRINCIPAL_ROLES_CHANGED = "PRINCIPAL_ROLES_CHANGED"
     PRINCIPAL_DISABLED = "PRINCIPAL_DISABLED"
+    PRINCIPAL_ENABLED = "PRINCIPAL_ENABLED"  # SPEC Part O: re-enabled; earlier sessions and tokens stay void
+    PASSWORD_RESET = "PASSWORD_RESET"  # SPEC Part O: an ADMIN reset it; a one-time value, never in the payload
     DEPLOYMENT_BOUND = "DEPLOYMENT_BOUND"  # SPEC A8: the database is bound to this deployment's customer
     HEALING_SETUP_REQUESTED = "HEALING_SETUP_REQUESTED"  # SPEC Part Q: asked for healing; changes nothing
     # every read-credential check attempt (Connect, read replacement, Test), refused or not: who, action, connection,

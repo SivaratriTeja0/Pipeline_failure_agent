@@ -94,6 +94,7 @@ def make_version_zero_with_history(url: str) -> list[dict]:
         conn.execute(text("DROP TABLE schema_version"))
         conn.execute(text("DROP TABLE airflow_connection_credentials"))  # added in schema version 2
         conn.execute(text("DROP TABLE principal_grants"))  # added in schema version 3
+        conn.execute(text("DROP TABLE password_must_change"))  # added in schema version 4
     db.engine.dispose()
     return before
 
