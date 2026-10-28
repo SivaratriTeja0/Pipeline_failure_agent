@@ -39,7 +39,10 @@ def test_hosting_it_binds_locally_uses_https_and_lists_only_the_proxy():
                   "TRUSTED_PROXIES=127.0.0.1", "List the proxy's own address, and nothing broader",
                   "`DEMO_MODE=false`, `AUTH_PROVIDER=token`", "bootstrap-admin", "`/docs` returns 404"):
         assert words in text, words
-    assert "Known limit: sign-ins through the UI share one budget" in text  # stated, not hidden
+    for words in ("TRUSTED_UI_SERVERS", "used only for the per-client sign-in limit and the sign-in audit",
+                  "deliberately coarse", "Rerun the proxy check on any Streamlit upgrade",
+                  "could also forward an address"):
+        assert words in text, words
 
 
 def test_the_nginx_example_appends_forwarded_for_limits_bodies_and_time_and_never_caches_the_api():

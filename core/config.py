@@ -9,7 +9,7 @@ from enum import Enum
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from core.trusted_proxies import parse_trusted_proxies
+from core.trusted_proxies import overlapping, parse_trusted_proxies
 
 
 class ConfigurationError(RuntimeError):
@@ -43,12 +43,23 @@ def _bool(raw: str | None, default: bool) -> bool:
     raise ConfigurationError(f"invalid boolean value: {raw!r}")
 
 
-def _trusted_proxies(raw: str | None) -> tuple[str, ...]:
+def _trusted_proxies(raw: str | None, name: str = "TRUSTED_PROXIES") -> tuple[str, ...]:
     """SPEC Part M: refuse a malformed entry, a wildcard and any catch-all range at startup."""
     try:
         return tuple(str(network) for network in parse_trusted_proxies(raw))
     except ValueError as exc:
-        raise ConfigurationError(f"TRUSTED_PROXIES: {exc}") from None
+        raise ConfigurationError(f"{name}: {exc}") from None
+
+
+def _trusted_ui_servers(raw: str | None, proxies: tuple[str, ...]) -> tuple[str, ...]:
+    """SPEC Part M: the same refusals as TRUSTED_PROXIES, and no entry may overlap an entry of TRUSTED_PROXIES."""
+    servers = _trusted_proxies(raw, "TRUSTED_UI_SERVERS")
+    shared = overlapping(parse_trusted_proxies(",".join(servers)), parse_trusted_proxies(",".join(proxies)))
+    if shared:
+        raise ConfigurationError("TRUSTED_UI_SERVERS and TRUSTED_PROXIES overlap ("
+                                 + "; ".join(f"{a} and {b}" for a, b in shared)
+                                 + "): an address is either the agent's UI server or a reverse proxy, never both")
+    return servers
 
 
 def _positive_float(raw: str | None, name: str) -> float | None:
@@ -127,6 +138,8 @@ class Settings(BaseModel):
     connect_checks_per_hour: int = Field(default=60, ge=1)
     # SPEC Part M: reverse proxies whose X-Forwarded-For is read (normalized CIDR strings; empty = header ignored)
     trusted_proxies: tuple[str, ...] = ()
+    # SPEC Part M: the agent's own UI servers; each may forward exactly one address for a sign-in
+    trusted_ui_servers: tuple[str, ...] = ()
     # SPEC B3: may incidents of pipelines without an Airflow connection be sent to an LLM
     llm_consent_without_connection: bool = False
     anthropic_model: str = ""
@@ -206,7 +219,8 @@ class Settings(BaseModel):
             connect_checks_per_host_per_hour=_int(
                 e.get("CONNECT_CHECKS_PER_HOST_PER_HOUR"), 20, "CONNECT_CHECKS_PER_HOST_PER_HOUR"),
             connect_checks_per_hour=_int(e.get("CONNECT_CHECKS_PER_HOUR"), 60, "CONNECT_CHECKS_PER_HOUR"),
-            trusted_proxies=_trusted_proxies(e.get("TRUSTED_PROXIES")),
+            trusted_proxies=(proxies := _trusted_proxies(e.get("TRUSTED_PROXIES"))),
+            trusted_ui_servers=_trusted_ui_servers(e.get("TRUSTED_UI_SERVERS"), proxies),
             llm_consent_without_connection=_bool(e.get("LLM_CONSENT_WITHOUT_CONNECTION"), False),
             anthropic_model=e.get("ANTHROPIC_MODEL", ""),
             anthropic_api_key_present=bool(e.get("ANTHROPIC_API_KEY")),

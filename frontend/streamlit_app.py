@@ -25,6 +25,7 @@ from report_export import (failing_code_line, incident_markdown, outcome_summary
 from status_view import DRY_RUN_HINT, resolved_count, split_attention  # noqa: E402
 from glossary import GLOSSARY, SIDEBAR_ORDER, explain  # noqa: E402
 from airflow_roles import READ_ROLE, WRITE_WARNING, write_role  # noqa: E402
+from forwarding import browser_address  # noqa: E402
 
 PAGES = ["Overview", "Connect Airflow", "Failed Runs", "Pipelines", "Register Pipeline", "Incident Details",
          "Approvals Queue", "Evidence Explorer", "Audit Log", "Reports", "Diagnosis Quality", "Settings", "Limits",
@@ -367,8 +368,13 @@ def _password_sign_in(username: str, password: str) -> None:
     if not username or not password:
         st.error("Enter your username and password.")
         return
+    # SPEC Part M: forward the browser's address only from behind a listed proxy, read from the X-Forwarded-For that
+    # proxy appended; Streamlit's own address field only decides the loopback case and is never forwarded.
+    forwarded = browser_address(st.context.ip_address,
+                                ",".join(st.context.headers.get_all("X-Forwarded-For")),
+                                os.environ.get("TRUSTED_PROXIES", ""))
     try:
-        result = TriageApi(API_URL).login(username.strip(), password)
+        result = TriageApi(API_URL).login(username.strip(), password, forwarded_for=forwarded)
     except ApiError as exc:
         st.error({401: "Invalid username or password.",
                   429: "Too many failed sign-ins. Wait a few minutes and try again.",

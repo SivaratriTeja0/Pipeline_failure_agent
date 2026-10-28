@@ -80,7 +80,12 @@ class TriageApi:
     def health(self) -> dict[str, Any]:
         return self._check(self._http.get("/health"))
 
-    def login(self, principal_id: str, password: str) -> dict[str, Any]:
-        """Password sign-in; returns {token, expires_at, principal}. Sent without any existing credential."""
-        return self._check(self._http.post("/auth/login", headers={"Accept": "application/json"},
+    def login(self, principal_id: str, password: str, *, forwarded_for: str | None = None) -> dict[str, Any]:
+        """Password sign-in; returns {token, expires_at, principal}. Sent without any existing credential.
+        ``forwarded_for`` is the one browser address frontend/forwarding.py chose, or None (SPEC Part M): it is the
+        only X-Forwarded-For the UI ever sends."""
+        headers = {"Accept": "application/json"}
+        if forwarded_for is not None:
+            headers["X-Forwarded-For"] = forwarded_for
+        return self._check(self._http.post("/auth/login", headers=headers,
                                            json={"principal_id": principal_id, "password": password}))

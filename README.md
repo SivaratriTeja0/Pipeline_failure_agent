@@ -1255,6 +1255,7 @@ All variables are listed in `.env.example` with safe defaults.
 | `CONNECTION_TESTS_PER_CONNECTION_PER_HOUR` | `6` | Tests of one connection per hour, across everyone; 429 beyond |
 | `CONNECT_CHECKS_PER_HOST_PER_HOUR` | `20` | Read-credential checks against one Airflow host and port per hour, across everyone; 429 beyond |
 | `CONNECT_CHECKS_PER_HOUR` | `60` | Read-credential checks on the whole server per hour; 429 beyond |
+| `TRUSTED_UI_SERVERS` | (empty) | The agent's own UI servers (IPs or CIDR ranges). From these, a sign-in may carry exactly one forwarded browser address in `X-Forwarded-For`; anything else is rejected, the server's own address is used, and the audit says why. No entry may overlap `TRUSTED_PROXIES`; the same refusals apply (`*`, catch-all ranges) |
 | `TRUSTED_PROXIES` | (empty) | Reverse proxies in front of the API (IPs or CIDR ranges). The client address for login rate limits and the login audit is the TCP peer; only when the peer is listed is `X-Forwarded-For` read, taking its right-most address that is not a listed proxy. Empty: the header is ignored. `*` and catch-all ranges (`0.0.0.0/0`, `::/0`) refuse startup |
 | `CREDENTIAL_ENV_READ_NAMES` | (empty) | `env:` names a read credential may reference: exact names or `PREFIX_*` (prefix of at least 4 characters). Server settings are always refused. Keep empty when hosting for a customer |
 | `CREDENTIAL_ENV_WRITE_NAMES` | (empty) | The same, for write credentials. A name may not be on both lists |
@@ -1383,9 +1384,14 @@ expose that, never the ports themselves.
    webhook, automation with SERVICE tokens), on its own host name, with HTTPS.
 4. **`TRUSTED_PROXIES`.** List the proxy's own address, and nothing broader. The API then counts and audits sign-ins
    by the right-most `X-Forwarded-For` address the proxy added; a client cannot choose its own address by sending
-   the header itself. Leave it empty when nothing sits in front of the API.
-5. **`UI_BASE_URL`** is the public `https://` address of the UI, so notification links point to it.
-6. **Secrets.** `SECRETS_ENCRYPTION_KEY`, `WEBHOOK_SECRET` and any LLM key come from the host's secret store or a
+   the header itself. Leave it empty when nothing sits in front of the API. Set the same value for the UI process,
+   so the UI knows which proxy it sits behind.
+5. **`TRUSTED_UI_SERVERS`** (on the API). List the UI server's own address, and nothing broader. The UI then
+   forwards each person's browser address to the API (exactly one address, read from the `X-Forwarded-For` its
+   proxy appended), so sign-ins through the UI are counted and audited per browser instead of all under the UI
+   server's address. No address may be in both lists; startup refuses an overlap.
+6. **`UI_BASE_URL`** is the public `https://` address of the UI, so notification links point to it.
+7. **Secrets.** `SECRETS_ENCRYPTION_KEY`, `WEBHOOK_SECRET` and any LLM key come from the host's secret store or a
    `.env` readable only by the service account, never from the repository.
 
 ```nginx
@@ -1437,11 +1443,21 @@ server {
 
 With nginx on the same machine, `TRUSTED_PROXIES=127.0.0.1`.
 
-**Known limit: sign-ins through the UI share one budget.** The UI signs people in by calling the API from the UI
-server itself, and it does not pass the browser's address on. So the API sees every UI sign-in as coming from the UI
-server: the per-client limit (`LOGIN_ATTEMPTS_PER_MINUTE`) is shared by everyone signing in through the UI, and the
-login audit records the UI server's address. The per-account lock (5 wrong passwords, 15 minutes) still applies to
-each account. Sign-ins sent straight to the API through the proxy are counted per client.
+**Sign-ins through the UI.** The UI signs people in by calling the API from the UI server. With
+`TRUSTED_UI_SERVERS` listing that server, the API takes the one browser address the UI forwards; without it, every UI
+sign-in counts under the UI server's address. The forwarded address is used only for the per-client sign-in limit
+and the sign-in audit, never for anything else. Addresses are normalized; an IPv6 browser counts as its /64 for the
+limit (deliberately coarse), while the audit records the full address and which rule matched (`via`: `ui_server`,
+`proxy` or `direct`). The per-account lock (5 wrong passwords, 15 minutes) applies whatever address is used.
+
+The local stack (`docker-compose.yml`) gives the UI container the fixed address `172.30.57.10` on a pinned subnet
+(`172.30.57.0/28`) and lists that one address in `TRUSTED_UI_SERVERS`. A less strict alternative is to list the
+whole subnet instead: simpler, but then every container on that network (the API itself, FAKE AIRFLOW) could also
+forward an address.
+
+**Rerun the proxy check on any Streamlit upgrade.** What the UI receives behind nginx was checked on Streamlit
+1.65.0 and recorded in [docs/ui_signin_proxy_check.md](docs/ui_signin_proxy_check.md). The UI's forwarding depends
+on it (which headers survive, and which address Streamlit reports), so repeat that check before upgrading Streamlit.
 
 **Before exposing anything beyond 127.0.0.1:**
 - [ ] `DEMO_MODE=false`, `AUTH_PROVIDER=token`, `DEPLOYMENT_CUSTOMER_ID` set, and the server starts.

@@ -29,10 +29,14 @@ services:
       # because this stack runs in DEMO_MODE; a hosted deployment leaves both lists empty).
       CREDENTIAL_ENV_READ_NAMES: DEMO_AIRFLOW_USERNAME,DEMO_AIRFLOW_PASSWORD
       CREDENTIAL_ENV_WRITE_NAMES: DEMO_WRITER_USERNAME,DEMO_WRITER_PASSWORD
+      # SPEC Part M: only the UI container's fixed address may forward a browser address for a sign-in
+      TRUSTED_UI_SERVERS: 172.30.57.10
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
       - triage-data:/data
+    networks:
+      - triage
 
   ui:
     build: .
@@ -43,6 +47,9 @@ services:
       FORWARDED_ALLOW_IPS: ""  # uvicorn under Streamlit must not rewrite the client address (SPEC Part M)
     ports:
       - "127.0.0.1:8501:8501"
+    networks:
+      triage:
+        ipv4_address: 172.30.57.10  # fixed: TRUSTED_UI_SERVERS on the API lists exactly this address
     depends_on:
       api:
         condition: service_healthy
@@ -60,6 +67,8 @@ services:
       FAKE_AIRFLOW_SCENARIO: hero_transient_network
     ports:
       - "127.0.0.1:8081:8081"
+    networks:
+      - triage
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/api/v1/health', timeout=4)"]
       interval: 15s
@@ -68,3 +77,9 @@ services:
 
 volumes:
   triage-data:
+
+networks:
+  triage:
+    ipam:
+      config:
+        - subnet: 172.30.57.0/28  # pinned, so the UI's fixed address above stays valid
