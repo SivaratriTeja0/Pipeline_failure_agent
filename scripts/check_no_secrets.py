@@ -1,6 +1,8 @@
 """Fail if a tracked file contains something that looks like a real secret (Phase 8, Y2).
 
     python scripts/check_no_secrets.py          # scans `git ls-files`; exit 1 and a list of findings if any
+    python scripts/check_no_secrets.py --env-file .env PATH...   # exactly these files (e.g. before a first commit),
+                                                # plus any value of a secret-named .env variable, reported by name
 
 Detects: LLM / cloud / SaaS API keys (Anthropic, OpenAI, AWS, GitHub, Slack, Google), private-key blocks, JWTs,
 Fernet-shaped keys, Slack webhook URLs, and password/secret/token/key assignments with a literal value.
@@ -44,6 +46,9 @@ SECRET_NAME = re.compile(r"(PASSWORD|PASSWD|SECRET|API_KEY|ACCESS_KEY|PRIVATE_KE
                          r"(?:^|_)TOKEN$)")
 ALLOWLIST = REPO / "scripts" / "secret_scan_allowlist.txt"
 IDENTIFIER = re.compile(r"[A-Z][A-Z0-9_]*")
+# NAME=$OTHER or NAME=${OTHER}: the value comes from another variable; a literal that merely contains a $ still counts
+SHELL_REFERENCE = re.compile(r"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?")
+ENV_VALUE_MIN = 6  # shorter .env values are not searched for (too likely to occur by chance)
 
 # (kind, pattern, group holding the value or 0 for the whole match)
 PATTERNS: tuple[tuple[str, re.Pattern[str], int], ...] = (
@@ -100,7 +105,8 @@ def scan_text(rel: str, text: str, allowed: set[tuple[str, str]] = frozenset()) 
             value = match.group(group)
             if ((PRAGMA in line and rel in PRAGMA_FILES) or _looks_fake(value) or _looks_fake(line)
                     or (rel, kind) in allowed
-                    or (kind == "secret assignment" and IDENTIFIER.fullmatch(value))):
+                    or (kind == "secret assignment" and IDENTIFIER.fullmatch(value))
+                    or (kind == "secret in env assignment" and SHELL_REFERENCE.fullmatch(value))):
                 continue
             findings.append((rel, line_no, kind))
     return findings
@@ -126,29 +132,67 @@ def check_env_example(text: str) -> list[tuple[str, int, str]]:
     return findings
 
 
-def main() -> int:
+def env_secret_values(env_file: Path) -> dict[str, str]:
+    """Values of the secret-named variables (SECRET_NAME) in an env file, at least ENV_VALUE_MIN long. Switches such
+    as HEALING_EXECUTION_MODE=DRY_RUN are not secrets and are not searched for. Values are never printed."""
+    values: dict[str, str] = {}
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        m = re.match(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$", line)
+        if not m or not SECRET_NAME.search(m.group(1).upper()):
+            continue
+        value = m.group(2).strip().strip("'\"")
+        if len(value) >= ENV_VALUE_MIN:
+            values[m.group(1)] = value
+    return values
+
+
+def env_value_findings(rel: str, text: str, values: dict[str, str]) -> list[tuple[str, int, str]]:
+    return [(rel, line_no, f".env value of {name}")
+            for line_no, line in enumerate(text.splitlines(), start=1)
+            for name, value in values.items() if value in line]
+
+
+def _relative(path: Path) -> str:
+    try:
+        return path.resolve().relative_to(REPO).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def main(argv: list[str] | None = None) -> int:
+    """No paths: every tracked file. With paths: exactly those files, tracked or not (a commit gate for new files).
+    --env-file also reports any line holding the value of a secret-named variable from that file, by name only."""
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="python scripts/check_no_secrets.py")
+    parser.add_argument("paths", nargs="*", type=Path)
+    parser.add_argument("--env-file", type=Path, help="also find values of its secret-named variables (names only)")
+    args = parser.parse_args([] if argv is None else argv)
     findings: list[tuple[str, int, str]] = []
     allowed = load_allowlist()
+    env_values = env_secret_values(args.env_file) if args.env_file else {}
     scanned = 0
-    for path in tracked_files():
+    for path in args.paths or tracked_files():
         if path.suffix.lower() in SKIP_SUFFIXES or not path.is_file():
             continue
         try:
             text = path.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
             continue
-        rel = path.relative_to(REPO).as_posix()
+        rel = _relative(path)
         if rel == "scripts/check_no_secrets.py":
             continue  # the patterns themselves
         scanned += 1
         findings += scan_text(rel, text, allowed)
         findings += pragma_count_findings({rel: text})
+        findings += env_value_findings(rel, text, env_values)
         if rel == ".env.example":
             findings += check_env_example(text)
     for rel, line_no, kind in sorted(set(findings)):
         print(f"{rel}:{line_no}: {kind}" if kind.startswith("check-no-secrets pragma")
               else f"{rel}:{line_no}: possible secret ({kind})")
-    print(f"check_no_secrets: {scanned} tracked files scanned, {len(set(findings))} finding(s)")
+    what = "file(s)" if args.paths else "tracked files"
+    print(f"check_no_secrets: {scanned} {what} scanned, {len(set(findings))} finding(s)")
     return 1 if findings else 0
 
 

@@ -131,6 +131,75 @@ def test_scanner_reports_location_and_kind_but_never_the_value(capsys, monkeypat
     assert "leaky.py:1: possible secret (secret in env assignment)" in out and "Tr0ub4dor3x" not in out
 
 
+# ---------------------------------------------------------------- a name or reference on the right is not a value
+_LIT = "Tr0ub4dor3x"  # a realistic literal, assembled into the lines below at runtime
+
+NAMES_AND_REFERENCES = [
+    "secret = secrets.token_urlsafe(24)",
+    "password = secrets.token_urlsafe(24)",
+    "password=password",
+    "self.agent.principal('x', 'ADMIN', password=ask_presenter_password())",
+    'self.token = ""',
+    '"password": "env:KIT_READ_PASSWORD", "token": None})',
+    'POSTGRES_PASSWORD: "${ETL_WAREHOUSE_PASSWORD:?run through the kit}"',
+    "POSTGRES_PASSWORD=$ETL_WAREHOUSE_PASSWORD",
+    "POSTGRES_PASSWORD=${ETL_WAREHOUSE_PASSWORD}",
+    'return {"ETL_WAREHOUSE_PASSWORD": secret,',
+    '"ETL_WAREHOUSE_CONN": f"postgresql://etl:{secret}@warehouse:5432/warehouse"}',
+    'env_names={"TRIAGE_READER_PASSWORD": reader[1],',
+    'password = env["ETL_WAREHOUSE_PASSWORD"]',
+]
+
+
+@pytest.mark.parametrize("line", NAMES_AND_REFERENCES)
+def test_a_variable_name_or_reference_on_the_right_is_not_flagged(line):
+    assert scanner.scan_text("demo/kit.py", line + "\n") == []
+
+
+@pytest.mark.parametrize("line, kind", [
+    ('password = "' + _LIT + '"', "secret assignment"),
+    ('POSTGRES_PASSWORD: "' + _LIT + '"', "secret assignment"),
+    ('"password": "' + _LIT + '"', "secret assignment"),
+    ("POSTGRES_PASSWORD=" + _LIT, "secret in env assignment"),
+    ("POSTGRES_PASSWORD=" + _LIT + "$", "secret in env assignment"),  # a literal that merely contains a $
+])
+def test_a_literal_value_is_still_flagged(line, kind):
+    assert kind in {k for _, _, k in scanner.scan_text("demo/kit.py", line + "\n")}
+
+
+def test_explicit_paths_are_scanned_untracked_or_not_and_the_exit_code_decides(tmp_path, capsys):
+    clean, leaky = tmp_path / "clean.py", tmp_path / "leaky.yml"
+    clean.write_text("\n".join(NAMES_AND_REFERENCES) + "\n", encoding="utf-8")
+    leaky.write_text('POSTGRES_PASSWORD: "' + _LIT + '"\n', encoding="utf-8")
+    assert scanner.main([str(clean)]) == 0
+    assert "1 file(s) scanned, 0 finding(s)" in capsys.readouterr().out
+    assert scanner.main([str(clean), str(leaky)]) == 1
+    out = capsys.readouterr().out
+    assert "leaky.yml:1: possible secret (secret assignment)" in out and _LIT not in out
+
+
+def test_the_env_file_check_flags_only_secret_named_values_and_prints_names_only(tmp_path, capsys):
+    secret_value = "Zq" + _LIT + "77"
+    env = tmp_path / ".env"
+    env.write_text(f"OPENAI_API_KEY={secret_value}\nHEALING_EXECUTION_MODE=DRY_RUN\nSHORT_TOKEN=abc\n", encoding="utf-8")
+    doc = tmp_path / "doc.md"
+    doc.write_text("The mode is DRY_RUN here.\n", encoding="utf-8")  # a switch value, not a secret
+    assert scanner.main(["--env-file", str(env), str(doc)]) == 0
+    capsys.readouterr()
+    doc.write_text(f"mode DRY_RUN\nkey {secret_value}\n", encoding="utf-8")
+    assert scanner.main(["--env-file", str(env), str(doc)]) == 1
+    out = capsys.readouterr().out
+    assert "doc.md:2: possible secret (.env value of OPENAI_API_KEY)" in out
+    assert secret_value not in out and "DRY_RUN" not in out
+
+
+def test_the_pinned_pragma_counts_still_apply_to_explicit_paths(tmp_path, capsys):
+    marked = tmp_path / "x.py"
+    marked.write_text(f"x = 1  # {_PRAGMA} (a)\n", encoding="utf-8")
+    assert scanner.main([str(marked)]) == 1  # a pragma in a file not pinned in PRAGMA_FILES is a finding
+    assert "pragma used 1 time(s), pinned at 0" in capsys.readouterr().out
+
+
 def test_env_example_may_hold_placeholders_only():
     assert scanner.check_env_example((REPO / ".env.example").read_text(encoding="utf-8")) == []
     bad = scanner.check_env_example("OPENAI_API_KEY=" + "abc123def\nMAX_LLM_INPUT_TOKENS=50000\n")
