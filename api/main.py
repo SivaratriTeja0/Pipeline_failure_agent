@@ -1,4 +1,7 @@
-"""ASGI entry point:  uvicorn api.main:app --port 8000
+"""ASGI entry point:  uvicorn api.main:app --port 8000 --no-proxy-headers
+
+--no-proxy-headers: only the agent's TRUSTED_PROXIES rule may read X-Forwarded-For (SPEC Part M); uvicorn's own
+handling is on by default and trusts 127.0.0.1 (docs/ui_signin_proxy_check.md).
 
 Configuration comes from the environment (and a local .env file if present). Startup fails fast on
 unsafe combinations (core.config.validate_startup): e.g. AUTH_PROVIDER=demo with LIVE execution or

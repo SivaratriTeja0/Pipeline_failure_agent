@@ -28,7 +28,7 @@ class ApiError(RuntimeError):
         if self.route_missing:
             return (f"The API at {api_url} has no route {self.path or '(unknown)'}: it is probably an older build "
                     "that is still running. Restart the API from this version of the code "
-                    "(python -m uvicorn api.main:app --port 8000), then reload this page.")
+                    "(python -m uvicorn api.main:app --port 8000 --no-proxy-headers), then reload this page.")
         if self.status >= 500:  # a problem on the agent's own server: the person using it cannot fix it
             return (f"The agent's server could not do this ({self.status}): {self.detail}. If it keeps happening, "
                     "ask the person who runs this agent.")

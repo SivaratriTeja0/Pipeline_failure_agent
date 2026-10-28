@@ -986,7 +986,7 @@ real incidents.
 
 ## API
 
-Run with `uvicorn api.main:app`. All endpoints except `/health` require authentication; the webhook authenticates with HMAC instead. The interactive API docs and the OpenAPI schema (`/docs`, `/redoc`, `/openapi.json`) are served only in DEMO_MODE; outside it they return 404.
+Run with `uvicorn api.main:app --no-proxy-headers`. All endpoints except `/health` require authentication; the webhook authenticates with HMAC instead. The interactive API docs and the OpenAPI schema (`/docs`, `/redoc`, `/openapi.json`) are served only in DEMO_MODE; outside it they return 404.
 
 | Endpoint | Who may call it |
 |---|---|
@@ -1027,7 +1027,7 @@ Interactive docs (DEMO_MODE only): `http://localhost:8000/docs`.
 
 ## UI
 
-Run with `streamlit run frontend/streamlit_app.py` (set `TRIAGE_API_URL`). The UI is an HTTP client only; the API enforces every rule.
+Run with `FORWARDED_ALLOW_IPS= streamlit run frontend/streamlit_app.py` (set `TRIAGE_API_URL`). The UI is an HTTP client only; the API enforces every rule.
 
 **Plain errors.** Refusals say what went wrong in plain words. Those only the server's operator can fix end with
 "ask the person who runs this agent":
@@ -1112,7 +1112,7 @@ The audit chain is hash-linked; `chain valid: True` is printed, and `GET /audit/
 
 **Option B: UI**
 1. `cp .env.example .env`, then set `HEALING_ENABLED=true`. Keep DEMO_MODE, demo auth and DRY_RUN.
-2. Start the API with `uvicorn api.main:app` and the UI with `streamlit run frontend/streamlit_app.py`.
+2. Start the API with `uvicorn api.main:app --no-proxy-headers` and the UI with `FORWARDED_ALLOW_IPS= streamlit run frontend/streamlit_app.py`.
 3. As **demo-admin**, open *Register Pipeline*: pipeline `sales_etl`, platform airflow, environment production, tick healing_enabled, actions RETRY_FAILED_TASK, approvers `demo-engineer`, and policies for `load` and `publish`.
 4. As **demo-engineer**, open *Run Triage* and submit the prefilled hero payload.
 5. Open *Incident Details* to see the confidence trio, AUTOMATABLE, the remediation panel and NOT EXECUTED. Click **Approve this exact plan**.
@@ -1271,8 +1271,8 @@ All variables are listed in `.env.example` with safe defaults.
 ## Running locally
 
 ```bash
-python -m uvicorn api.main:app --port 8000                                # API (validated at startup)
-TRIAGE_API_URL=http://localhost:8000 python -m streamlit run frontend/streamlit_app.py   # UI on :8501
+python -m uvicorn api.main:app --port 8000 --no-proxy-headers             # API (validated at startup)
+FORWARDED_ALLOW_IPS= TRIAGE_API_URL=http://localhost:8000 python -m streamlit run frontend/streamlit_app.py   # UI on :8501
 python -m api.cli bootstrap-admin --id admin   # token auth: the first HUMAN ADMIN (prompts for a password)
 # then sign in to the UI as admin and add people on the Users page
 python -m api.cli create-principal --id robot --type SERVICE --roles VIEWER   # SERVICE principals: CLI only
@@ -1371,9 +1371,12 @@ expose that, never the ports themselves.
 1. **Mode.** `DEMO_MODE=false`, `AUTH_PROVIDER=token`, `DEPLOYMENT_CUSTOMER_ID` set. Outside DEMO_MODE the server
    does not serve `/docs`, `/redoc` or `/openapi.json`, and demo identities cannot exist. Create the first admin with
    `python -m api.cli bootstrap-admin --id <customer admin>`.
-2. **Bind locally.** `python -m uvicorn api.main:app --host 127.0.0.1 --port 8000` and
-   `streamlit run frontend/streamlit_app.py --server.address 127.0.0.1 --server.port 8501`
-   (Streamlit listens on every interface unless told otherwise). In Docker, publish both on `127.0.0.1` only, as
+2. **Bind locally.** `python -m uvicorn api.main:app --host 127.0.0.1 --port 8000 --no-proxy-headers` and
+   `FORWARDED_ALLOW_IPS= streamlit run frontend/streamlit_app.py --server.address 127.0.0.1 --server.port 8501`
+   (Streamlit listens on every interface unless told otherwise). `--no-proxy-headers` and the empty
+   `FORWARDED_ALLOW_IPS` switch off uvicorn's own `X-Forwarded-For` handling, which is on by default and trusts
+   127.0.0.1: without them a process on the same machine can choose its own address for the sign-in limit
+   (checked in [docs/ui_signin_proxy_check.md](docs/ui_signin_proxy_check.md)). Only `TRUSTED_PROXIES` decides. In Docker, publish both on `127.0.0.1` only, as
    `docker-compose.yml` does.
 3. **HTTPS at the proxy.** The proxy terminates TLS with a real certificate and forwards to `127.0.0.1`. People need
    only the UI. Expose the API too only if something outside the server calls it (Airflow's `on_failure_callback`

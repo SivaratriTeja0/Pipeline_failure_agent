@@ -383,7 +383,7 @@ def main(argv: list[str] | None = None) -> int:
             agent.principal(PRESENTER, "ENGINEER,APPROVER,ADMIN", password=ask_presenter_password())
             run(["docker", "rm", "-f", UI_CONTAINER], check=False)
             run(["docker", "run", "-d", "--rm", "--name", UI_CONTAINER, "--network", network, "-p",
-                 "127.0.0.1:8502:8501", "-e", f"TRIAGE_API_URL=http://{agent.name}:8000", IMAGE, "streamlit", "run",
+                 "127.0.0.1:8502:8501", "-e", f"TRIAGE_API_URL=http://{agent.name}:8000", "-e", "FORWARDED_ALLOW_IPS=", IMAGE, "streamlit", "run",
                  "frontend/streamlit_app.py", "--server.address", "0.0.0.0", "--server.port", "8501",
                  "--server.headless", "true", "--browser.gatherUsageStats", "false"])
             wait_for("the agent UI", lambda: httpx.get(f"{UI}/_stcore/health", timeout=3).status_code == 200, 120)

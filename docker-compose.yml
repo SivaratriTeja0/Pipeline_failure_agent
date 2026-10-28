@@ -40,6 +40,7 @@ services:
               "--server.port", "8501", "--server.headless", "true", "--browser.gatherUsageStats", "false"]
     environment:
       TRIAGE_API_URL: http://api:8000
+      FORWARDED_ALLOW_IPS: ""  # uvicorn under Streamlit must not rewrite the client address (SPEC Part M)
     ports:
       - "127.0.0.1:8501:8501"
     depends_on:
