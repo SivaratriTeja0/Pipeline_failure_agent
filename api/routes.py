@@ -194,6 +194,9 @@ class HealingSetupRequest(BaseModel):
     note: str | None = Field(default=None, max_length=NOTE_MAX)
 
 
+PUBLIC_PATHS = frozenset({"/health"})  # the only endpoint without authentication (SPEC Part O)
+
+
 class NewPrincipalRequest(BaseModel):
     """SPEC Part O: a HUMAN principal and its roles. Who creates it comes from the auth layer, never from here."""
 
@@ -266,6 +269,15 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                   openapi_url="/openapi.json" if docs else None)
     app.state.container = container
     c = container
+
+    @app.middleware("http")
+    async def never_store(request: Request, call_next):
+        """Every endpoint but /health needs authentication; its responses (incidents, plans, audit, principals,
+        one-time passwords, and refusals) are never kept by a browser or a cache, whatever sits in front."""
+        response = await call_next(request)
+        if request.url.path not in PUBLIC_PATHS:
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.exception_handler(ApprovalError)
     async def approval_error(request: Request, exc: ApprovalError) -> JSONResponse:
