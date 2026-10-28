@@ -34,6 +34,7 @@ class AirflowConnectionView(StrictModel):
     credential_version: int = 0
     write_access: Literal["verified", "not_verified", "none"] = "none"
     write_access_detail: str = ""
+    llm_consent: bool = False  # SPEC B3: may this connection's incidents be sent to an LLM (HUMAN ADMIN; default off)
     created_by: str
     created_at: datetime
     demo: bool = False

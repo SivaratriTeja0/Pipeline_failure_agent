@@ -30,6 +30,7 @@ from adapters.airflow.client import AirflowReadClient, AirflowReadConfig
 from adapters.base.interfaces import PipelineAdapter, RemediationExecutor
 from adapters.generic.adapter import GenericAdapter
 from agent.llm_budget import LLMBudget, limits_from_settings
+from agent.llm_consent import NO_CONSENT_CONNECTION, NO_CONSENT_WITHOUT_CONNECTION, ConsentGatedProvider
 from agent.llm_provider import LLMProvider, build_provider
 from agent.mock_llm import scripted_triage
 from api.orchestrator import HealingOrchestrator
@@ -173,6 +174,8 @@ class AppContainer:
             _log.warning("llm_key_present_but_live_llm_not_allowed",
                          extra={"detail": "an LLM API key is set but ALLOW_LIVE_LLM is not true: using the MOCK"})
         self.provider = provider or build_provider(settings.llm_backend, scripted_triage, self.llm_budget)
+        # SPEC B3: orchestrators reach the provider only through the per-connection consent gate (read at each request)
+        self.gated_provider = ConsentGatedProvider(self.provider)
         self.index = IncidentIndex()
         self.fake_airflow = False
         self.fake_airflow_state = fake_airflow_state
@@ -221,10 +224,18 @@ class AppContainer:
         """Every orchestrator shares the one store, audit chain, auth provider and approval rules. A connection's
         orchestrator also gets that connection's write access (SPEC B5)."""
         return HealingOrchestrator(
-            adapter=adapter, provider=self.provider, settings=self.settings, audit=self.audit, store=self.store,
+            adapter=adapter, provider=self.gated_provider, settings=self.settings, audit=self.audit, store=self.store,
             auth=self.auth, backend=backend, clock=self.clock, sleep=self._sleep, notifier=self.notifier,
             report_sink=self.repo.save_report, card_sink=self.cards.save, ui_base_url=self.ui_base_url,
-            write_access=write_access)
+            write_access=write_access, llm_consent=self.llm_consent_refusal)
+
+    def llm_consent_refusal(self, registration: PipelineRegistration) -> str | None:
+        """SPEC B3: None when this pipeline's incidents may be sent to an LLM now, else the reason the report shows.
+        A pipeline on a connection follows that connection's consent; one without follows
+        LLM_CONSENT_WITHOUT_CONNECTION. Read at each request, so a withdrawal applies at once."""
+        if registration.connection_id is None:
+            return None if self.settings.llm_consent_without_connection else NO_CONSENT_WITHOUT_CONNECTION
+        return None if self.store.llm_consent(registration.connection_id) else NO_CONSENT_CONNECTION
 
     # ------------------------------------------------------------------ airflow
 

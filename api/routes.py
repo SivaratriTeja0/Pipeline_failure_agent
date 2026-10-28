@@ -200,6 +200,12 @@ class NewPrincipalRequest(BaseModel):
     roles: list[Role] = Field(min_length=1, max_length=len(Role))
 
 
+class LLMConsentRequest(BaseModel):
+    """SPEC B3: a strict yes or no. Who changed it comes from the auth layer."""
+
+    llm_consent: StrictBool
+
+
 class RolesRequest(BaseModel):
     roles: list[Role] = Field(min_length=1, max_length=len(Role))
 
@@ -1251,6 +1257,27 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         """Links only: the server never fetches this address."""
         with c.lock:
             return c.connections.set_web_url(connection_id, body.web_url, principal).model_dump(mode="json")
+
+    @app.put("/airflow-connections/{connection_id}/llm-consent")
+    def set_llm_consent(connection_id: str, raw: dict[str, Any] | None = Body(None),
+                        principal: Principal = human_admin) -> dict[str, Any]:
+        """SPEC B3: may this connection's incidents be sent to an LLM. Read before every request, so turning it off
+        stops later requests at once; reports already made are not changed."""
+        raw = raw or {}
+        ignored = sorted(set(raw) - set(LLMConsentRequest.model_fields))
+        if ignored:  # who changed it comes only from the auth layer
+            _log.warning("llm_consent_request_fields_ignored",
+                         extra={"fields": ignored, "principal": principal.principal_id})
+        try:
+            body = LLMConsentRequest.model_validate({k: v for k, v in raw.items() if k not in ignored})
+        except ValidationError as exc:
+            raise RequestValidationError(exc.errors()) from exc
+        with c.lock:
+            view = c.connections.set_llm_consent(connection_id, body.llm_consent, principal)
+        note = ("AI may now be used for this connection's next diagnoses." if body.llm_consent else
+                "Nothing more from this connection is sent to an AI. What was sent before cannot be recalled from "
+                "the provider; reports already made are not changed.")
+        return {**view.model_dump(mode="json"), "note": note}
 
     @app.get("/airflow-connections")
     def list_connections(principal: Principal = reader) -> list[dict[str, Any]]:

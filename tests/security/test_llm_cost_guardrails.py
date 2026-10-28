@@ -290,8 +290,9 @@ def test_planted_keys_never_appear_in_logs_results_console_or_api(monkeypatch, i
     # the failure payload itself carries the key.
     failing = BudgetedProvider(AnthropicProvider(client=StubAnthropic(error=error), fallbacks=False),
                                LLMBudget(BudgetLimits(max_calls=20, max_cost_usd=5, **LIMITS)))
-    api = build_api(env={"ANTHROPIC_API_KEY": PLANTED_ANTHROPIC, "OPENAI_API_KEY": PLANTED_OPENAI},
-                    provider=failing)
+    # SPEC B3: this pipeline has no Airflow connection, so the model is reached only with this consent
+    api = build_api(env={"ANTHROPIC_API_KEY": PLANTED_ANTHROPIC, "OPENAI_API_KEY": PLANTED_OPENAI,
+                         "LLM_CONSENT_WITHOUT_CONNECTION": "true"}, provider=failing)
     assert api.register().status_code == 201
     triage = api.triage(exception=f"boom {PLANTED_ANTHROPIC}")
     assert triage.status_code == 201, triage.text

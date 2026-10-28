@@ -125,6 +125,14 @@ class HealingStore(ABC):
     @abstractmethod
     def is_halted(self) -> bool: ...
 
+    # ---------------------------------------------------------------- per-connection LLM consent (SPEC B3)
+    @abstractmethod
+    def set_llm_consent(self, connection_id: str, consent: bool) -> None: ...
+
+    @abstractmethod
+    def llm_consent(self, connection_id: str) -> bool:
+        """False unless a HUMAN ADMIN turned it on (off by default)."""
+
     # ---------------------------------------------------------------- owner idempotency declarations (SPEC F1)
     @abstractmethod
     def get_declaration(self, pipeline_id: str, task_id: str) -> IdempotencyDeclaration | None: ...
@@ -211,6 +219,7 @@ class InMemoryHealingStore(HealingStore):
         self._executions: list[ExecutionRecord] = []
         self._idempotency_keys: set[str] = set()
         self._halted = False
+        self._llm_consent: dict[str, bool] = {}
         self._declarations: dict[tuple[str, str], IdempotencyDeclaration] = {}
         self._check_declarations: dict[tuple[str, str], CheckTaskDeclaration] = {}
         self._registrations: dict[str, PipelineRegistration] = {}
@@ -360,3 +369,11 @@ class InMemoryHealingStore(HealingStore):
     def is_halted(self) -> bool:
         with self._lock:
             return self._halted
+
+    def set_llm_consent(self, connection_id: str, consent: bool) -> None:
+        with self._lock:
+            self._llm_consent[connection_id] = consent
+
+    def llm_consent(self, connection_id: str) -> bool:
+        with self._lock:
+            return self._llm_consent.get(connection_id, False)

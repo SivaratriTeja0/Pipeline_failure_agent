@@ -319,6 +319,17 @@ class ConnectionManager:
                              payload={"web_url": web_url, "by": principal.principal_id})
         return self.view(connection_id)
 
+    def set_llm_consent(self, connection_id: str, consent: bool, principal: Principal) -> AirflowConnectionView:
+        """SPEC B3, HUMAN ADMIN only (checked by the route). Applies from the next LLM request; it never re-runs or
+        rewrites a past diagnosis, and what was sent before a withdrawal cannot be recalled from the provider."""
+        self._stored(connection_id)
+        self._c.store.set_llm_consent(connection_id, consent)
+        self._c.audit.record(incident_id=f"connection:{connection_id}", actor=principal.audit_actor,
+                             event_type=AuditEventType.LLM_CONSENT_CHANGED,
+                             payload={"by": principal.principal_id, "connection_id": connection_id,
+                                      "llm_consent": consent})
+        return self.view(connection_id)
+
     def web_target(self, connection_id: str) -> tuple[str, str] | None:
         """(browser address, API version) for links into this Airflow, or None for FAKE AIRFLOW (no web UI)."""
         view = self.view(connection_id)
@@ -340,7 +351,8 @@ class ConnectionManager:
     def _shown(self, stored: StoredConnection) -> AirflowConnectionView:
         state = self.repo.credential_state(stored.view.connection_id)
         update: dict[str, Any] = {"demo": self._is_fake(stored.view.base_url),
-                                  "credential_version": state.credential_version}
+                                  "credential_version": state.credential_version,
+                                  "llm_consent": self._c.store.llm_consent(stored.view.connection_id)}
         if stored.write_secret:
             try:
                 fingerprint = self._fingerprint(self.secrets.unseal(stored.write_secret, WRITE))

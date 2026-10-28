@@ -74,6 +74,7 @@ from security.auth import (
 )
 
 HALTED_FLAG = "healing_halted"
+LLM_CONSENT_FLAG = "llm_consent:"  # + connection id (SPEC B3)
 
 
 def engine_url(url: str) -> str:
@@ -338,6 +339,21 @@ class SqlHealingStore(HealingStore):
     def is_halted(self) -> bool:
         with self._db.session() as s:
             row = s.get(FlagRow, HALTED_FLAG)
+            return row is not None and row.value == "true"
+
+    # per-connection LLM consent (SPEC B3): a switch, stored like the halt flag; no row means off
+    def set_llm_consent(self, connection_id: str, consent: bool) -> None:
+        with self._db.session() as s:
+            key = f"{LLM_CONSENT_FLAG}{connection_id}"
+            row = s.get(FlagRow, key)
+            if row is None:
+                s.add(FlagRow(key=key, value=str(consent).lower()))
+            else:
+                row.value = str(consent).lower()
+
+    def llm_consent(self, connection_id: str) -> bool:
+        with self._db.session() as s:
+            row = s.get(FlagRow, f"{LLM_CONSENT_FLAG}{connection_id}")
             return row is not None and row.value == "true"
 
     # owner idempotency declarations (SPEC F1)

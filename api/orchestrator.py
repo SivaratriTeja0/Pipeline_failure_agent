@@ -16,7 +16,8 @@ Principals are passed in by the API layer after authentication; nothing here acc
 from a request body. Phase 5 exposes these operations over HTTP.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
 
@@ -40,6 +41,7 @@ from actions.verification.verifier import Verifier
 from actions.write_access import WriteAccess
 from adapters.base.interfaces import AdapterError, PipelineAdapter, RemediationExecutor
 from agent.evidence_pipeline import EvidencePipeline
+from agent.llm_consent import consent_scope
 from agent.llm_provider import LLMProvider
 from agent.solution import write_solution
 from agent.triage_agent import TriageAgent, TriageContext, TriageResult
@@ -144,9 +146,11 @@ class HealingOrchestrator:
         card_sink: Callable[[SolutionCard], None] | None = None,
         ui_base_url: str = "http://localhost:8501",
         write_access: WriteAccess | None = None,
+        llm_consent: Callable[[PipelineRegistration], str | None] | None = None,
     ) -> None:
         self.settings = settings
         self._provider = provider
+        self._llm_consent = llm_consent
         self._card_sink = card_sink
         self.cards: dict[str, SolutionCard] = {}
         self._notifier = notifier
@@ -271,8 +275,20 @@ class HealingOrchestrator:
                                                   "Incident escalated", fields, self._ui))
         return outcome
 
+    @contextmanager
+    def _llm_scope(self, registration: PipelineRegistration) -> Iterator[None]:
+        """SPEC B3: every LLM request inside (the triage and its solution prose) asks for this pipeline's consent at
+        that moment. Without a consent function (orchestrators built directly, e.g. in tests) no scope is opened."""
+        if self._llm_consent is None:
+            yield
+            return
+        consent = self._llm_consent
+        with consent_scope(lambda: consent(registration)):
+            yield
+
     def handle_failure(self, event: PipelineFailureEvent, registration: PipelineRegistration) -> TriageResult:
-        return self._persist(self._agent.triage(event, registration), event, registration, None)
+        with self._llm_scope(registration):
+            return self._persist(self._agent.triage(event, registration), event, registration, None)
 
     # ------------------------------------------------------------------ re-triage of a failed run (SPEC Part N)
 
@@ -328,8 +344,9 @@ class HealingOrchestrator:
         new_id = "inc-" + canonical_hash([event.platform, event.event_id, "supersedes", incident_id])[:12]
         ctx = TriageContext(incident_id=new_id, investigation_cycle=cycle, supersedes=incident_id,
                             previously_failed_signatures=frozenset(incident.failed_signatures))
-        result = self._persist(self._agent.triage(event, registration, ctx), event, registration, None,
-                               supersedes=incident_id)
+        with self._llm_scope(registration):
+            result = self._persist(self._agent.triage(event, registration, ctx), event, registration, None,
+                                   supersedes=incident_id)
         self._life.move(incident_id, IncidentState.SUPERSEDED, reason=f"superseded by {new_id} (re-triage)")
         self.store.save_incident(self.store.get_incident(incident_id).model_copy(update={"superseded_by": new_id}))
         self._life.record(incident_id, AuditEventType.INCIDENT_SUPERSEDED, {"superseded_by": new_id})
@@ -500,8 +517,9 @@ class HealingOrchestrator:
             previously_failed_signatures=frozenset(incident.failed_signatures),
             evidence_after=event.failure_time, historical_evidence=self.trusted_evidence(incident.incident_id),
             attestations=attestations)
-        result = self._agent.triage(event, incident.registration, ctx)
-        self._persist(result, event, incident.registration, incident)
+        with self._llm_scope(incident.registration):
+            result = self._agent.triage(event, incident.registration, ctx)
+            self._persist(result, event, incident.registration, incident)
         if result.report.incident_state is IncidentState.BLOCKED and incident.failed_signatures:
             self._life.escalate(incident.incident_id, "re-investigation found no safe action after a failed recovery")
         return result

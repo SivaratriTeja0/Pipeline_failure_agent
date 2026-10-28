@@ -1424,6 +1424,26 @@ def page_connect(api: TriageApi) -> None:
         if conn and st.button("Test write access", key="test-write", icon=":material/verified_user:"):
             _show_write_check(call(api.post, f"/airflow-connections/{conn['connection_id']}/test-write", {}))
 
+    with ui.card("conn-ai"):
+        ui.section("AI use for this connection", "smart_toy", "HUMAN ADMIN only; off by default")
+        conn = _connection_picker(conns, "ai-conn")
+        if conn:
+            on = bool(conn.get("llm_consent"))
+            st.caption(("On: this connection's masked evidence may be sent to the configured AI model when a failure "
+                        "is diagnosed." if on else
+                        "Off: nothing from this connection is sent to any AI model. Diagnosis uses the agent's "
+                        "deterministic rules only, and reports say \"AI not used: no consent for this connection\".")
+                       + " Rerun safety, confidence, the plan and approval never depend on the AI.")
+            if on:
+                st.caption("Turning it off stops every later request at once. What was already sent cannot be "
+                           "recalled from the provider, and reports already made are not changed.")
+            if st.button("Turn AI use off" if on else "Allow AI use", key=f"ai-{conn['connection_id']}",
+                         icon=":material/smart_toy:"):
+                done = call(api.put, f"/airflow-connections/{conn['connection_id']}/llm-consent",
+                            {"llm_consent": not on})
+                if done:
+                    _saved_then_redraw(done["note"])
+
     with ui.card("conn-web"):
         ui.section("Web address for links", "open_in_new", "HUMAN ADMIN only")
         st.caption("Solution cards link to the failed task's log and the right Airflow page. They use the Airflow URL "

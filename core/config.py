@@ -127,6 +127,8 @@ class Settings(BaseModel):
     connect_checks_per_hour: int = Field(default=60, ge=1)
     # SPEC Part M: reverse proxies whose X-Forwarded-For is read (normalized CIDR strings; empty = header ignored)
     trusted_proxies: tuple[str, ...] = ()
+    # SPEC B3: may incidents of pipelines without an Airflow connection be sent to an LLM
+    llm_consent_without_connection: bool = False
     anthropic_model: str = ""
     anthropic_api_key_present: bool = False
     llm_provider: LLMProviderName = LLMProviderName.AUTO
@@ -205,6 +207,7 @@ class Settings(BaseModel):
                 e.get("CONNECT_CHECKS_PER_HOST_PER_HOUR"), 20, "CONNECT_CHECKS_PER_HOST_PER_HOUR"),
             connect_checks_per_hour=_int(e.get("CONNECT_CHECKS_PER_HOUR"), 60, "CONNECT_CHECKS_PER_HOUR"),
             trusted_proxies=_trusted_proxies(e.get("TRUSTED_PROXIES")),
+            llm_consent_without_connection=_bool(e.get("LLM_CONSENT_WITHOUT_CONNECTION"), False),
             anthropic_model=e.get("ANTHROPIC_MODEL", ""),
             anthropic_api_key_present=bool(e.get("ANTHROPIC_API_KEY")),
             llm_provider=llm,
