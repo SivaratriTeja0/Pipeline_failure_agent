@@ -134,7 +134,7 @@ def app_for(url: str, page: str, principal: str = "demo-engineer"):
 
 
 PAGES = ["Overview", "Pipelines", "Register Pipeline", "Run Triage", "Incident Details", "Approvals Queue",
-         "Evidence Explorer", "Audit Log", "Reports", "Diagnosis Quality", "Settings", "Users"]
+         "Evidence Explorer", "Audit Log", "Reports", "Diagnosis Quality", "Settings", "Users", "Limits"]
 
 
 @pytest.mark.parametrize("page", PAGES)

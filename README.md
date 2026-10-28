@@ -1073,6 +1073,8 @@ meaning under it. A test keeps the glossary covering every class, safety and con
 - **Overview** also charts incidents per day (last 14 days) by remediation class.
 - **Incident Details** has *Download report (Markdown)*, a printable postmortem summary (evidence is listed by description only; raw log values stay in the system), and a *Similar past incidents* table with the engineer feedback they received. That table is a reading aid only; nothing in it feeds confidence, rerun safety or remediation.
 - **Settings** lets a signed-in user change their password (token auth).
+- **Limits** (`GET /limits`, any signed-in user, read-only) lists every limit, timeout and lifetime in effect: a plain label, the value, what it limits, what happens beyond it (429, BLOCKED, ESCALATED, ...) and whether it is counted in the API process's memory or in the database. The rows come from a fixed list in code; the page never shows a setting's name, a secret, a credential or a reference.
+- **Pipelines** has a *Healing checklist* per pipeline (`GET /pipelines/{id}/healing-checklist`): each thing healing needs, done or missing, and who does it. It only shows; a complete checklist never makes a plan executable.
 - **Evaluation** first shows *Measured accuracy on real incidents* (from engineer feedback, MOCK and LIVE kept separate), then the offline scorecard: the four must-be-zero safety gates, the outcome metrics and a per-scenario expected-vs-actual table. A button re-runs the MOCK evaluation; it is always offline and never live.
 
 ## Demos

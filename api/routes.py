@@ -47,6 +47,7 @@ from api.connections import ConnectionRequestError, RateLimiter
 from api.container import FAKE_AIRFLOW_LABEL, AppContainer
 from api.metrics import CONTENT_TYPE, render_metrics
 from api.webhooks import SIGNATURE_HEADER, verify_webhook
+from api.limits import limits_payload
 from api.healing_setup import (CHECKLIST_NOTE, SetupRequestLimiter, healing_checklist, missing_for_healing,
                                task_checklist)
 from api.plain_errors import operator_hint
@@ -784,6 +785,12 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         return {"pipeline_id": reg.pipeline_id, "requested_by": principal.principal_id, "missing": missing,
                 "note": "Sent to the configured channel. Nothing was changed: an ADMIN sets up healing in Register "
                         "Pipeline, and the operator sets the server's mode and switch."}
+
+    @app.get("/limits")
+    def limits(principal: Principal = reader) -> dict[str, Any]:
+        """SPEC Part P: every limit, timeout and lifetime in effect, from a fixed list. Read-only; no setting name,
+        secret, credential or reference is shown."""
+        return limits_payload(c.settings, c.env, c.login)
 
     @app.get("/pipelines/{pipeline_id}/healing-checklist")
     def healing_checklist_view(pipeline_id: str, principal: Principal = reader) -> dict[str, Any]:

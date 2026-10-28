@@ -459,6 +459,15 @@ class PasswordLogin:
                                                            must_change=must_change))
         self._credentials.revoke_sessions_for(principal_id)  # a password change ends existing sessions
 
+    @property
+    def max_failures(self) -> int:
+        """Wrong passwords in a row before the account is locked."""
+        return self._max_failures
+
+    @property
+    def lockout_minutes(self) -> int:
+        return int(self._lockout.total_seconds() // 60)
+
     def must_change(self, principal_id: str) -> bool:
         """True while the principal still holds a one-time password (SPEC Part O)."""
         credential = self._credentials.get_credential(principal_id)

@@ -27,8 +27,8 @@ from glossary import GLOSSARY, SIDEBAR_ORDER, explain  # noqa: E402
 from airflow_roles import READ_ROLE, WRITE_WARNING, write_role  # noqa: E402
 
 PAGES = ["Overview", "Connect Airflow", "Failed Runs", "Pipelines", "Register Pipeline", "Incident Details",
-         "Approvals Queue", "Evidence Explorer", "Audit Log", "Reports", "Diagnosis Quality", "Settings", "Users",
-         "Run Triage"]
+         "Approvals Queue", "Evidence Explorer", "Audit Log", "Reports", "Diagnosis Quality", "Settings", "Limits",
+         "Users", "Run Triage"]
 # How a page is named in the sidebar. Run Triage (a raw failure payload) is the advanced route: for Airflow, the way
 # in is Connect Airflow, then Failed Runs. Its key stays "Run Triage" so links (?page=Run+Triage) keep working.
 PAGE_LABELS = {"Run Triage": "Advanced: paste a failure"}
@@ -139,7 +139,7 @@ LOGO_FILES = [Path(__file__).resolve().parent / "assets" / name for name in ("lo
 PAGE_ICONS = {"Overview": "home", "Connect Airflow": "link", "Failed Runs": "running_with_errors", "Pipelines": "database", "Register Pipeline": "add", "Run Triage": "play_arrow",
               "Incident Details": "description", "Approvals Queue": "task_alt", "Evidence Explorer": "search",
               "Audit Log": "schedule", "Reports": "bar_chart", "Diagnosis Quality": "rate_review", "Settings": "settings",
-              "Users": "group"}
+              "Users": "group", "Limits": "speed"}
 
 _SIDEBAR_CSS = """<style>
 section[data-testid="stSidebar"]{background:#fff;
@@ -2207,6 +2207,18 @@ def page_settings(api: TriageApi) -> None:
                 st.error(f"Healing halted; blocked plans: {result['blocked_plans']}")
 
 
+def page_limits(api: TriageApi) -> None:
+    ui.page_header("Limits", "Every limit, timeout and lifetime in effect, and what happens beyond it.", "speed")
+    data = call(api.get, "/limits")
+    if not data:
+        return
+    with ui.card("limits"):
+        st.dataframe([{"limit": r["label"], "value": r["value"], "what it limits": r["limits"],
+                       "beyond it": r["beyond"], "counted in": r["counted_in"]} for r in data["limits"]],
+                     width="stretch", hide_index=True)
+        st.caption(data["note"])
+
+
 ROLE_CHOICES = ["VIEWER", "ENGINEER", "APPROVER", "ADMIN"]
 
 
@@ -2295,7 +2307,8 @@ RENDERERS = {"Overview": page_overview, "Connect Airflow": page_connect, "Failed
              "Pipelines": page_pipelines, "Register Pipeline": page_register,
              "Run Triage": page_run_triage, "Incident Details": page_incident, "Approvals Queue": page_approvals,
              "Evidence Explorer": page_evidence, "Audit Log": page_audit, "Reports": page_reports,
-             "Diagnosis Quality": page_quality, "Settings": page_settings, "Users": page_users}
+             "Diagnosis Quality": page_quality, "Settings": page_settings, "Users": page_users,
+             "Limits": page_limits}
 
 
 def main() -> None:
