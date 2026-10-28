@@ -7,6 +7,7 @@
     python -m api.cli enable-principal --id alice       (earlier sessions and tokens stay void)
     python -m api.cli set-roles --id alice --roles VIEWER
     python -m api.cli set-password --id alice          (prompts; HUMAN principals only, for UI sign-in)
+    python -m api.cli unlock-principal --id alice      (clears a sign-in lock; the password is kept)
     python -m api.cli export-labelled --out labelled.jsonl  (incidents engineers gave feedback on)
     python -m api.cli generate-secrets-key               (a Fernet key for SECRETS_ENCRYPTION_KEY)
     python -m api.cli db-check                             (which database DATABASE_URL points to, row counts)
@@ -106,6 +107,8 @@ def main(argv: list[str] | None = None) -> int:
     roles = sub.add_parser("set-roles")
     roles.add_argument("--id", required=True)
     roles.add_argument("--roles", required=True)
+    unlock = sub.add_parser("unlock-principal", help="clear a sign-in lock and the failure count; keeps the password")
+    unlock.add_argument("--id", required=True)
     password = sub.add_parser("set-password")
     password.add_argument("--id", required=True)
     password.add_argument("--password-stdin", action="store_true", help="read the password from stdin")
@@ -204,6 +207,18 @@ def main(argv: list[str] | None = None) -> int:
             print(_refusal(exc), file=sys.stderr)
             return 1
         print(f"{'disabled' if disabling else 'enabled'} {args.id}")
+    elif args.command == "unlock-principal":
+        # SPEC Part M: whoever can run this already has server access (A8); audited, never with the password
+        try:
+            cleared, locked_at = PasswordLogin(store, SqlCredentialStore(db)).unlock(args.id)
+        except PasswordPolicyError as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 1
+        audited(AuditEventType.ACCOUNT_UNLOCKED, args.id, failures_cleared=cleared,
+                locked_at=locked_at.isoformat() if locked_at else None)
+        print(f"unlocked {args.id}: {cleared} failed sign-in(s) cleared"
+              + (f", locked since {locked_at.isoformat()}" if locked_at else ", it was not locked")
+              + "; the password is unchanged")
     elif args.command == "set-password":
         secret = _password(args.id, args.password_stdin)
         if secret is None:

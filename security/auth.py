@@ -468,6 +468,25 @@ class PasswordLogin:
     def lockout_minutes(self) -> int:
         return int(self._lockout.total_seconds() // 60)
 
+    def unlock(self, principal_id: str) -> tuple[int, datetime | None]:
+        """Clear the lock and the failure count, keeping the password (SPEC Part M). Returns (failures cleared, when the
+        lock was set or None). A lock is set after max_failures wrong passwords and resets the stored count, so a lock
+        counts as those failures plus any stored since."""
+        stored = self._principals.find_by_id(principal_id)
+        if stored is None:
+            raise PasswordPolicyError(f"unknown principal {principal_id!r}")
+        if stored.principal.principal_type is not PrincipalType.HUMAN:
+            raise PasswordPolicyError("SERVICE principals have no password, so nothing to unlock")
+        with self._lock:
+            credential = self._credentials.get_credential(principal_id)
+            if credential is None:
+                raise PasswordPolicyError(f"{principal_id} has no password, so nothing to unlock")
+            locked_at = None if credential.locked_until is None else credential.locked_until - self._lockout
+            cleared = credential.failed_attempts + (self._max_failures if locked_at is not None else 0)
+            self._credentials.save_credential(credential.model_copy(update={"failed_attempts": 0,
+                                                                           "locked_until": None}))
+        return cleared, locked_at
+
     def must_change(self, principal_id: str) -> bool:
         """True while the principal still holds a one-time password (SPEC Part O)."""
         credential = self._credentials.get_credential(principal_id)
