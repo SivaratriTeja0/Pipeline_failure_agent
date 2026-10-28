@@ -207,7 +207,7 @@ Found while answering four questions from the code (no change during the review)
 | B-10 | P2 | `frontend/streamlit_app.py` (main, page_connect) | Found in the same rehearsal: after a save on Connect Airflow, and when switching pages, faded copies of the previous cards stayed on screen until the slow page finished loading (Streamlit keeps stale elements at reused positions; the save message shifted every card down one slot) | The save message has a fixed slot; on a page switch the page area is first replaced by an empty slot, so the old page is dropped at once. Same-page reruns keep their elements (no flicker) | **fixed** (display only; UI startup tests pass; not yet confirmed by eye in a browser) |
 | B-11 | P2 | `frontend/streamlit_app.py` (old page_evidence) | Found while redesigning the Evidence Explorer: the old page put the first 80 characters of each untrusted evidence description into an expander title, which Streamlit renders as Markdown, so a log line could shape the page (a `javascript:` link, emphasis, prompt-injection text shown as if part of the UI). Shown by `test_evidence_explorer_renders_hostile_evidence_inertly`, which fails against the old page | The redesigned page shows evidence text and values only in tables, plain text and the JSON viewer; titles, captions and labels carry only code-written words and identifiers | **fixed** (`tests/integration/test_servers_start.py`, `tests/integration/test_evidence_explorer.py`) |
 
-## 8. Postgres not run per commit for 5549771, 2549ba8, bb17e53, 4836787, 6fe5e0d; passed at c994287 and 88d94ef
+## 8. Postgres not run per commit for 5549771, 2549ba8, bb17e53, 4836787, 6fe5e0d; passed at c994287, 88d94ef and a7550a5
 
 The last full PostgreSQL runs (throwaway `postgres:16` on 127.0.0.1) were `4df5d6d` (2026-10-21, 2,166 passed) and
 `855726e` (2026-10-22, 2,189 passed). The run for `5549771` broke off part-way: from about 12:21 local time on
@@ -239,3 +239,13 @@ container was removed and `docker ps -a` was empty afterwards. The in-memory and
 code; `88d94ef` changes only the live kit script, a comment and its result files): 2,451 passed + 7 skipped each.
 The counts again include the 11 uncommitted `tests/eval/test_etl_kit.py` tests. The 15 commits were not run one by
 one; no bisect was needed.
+
+**Run at `a7550a5` (2026-10-27 to 28), which contains the 10 commits after `35730c4` (`073ccc8` to `a7550a5`: S2 user
+management with schema version 4, and Stage 3):** PostgreSQL passed, 2,487 collected = 2,487 passed + 0 skipped +
+0 failed, on the same kind of throwaway `postgres:16` (same guards); driver psycopg 3.3.6 `binary`, libpq 18.0.4, no
+other driver loaded; the container was removed and `docker ps -a` was empty afterwards. Its wall time (16 h) is
+standby, not test time. SQLite at the same head: 2,487 collected = 2,480 passed + 7 skipped + 0 failed. In memory:
+2,477 passed + 7 skipped + 3 failed; the 3 were in `tests/integration/test_servers_start.py`, which ran while the
+machine was in standby (two UI script timeouts flagged as paused for 955 s and 3,156 s, and one UI check in the same
+module). That file, rerun alone with the machine awake, passed 26/26. The counts include the 12 uncommitted
+`tests/eval/test_etl_kit.py` tests. No bisect was needed.
