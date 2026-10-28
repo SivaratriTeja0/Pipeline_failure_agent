@@ -178,6 +178,15 @@ def test_explicit_paths_are_scanned_untracked_or_not_and_the_exit_code_decides(t
     assert "leaky.yml:1: possible secret (secret assignment)" in out and _LIT not in out
 
 
+def test_the_command_line_scans_the_given_paths_not_the_tracked_files(tmp_path):
+    leaky = tmp_path / "leaky.yml"
+    leaky.write_text('POSTGRES_PASSWORD: "' + _LIT + '"\n', encoding="utf-8")
+    result = subprocess.run([sys.executable, str(REPO / "scripts" / "check_no_secrets.py"), str(leaky)], cwd=REPO,
+                            capture_output=True, text=True)
+    assert result.returncode == 1, result.stdout
+    assert "1 file(s) scanned, 1 finding(s)" in result.stdout and "tracked files" not in result.stdout
+
+
 def test_the_env_file_check_flags_only_secret_named_values_and_prints_names_only(tmp_path, capsys):
     secret_value = "Zq" + _LIT + "77"
     env = tmp_path / ".env"
