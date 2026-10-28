@@ -75,6 +75,7 @@ from core.onboarding import (MARKER_TIP, QUESTION_HELP, OnboardingError, answers
 from core.models.remediation import RemediationPlan, compute_plan_hash
 from core.models.report import UniversalTriageReport
 from core.remediation.audit import verify_audit_chain
+from core.trusted_proxies import client_address, parse_trusted_proxies
 from core.remediation.outcome import ended_by_dry_run_only
 from core.remediation.progress import build_progress
 from core.remediation.solution_card import primary_action_for
@@ -464,13 +465,17 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
 
     # Per-client sliding window on sign-in (A-10): limits password guessing, scrypt CPU floods and drive-by lockouts.
     login_limiter = RateLimiter(limit=int(c.env.get("LOGIN_ATTEMPTS_PER_MINUTE") or 10), window_seconds=60)
+    proxies = parse_trusted_proxies(",".join(c.settings.trusted_proxies))  # validated at startup (SPEC Part M)
 
     @app.post("/auth/login")
     def login(body: LoginRequest, request: Request) -> dict[str, Any]:
         """Password sign-in (token auth provider only). Returns a short-lived session bearer token."""
         if c.login is None:
             raise HTTPException(404, "password sign-in is available only with AUTH_PROVIDER=token")
-        if not login_limiter.allow(request.client.host if request.client else "unknown"):
+        # SPEC Part M: the TCP peer, or behind a listed proxy the right-most X-Forwarded-For address not listed
+        client = client_address(request.client.host if request.client else None,
+                                ",".join(request.headers.getlist("x-forwarded-for")), proxies)
+        if not login_limiter.allow(client):
             raise HTTPException(429, "too many sign-in attempts from this client; wait a minute")
         try:
             # No global lock: the slow password check must never stall approvals or executions (A-10).
@@ -480,7 +485,8 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
             if exc.principal_known:
                 c.audit.record(incident_id=f"auth:{body.principal_id}", actor="SYSTEM",
                                event_type=AuditEventType.AUTH_FAILURE,
-                               payload={"action": "login", "locked": exc.locked, "reason": str(exc)})
+                               payload={"action": "login", "locked": exc.locked, "reason": str(exc),
+                                        "client": client})
             _log.warning("login_refused", extra={"locked": exc.locked})
             if exc.locked:
                 raise HTTPException(429, "too many failed sign-ins; try again later") from exc
@@ -490,7 +496,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         principal = result.principal
         c.audit.record(incident_id=f"auth:{principal.principal_id}", actor=principal.audit_actor,
                        event_type=AuditEventType.LOGIN_SUCCEEDED,
-                       payload={"expires_at": result.expires_at.isoformat()})
+                       payload={"expires_at": result.expires_at.isoformat(), "client": client})
         return {"token": result.token, "token_type": "bearer", "expires_at": result.expires_at.isoformat(),
                 "must_change_password": c.login.must_change(principal.principal_id),
                 "principal": {"principal_id": principal.principal_id,

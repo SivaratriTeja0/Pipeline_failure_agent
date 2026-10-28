@@ -1252,6 +1252,7 @@ All variables are listed in `.env.example` with safe defaults.
 | `CONNECTION_TESTS_PER_CONNECTION_PER_HOUR` | `6` | Tests of one connection per hour, across everyone; 429 beyond |
 | `CONNECT_CHECKS_PER_HOST_PER_HOUR` | `20` | Read-credential checks against one Airflow host and port per hour, across everyone; 429 beyond |
 | `CONNECT_CHECKS_PER_HOUR` | `60` | Read-credential checks on the whole server per hour; 429 beyond |
+| `TRUSTED_PROXIES` | (empty) | Reverse proxies in front of the API (IPs or CIDR ranges). The client address for login rate limits and the login audit is the TCP peer; only when the peer is listed is `X-Forwarded-For` read, taking its right-most address that is not a listed proxy. Empty: the header is ignored. `*` and catch-all ranges (`0.0.0.0/0`, `::/0`) refuse startup |
 | `CREDENTIAL_ENV_READ_NAMES` | (empty) | `env:` names a read credential may reference: exact names or `PREFIX_*` (prefix of at least 4 characters). Server settings are always refused. Keep empty when hosting for a customer |
 | `CREDENTIAL_ENV_WRITE_NAMES` | (empty) | The same, for write credentials. A name may not be on both lists |
 | `AIRFLOW_ALLOWED_HOSTS` | (empty) | Comma-separated hosts that may resolve to private addresses (loopback also needs DEMO_MODE) |

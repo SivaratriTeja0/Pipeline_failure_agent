@@ -9,6 +9,8 @@ from enum import Enum
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from core.trusted_proxies import parse_trusted_proxies
+
 
 class ConfigurationError(RuntimeError):
     """Raised when the configuration is unsafe or inconsistent. Startup must abort."""
@@ -39,6 +41,14 @@ def _bool(raw: str | None, default: bool) -> bool:
     if value in {"0", "false", "no", "off"}:
         return False
     raise ConfigurationError(f"invalid boolean value: {raw!r}")
+
+
+def _trusted_proxies(raw: str | None) -> tuple[str, ...]:
+    """SPEC Part M: refuse a malformed entry, a wildcard and any catch-all range at startup."""
+    try:
+        return tuple(str(network) for network in parse_trusted_proxies(raw))
+    except ValueError as exc:
+        raise ConfigurationError(f"TRUSTED_PROXIES: {exc}") from None
 
 
 def _positive_float(raw: str | None, name: str) -> float | None:
@@ -115,6 +125,8 @@ class Settings(BaseModel):
     connection_tests_per_connection_per_hour: int = Field(default=6, ge=1)
     connect_checks_per_host_per_hour: int = Field(default=20, ge=1)
     connect_checks_per_hour: int = Field(default=60, ge=1)
+    # SPEC Part M: reverse proxies whose X-Forwarded-For is read (normalized CIDR strings; empty = header ignored)
+    trusted_proxies: tuple[str, ...] = ()
     anthropic_model: str = ""
     anthropic_api_key_present: bool = False
     llm_provider: LLMProviderName = LLMProviderName.AUTO
@@ -192,6 +204,7 @@ class Settings(BaseModel):
             connect_checks_per_host_per_hour=_int(
                 e.get("CONNECT_CHECKS_PER_HOST_PER_HOUR"), 20, "CONNECT_CHECKS_PER_HOST_PER_HOUR"),
             connect_checks_per_hour=_int(e.get("CONNECT_CHECKS_PER_HOUR"), 60, "CONNECT_CHECKS_PER_HOUR"),
+            trusted_proxies=_trusted_proxies(e.get("TRUSTED_PROXIES")),
             anthropic_model=e.get("ANTHROPIC_MODEL", ""),
             anthropic_api_key_present=bool(e.get("ANTHROPIC_API_KEY")),
             llm_provider=llm,
