@@ -48,6 +48,7 @@ from api.container import FAKE_AIRFLOW_LABEL, AppContainer
 from api.metrics import CONTENT_TYPE, render_metrics
 from api.webhooks import SIGNATURE_HEADER, verify_webhook
 from api.limits import limits_payload
+from api.sign_in_limits import WINDOW as FAILED_SIGN_IN_WINDOW, FailedSignInLimit
 from api.healing_setup import (CHECKLIST_NOTE, SetupRequestLimiter, healing_checklist, missing_for_healing,
                                task_checklist)
 from api.plain_errors import operator_hint
@@ -487,6 +488,8 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
     # validated at startup (SPEC Part M); nothing but this route reads X-Forwarded-For
     proxies = parse_trusted_proxies(",".join(c.settings.trusted_proxies))
     ui_servers = parse_trusted_proxies(",".join(c.settings.trusted_ui_servers))
+    # SPEC Part M: failed sign-ins from every client together; reads no address or header
+    failed_sign_ins = FailedSignInLimit(c.settings.failed_sign_ins_per_minute, c.clock)
 
     @app.post("/auth/login")
     def login(body: LoginRequest, request: Request) -> dict[str, Any]:
@@ -499,6 +502,8 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                                                ",".join(request.headers.getlist("x-forwarded-for")), proxies,
                                                ui_servers)
         seen = {"client": client, "via": via, **({"forwarded_rejected": rejected} if rejected else {})}
+        if failed_sign_ins.refusing():
+            raise HTTPException(429, "too many failed sign-ins on this server; wait a minute")
         if not login_limiter.allow(limiter_key(client)):
             raise HTTPException(429, "too many sign-in attempts from this client; wait a minute")
         try:
@@ -506,6 +511,12 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
             # PasswordLogin serialises its own failure counter.
             result = c.login.login(body.principal_id, body.password)
         except LoginError as exc:
+            tripped = failed_sign_ins.record_failure()
+            if tripped is not None:  # a security event, not a person's mistake
+                window = int(FAILED_SIGN_IN_WINDOW.total_seconds())
+                _log.warning("sign_in_flood", extra={"failed_sign_ins": tripped, "window_seconds": window})
+                c.audit.record(incident_id="auth:server", actor="SYSTEM", event_type=AuditEventType.SIGN_IN_FLOOD,
+                               payload={"failed_sign_ins": tripped, "window_seconds": window})
             if exc.principal_known:
                 c.audit.record(incident_id=f"auth:{body.principal_id}", actor="SYSTEM",
                                event_type=AuditEventType.AUTH_FAILURE,

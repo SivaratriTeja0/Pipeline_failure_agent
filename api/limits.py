@@ -44,6 +44,10 @@ def limits_view(s: Settings, env: dict[str, str], login: PasswordLogin | None) -
              "ESCALATED; nothing is ever resent", DATABASE),
         _row("sign_ins_per_client", "Sign-in attempts per client", f"{sign_ins} per minute",
              "password sign-ins from one client address", "429 Too Many Requests", MEMORY),
+        _row("failed_sign_ins", "Failed sign-ins on this server", f"{s.failed_sign_ins_per_minute} per minute",
+             "wrong passwords from every client together", "429 for every sign-in until the minute has passed. A "
+             "brake on guessing at scale, not a protection for availability: enough wrong passwords block everyone's "
+             "sign-ins for a minute", MEMORY),
         _row("session_lifetime", "Sign-in session", f"{s.session_ttl_minutes} minutes",
              "how long one sign-in lasts", "sign in again", DATABASE),
         _row("write_checks", "Write-access checks per connection", f"{s.write_checks_per_hour} per hour",

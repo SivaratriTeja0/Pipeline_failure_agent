@@ -38,7 +38,7 @@ def test_limits_lists_every_limit_with_value_and_effect():
     assert by_key["sign_ins_per_client"]["value"] == "9 per minute"
     assert by_key["healing_cycles"]["beyond"].startswith("ESCALATED")
     assert {"API process memory", "the database"} <= {r["counted_in"] for r in rows}
-    for key in ("healing_cycles", "approval_lifetime", "high_risk_approvals", "tasks_per_plan", "actions_per_dag",
+    for key in ("healing_cycles", "failed_sign_ins", "approval_lifetime", "high_risk_approvals", "tasks_per_plan", "actions_per_dag",
                 "verification", "reconcile", "sign_ins_per_client", "password_lockout", "session_lifetime",
                 "write_checks", "write_check_validity", "healing_setup_requests", "read_check_timeouts",
                 "read_checks_per_person", "connection_tests", "read_checks_per_host", "read_checks_per_server",

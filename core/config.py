@@ -140,6 +140,8 @@ class Settings(BaseModel):
     trusted_proxies: tuple[str, ...] = ()
     # SPEC Part M: the agent's own UI servers; each may forward exactly one address for a sign-in
     trusted_ui_servers: tuple[str, ...] = ()
+    # SPEC Part M: failed sign-ins per minute from every client together; a brake on guessing, not availability
+    failed_sign_ins_per_minute: int = Field(default=300, ge=1)
     # SPEC B3: may incidents of pipelines without an Airflow connection be sent to an LLM
     llm_consent_without_connection: bool = False
     anthropic_model: str = ""
@@ -221,6 +223,7 @@ class Settings(BaseModel):
             connect_checks_per_hour=_int(e.get("CONNECT_CHECKS_PER_HOUR"), 60, "CONNECT_CHECKS_PER_HOUR"),
             trusted_proxies=(proxies := _trusted_proxies(e.get("TRUSTED_PROXIES"))),
             trusted_ui_servers=_trusted_ui_servers(e.get("TRUSTED_UI_SERVERS"), proxies),
+            failed_sign_ins_per_minute=_int(e.get("FAILED_SIGN_INS_PER_MINUTE"), 300, "FAILED_SIGN_INS_PER_MINUTE"),
             llm_consent_without_connection=_bool(e.get("LLM_CONSENT_WITHOUT_CONNECTION"), False),
             anthropic_model=e.get("ANTHROPIC_MODEL", ""),
             anthropic_api_key_present=bool(e.get("ANTHROPIC_API_KEY")),

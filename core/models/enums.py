@@ -404,6 +404,7 @@ class AuditEventType(str, Enum):
     PRINCIPAL_ENABLED = "PRINCIPAL_ENABLED"  # SPEC Part O: re-enabled; earlier sessions and tokens stay void
     PASSWORD_RESET = "PASSWORD_RESET"  # SPEC Part O: an ADMIN reset it; a one-time value, never in the payload
     LLM_CONSENT_CHANGED = "LLM_CONSENT_CHANGED"  # SPEC B3: who, which connection, on or off
+    SIGN_IN_FLOOD = "SIGN_IN_FLOOD"  # SPEC Part M: the server-wide failed-sign-in limit tripped (count, window)
     DEPLOYMENT_BOUND = "DEPLOYMENT_BOUND"  # SPEC A8: the database is bound to this deployment's customer
     HEALING_SETUP_REQUESTED = "HEALING_SETUP_REQUESTED"  # SPEC Part Q: asked for healing; changes nothing
     # every read-credential check attempt (Connect, read replacement, Test), refused or not: who, action, connection,

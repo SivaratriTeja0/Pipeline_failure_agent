@@ -1207,6 +1207,7 @@ lifetime only.
 | `WRITE_CHECKS_PER_HOUR` (write-access check) | API process memory |
 | `CONNECT_CHECKS_PER_PRINCIPAL_PER_10_MINUTES`, `CONNECTION_TESTS_PER_CONNECTION_PER_HOUR`, `CONNECT_CHECKS_PER_HOST_PER_HOUR`, `CONNECT_CHECKS_PER_HOUR` | API process memory |
 | `HEALING_SETUP_REQUESTS_PER_PIPELINE_PER_HOUR` and one request per principal per pipeline per hour | API process memory |
+| `FAILED_SIGN_INS_PER_MINUTE` (failed sign-ins, all clients together) | API process memory |
 | Password lockout (failed attempts, locked until) | the database: kept across restarts and shared by processes |
 | `MAX_ACTIONS_PER_DAG_PER_HOUR`, `MAX_HEALING_CYCLES` | the database (counted from stored plans and incidents): kept and shared |
 
@@ -1255,6 +1256,7 @@ All variables are listed in `.env.example` with safe defaults.
 | `CONNECTION_TESTS_PER_CONNECTION_PER_HOUR` | `6` | Tests of one connection per hour, across everyone; 429 beyond |
 | `CONNECT_CHECKS_PER_HOST_PER_HOUR` | `20` | Read-credential checks against one Airflow host and port per hour, across everyone; 429 beyond |
 | `CONNECT_CHECKS_PER_HOUR` | `60` | Read-credential checks on the whole server per hour; 429 beyond |
+| `FAILED_SIGN_INS_PER_MINUTE` | `300` | Failed sign-ins per minute from every client together (API process memory). Beyond it every sign-in gets 429 until the minute has passed, and a `SIGN_IN_FLOOD` security event is logged and audited. A brake on guessing at scale, not a protection for availability: anyone sending enough wrong passwords can block everyone's sign-ins for a minute |
 | `TRUSTED_UI_SERVERS` | (empty) | The agent's own UI servers (IPs or CIDR ranges). From these, a sign-in may carry exactly one forwarded browser address in `X-Forwarded-For`; anything else is rejected, the server's own address is used, and the audit says why. No entry may overlap `TRUSTED_PROXIES`; the same refusals apply (`*`, catch-all ranges) |
 | `TRUSTED_PROXIES` | (empty) | Reverse proxies in front of the API (IPs or CIDR ranges). The client address for login rate limits and the login audit is the TCP peer; only when the peer is listed is `X-Forwarded-For` read, taking its right-most address that is not a listed proxy. Empty: the header is ignored. `*` and catch-all ranges (`0.0.0.0/0`, `::/0`) refuse startup |
 | `CREDENTIAL_ENV_READ_NAMES` | (empty) | `env:` names a read credential may reference: exact names or `PREFIX_*` (prefix of at least 4 characters). Server settings are always refused. Keep empty when hosting for a customer |
@@ -1449,6 +1451,9 @@ sign-in counts under the UI server's address. The forwarded address is used only
 and the sign-in audit, never for anything else. Addresses are normalized; an IPv6 browser counts as its /64 for the
 limit (deliberately coarse), while the audit records the full address and which rule matched (`via`: `ui_server`,
 `proxy` or `direct`). The per-account lock (5 wrong passwords, 15 minutes) applies whatever address is used.
+`FAILED_SIGN_INS_PER_MINUTE` (default 300) refuses every sign-in for the rest of the minute once that many have
+failed across all clients: a brake on guessing at scale, not a protection for availability, because it can be used
+to block everyone's sign-ins. A reverse proxy's own rate limit is the place to protect availability.
 
 The local stack (`docker-compose.yml`) gives the UI container the fixed address `172.30.57.10` on a pinned subnet
 (`172.30.57.0/28`) and lists that one address in `TRUSTED_UI_SERVERS`. A less strict alternative is to list the
