@@ -1392,14 +1392,20 @@ server {
     server_name triage.example.com;
     ssl_certificate     /etc/ssl/triage.example.com.pem;
     ssl_certificate_key /etc/ssl/triage.example.com.key;
+    client_max_body_size 1m;       # the UI has no file uploads
+    client_body_timeout  15s;
     location / {
         proxy_pass http://127.0.0.1:8501;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
         proxy_set_header Host $host;
+        # append the client's address on the right; never replace what arrived
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_read_timeout 3600s;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 3600s;  # the WebSocket stays open while the page is open
+        proxy_no_cache 1;
+        proxy_cache_bypass 1;
     }
 }
 # API: only if something outside this server must call it (webhook, SERVICE tokens)
@@ -1408,10 +1414,20 @@ server {
     server_name triage-api.example.com;
     ssl_certificate     /etc/ssl/triage-api.example.com.pem;
     ssl_certificate_key /etc/ssl/triage-api.example.com.key;
+    client_max_body_size 1m;       # failure payloads and evidence are cut to 200,000 bytes by the server anyway
+    client_body_timeout  15s;
     location / {
         proxy_pass http://127.0.0.1:8000;
         proxy_set_header Host $host;
+        # append the client's address on the right; never replace what arrived
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_connect_timeout 5s;
+        proxy_send_timeout    30s;
+        proxy_read_timeout    120s;  # a diagnosis reads Airflow and may call the model
+        # API responses carry incidents, plans and audit trails: never cache them
+        proxy_no_cache 1;
+        proxy_cache_bypass 1;
+        add_header Cache-Control "no-store" always;
     }
 }
 ```
@@ -1514,7 +1530,7 @@ The core stays untouched; the ExamplePlatform test proves this with checksums.
 
 ## Limitations
 
-- **Real Airflow:** exercised only against local, throwaway Airflow 2.10.5 and 3.3.2 in Docker: one automated hero run each, DRY_RUN and LIVE, healed and verified, 19/19 checks each (see [Validating against a real Airflow](#validating-against-a-real-airflow)). Not run against a shared or production Airflow, not under load, not with mapped tasks, and not with the FAB auth manager on 3.x. On Airflow 3 the agent needs operator-issued JWTs (24 h by default) and cannot renew them itself.
+- **Real Airflow:** exercised only against local, throwaway Airflow 2.10.5 and 3.3.2 in Docker: one automated hero run each, DRY_RUN and LIVE, through a saved connection with `env:` references, healed and verified, 20/20 checks each on 2026-10-27 at commit `88d94ef` (`demo/live_test/results/airflow-2.10.5.json`, `demo/live_test/results/airflow-3.3.2.json`; see [Validating against a real Airflow](#validating-against-a-real-airflow)). Not run against a shared or production Airflow, not under load, not with mapped tasks, and not with the FAB auth manager on 3.x. On Airflow 3 the agent needs operator-issued JWTs (24 h by default) and cannot renew them itself.
 - **LLM:** `AnthropicProvider` and `OpenAIProvider` are tested only with stub clients, and MOCK evaluation does not measure diagnostic accuracy.
 - **Solution card quality depends on the model** and has been reviewed by a person on **0 cards** so far: the capped live evaluation and its review pack (Phase 8, Y5) have not been run yet. Until then, card prose has been seen only from the scripted MOCK.
 - **Spec deviation (OpenAI):** SPEC B3 names Anthropic and the mock as the providers; `OpenAIProvider` was added at the project owner's request. It sits behind the same `LLMProvider` interface, so the trust boundary is unchanged: the model gets only masked, delimited evidence, is offered no tools, and returns text that is parsed into strict schemas; deterministic code still decides confidence, rerun safety, the action and the task list. Evidence text (masked) is sent to whichever provider is configured, and only for a connection whose AI use a HUMAN ADMIN allowed (below).

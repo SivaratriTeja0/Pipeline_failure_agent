@@ -8,7 +8,7 @@ The agent was run end to end against two **local, throwaway** Airflow instances 
 | REST API | `/api/v1` | `/api/v2` (`/api/v1` returns 404) |
 | Agent setting | `api_version: v1` (default) | `api_version: v2` |
 | Auth used | Basic auth (FAB, `airflow.api.auth.backend.basic_auth`) | JWT bearer token only; Basic auth returns 401 |
-| Hero result | **Healthy**: 19/19 checks passed | **Healthy**: 19/19 checks passed |
+| Hero result | **Healthy**: 20/20 checks passed (2026-10-27, commit `88d94ef`) | **Healthy**: 20/20 checks passed (2026-10-27, commit `88d94ef`) |
 | Raw results | [`demo/live_test/results/airflow-2.10.5.json`](../demo/live_test/results/airflow-2.10.5.json) | [`demo/live_test/results/airflow-3.3.2.json`](../demo/live_test/results/airflow-3.3.2.json) |
 | Recorded fixtures | `tests/contract/fixtures/airflow_2_10_5_recorded/` | `tests/contract/fixtures/airflow_3_3_2_recorded/` |
 

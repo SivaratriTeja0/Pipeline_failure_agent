@@ -42,6 +42,21 @@ def test_hosting_it_binds_locally_uses_https_and_lists_only_the_proxy():
     assert "Known limit: sign-ins through the UI share one budget" in text  # stated, not hidden
 
 
+def test_the_nginx_example_appends_forwarded_for_limits_bodies_and_time_and_never_caches_the_api():
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    nginx = readme.split("### Hosting it", 1)[1].split("```nginx", 1)[1].split("```", 1)[0]
+    ui, api = nginx.split("# API:", 1)
+    for block in (ui, api):
+        assert "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;" in block  # appended, never replaced
+        assert "$remote_addr" not in block and "real_ip" not in block
+        for directive in ("client_max_body_size", "client_body_timeout", "proxy_connect_timeout",
+                          "proxy_read_timeout", "proxy_no_cache 1;", "proxy_cache_bypass 1;"):
+            assert directive in block, directive
+        assert "proxy_cache " not in block and "proxy_cache_valid" not in block
+    for directive in ("proxy_send_timeout", 'add_header Cache-Control "no-store" always;'):
+        assert directive in api, directive
+
+
 def test_the_lock_the_readme_quotes_is_the_codes_default():
     defaults = inspect.signature(PasswordLogin.__init__).parameters
     failures, minutes = defaults["max_failures"].default, defaults["lockout_minutes"].default
