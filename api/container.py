@@ -57,6 +57,7 @@ from security.credential_refs import CredentialReferenceError, ReferencePolicy
 from security.url_safety import UnsafeUrlError, check_web_url
 
 _log = get_logger(__name__)
+NO_PROXY_LIST = "none (X-Forwarded-For is ignored)"  # SPEC Part M startup line
 _CUSTOMER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 DEMO_CUSTOMER = "demo"
 
@@ -131,6 +132,10 @@ class AppContainer:
         except CredentialReferenceError as exc:
             raise ConfigurationError(str(exc)) from exc
         _log.info("credential_reference_names", extra=self.credential_refs.matched_names(e))  # names only
+        # SPEC Part M: which proxy entries are in effect (addresses only; nothing else reads X-Forwarded-For)
+        _log.info("proxy_lists_in_effect", extra={
+            "TRUSTED_PROXIES": ", ".join(settings.trusted_proxies) or NO_PROXY_LIST,
+            "TRUSTED_UI_SERVERS": ", ".join(settings.trusted_ui_servers) or NO_PROXY_LIST})
         uses_fake = airflow_http is None and not e.get("AIRFLOW_API_BASE_URL") and settings.demo_mode
         if uses_fake and clock is utcnow:
             # FAKE AIRFLOW (DEMO) fixtures are dated around DEMO_NOW; run the demo on a clock that starts

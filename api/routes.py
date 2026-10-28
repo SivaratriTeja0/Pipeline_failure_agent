@@ -196,6 +196,8 @@ class HealingSetupRequest(BaseModel):
 
 
 PUBLIC_PATHS = frozenset({"/health"})  # the only endpoint without authentication (SPEC Part O)
+UNLISTED_FORWARDING_WARNING = ("X-Forwarded-For received but TRUSTED_PROXIES and TRUSTED_UI_SERVERS are empty: if a "
+                               "reverse proxy or the agent's UI is in front, list it")
 
 
 class NewPrincipalRequest(BaseModel):
@@ -270,6 +272,18 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                   openapi_url="/openapi.json" if docs else None)
     app.state.container = container
     c = container
+
+    unlisted_forwarding = {"warned": False}
+
+    @app.middleware("http")
+    async def warn_forwarded_without_lists(request: Request, call_next):
+        """SPEC Part M: X-Forwarded-For arriving while both lists are empty usually means a proxy or the UI is in
+        front but not listed. One warning per process, without the value; the header is still ignored."""
+        if (not c.settings.trusted_proxies and not c.settings.trusted_ui_servers
+                and not unlisted_forwarding["warned"] and "x-forwarded-for" in request.headers):
+            unlisted_forwarding["warned"] = True
+            _log.warning("forwarded_for_without_trusted_lists", extra={"detail": UNLISTED_FORWARDING_WARNING})
+        return await call_next(request)
 
     @app.middleware("http")
     async def never_store(request: Request, call_next):

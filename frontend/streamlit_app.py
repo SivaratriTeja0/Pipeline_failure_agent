@@ -8,6 +8,7 @@ anything: Approve/Reject are shown only to permitted principals, and the API enf
 import base64
 import html
 import json
+import logging
 import os
 import sys
 from datetime import date, datetime, timedelta, timezone
@@ -25,7 +26,7 @@ from report_export import (failing_code_line, incident_markdown, outcome_summary
 from status_view import DRY_RUN_HINT, resolved_count, split_attention  # noqa: E402
 from glossary import GLOSSARY, SIDEBAR_ORDER, explain  # noqa: E402
 from airflow_roles import READ_ROLE, WRITE_WARNING, write_role  # noqa: E402
-from forwarding import browser_address  # noqa: E402
+from forwarding import browser_address, startup_line, unlisted_forwarding_warning  # noqa: E402
 
 PAGES = ["Overview", "Connect Airflow", "Failed Runs", "Pipelines", "Register Pipeline", "Incident Details",
          "Approvals Queue", "Evidence Explorer", "Audit Log", "Reports", "Diagnosis Quality", "Settings", "Limits",
@@ -33,6 +34,7 @@ PAGES = ["Overview", "Connect Airflow", "Failed Runs", "Pipelines", "Register Pi
 # How a page is named in the sidebar. Run Triage (a raw failure payload) is the advanced route: for Airflow, the way
 # in is Connect Airflow, then Failed Runs. Its key stays "Run Triage" so links (?page=Run+Triage) keep working.
 PAGE_LABELS = {"Run Triage": "Advanced: paste a failure"}
+_ui_log = logging.getLogger("triage.ui")  # Streamlit prints these on the UI server's console
 DEMO_PRINCIPALS = ["demo-engineer", "demo-approver-2", "demo-viewer", "demo-admin", "demo-agent"]
 API_URL = os.environ.get("TRIAGE_API_URL", "http://localhost:8000")
 HERO_FAILURE = {"dag_id": "sales_etl", "dag_run_id": "scheduled__2026-10-08T00:00:00+00:00", "task_id": "load",
@@ -370,9 +372,12 @@ def _password_sign_in(username: str, password: str) -> None:
         return
     # SPEC Part M: forward the browser's address only from behind a listed proxy, read from the X-Forwarded-For that
     # proxy appended; Streamlit's own address field only decides the loopback case and is never forwarded.
-    forwarded = browser_address(st.context.ip_address,
-                                ",".join(st.context.headers.get_all("X-Forwarded-For")),
-                                os.environ.get("TRUSTED_PROXIES", ""))
+    received = ",".join(st.context.headers.get_all("X-Forwarded-For"))
+    forwarded = browser_address(st.context.ip_address, received, os.environ.get("TRUSTED_PROXIES", ""))
+    warning = unlisted_forwarding_warning(os.environ.get("TRUSTED_PROXIES", ""),
+                                          os.environ.get("TRUSTED_UI_SERVERS", ""), forwarded_present=bool(received))
+    if warning:
+        _ui_log.warning(warning)
     try:
         result = TriageApi(API_URL).login(username.strip(), password, forwarded_for=forwarded)
     except ApiError as exc:
@@ -2318,6 +2323,9 @@ RENDERERS = {"Overview": page_overview, "Connect Airflow": page_connect, "Failed
 
 
 def main() -> None:
+    line = startup_line(os.environ.get("TRUSTED_PROXIES", ""), os.environ.get("TRUSTED_UI_SERVERS", ""))
+    if line:  # SPEC Part M: once per UI process
+        _ui_log.warning(line)
     st.set_page_config(page_title=APP_TITLE, layout="wide",
                        page_icon=str(LOGO_FILES[0]) if LOGO_FILES[0].is_file() else ":material/troubleshoot:")
     try:

@@ -74,3 +74,35 @@ def browser_address(peer: str | None, forwarded_for: str | None, trusted_proxies
         if not _listed(hop, networks):
             return str(hop)
     return None
+
+
+NO_LIST = "none (X-Forwarded-For is ignored)"
+UNLISTED_FORWARDING_WARNING = ("X-Forwarded-For received but TRUSTED_PROXIES and TRUSTED_UI_SERVERS are empty: if a "
+                               "reverse proxy or the agent's UI is in front, list it")
+_notices: set[str] = set()  # each notice once per UI process (Streamlit reruns the page script, not this module)
+
+
+def reset_notices() -> None:
+    """For tests: forget which notices this process has already given."""
+    _notices.clear()
+
+
+def startup_line(trusted_proxies: str, trusted_ui_servers: str) -> str | None:
+    """The proxy entries in effect for this UI process, the first time only (SPEC Part M)."""
+    if "startup" in _notices:
+        return None
+    _notices.add("startup")
+    entries = [", ".join(str(n) for n in (_networks(raw) or ())) or NO_LIST
+               for raw in (trusted_proxies, trusted_ui_servers)]
+    return f"TRUSTED_PROXIES: {entries[0]}; TRUSTED_UI_SERVERS: {entries[1]}"
+
+
+def unlisted_forwarding_warning(trusted_proxies: str, trusted_ui_servers: str, *,
+                                forwarded_present: bool) -> str | None:
+    """The warning when X-Forwarded-For arrives while both lists are empty, once per process; never the value."""
+    if not forwarded_present or (trusted_proxies or "").strip() or (trusted_ui_servers or "").strip():
+        return None
+    if "unlisted" in _notices:
+        return None
+    _notices.add("unlisted")
+    return UNLISTED_FORWARDING_WARNING
