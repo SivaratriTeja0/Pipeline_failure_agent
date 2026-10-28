@@ -14,7 +14,7 @@ Evidence-driven · human-controlled · security-conscious · auditable · determ
 - **How healing works:** [Remediation classes](#remediation-classes-and-eligibility) · [Action selection](#deterministic-action-selection) · [Recovery scope](#recovery-scope) · [Remediation confidence](#remediation-confidence) · [Approval](#approval-workflow-and-auth-providers) · [Policy and live re-validation](#policy-and-live-re-validation) · [Executor](#executor-write-ahead-and-idempotency) · [Verification](#verification-and-its-limits-state-only) · [Re-investigation](#re-investigation-and-cycle-limit) · [Kill switches](#kill-switches-and-modes)
 - **Security and Airflow setup:** [Security model](#security-model) · [Airflow least-privilege roles](#airflow-least-privilege-roles) · [Validating against a real Airflow](#validating-against-a-real-airflow) · [Generic onboarding](#generic-platform-onboarding)
 - **Using it:** [Guided fix for Ravi](#guided-fix-for-ravi) · [API](#api) · [UI](#ui) · [Demos (hero step by step)](#demos) · [Evaluation](#evaluation)
-- **Setup:** [Installation](#installation) · [Environment variables](#environment-variables) · [Running locally](#running-locally) · [Running tests](#running-tests) · [Deployment model](#deployment-model) · [Database schema versions](#database-schema-versions)
+- **Setup:** [Installation](#installation) · [Environment variables](#environment-variables) · [Running locally](#running-locally) · [Running tests](#running-tests) · [Deployment model](#deployment-model) · [Who does what](#who-does-what) · [Hosting it](#hosting-it) · [Database schema versions](#database-schema-versions)
 - **Extending and status:** [Adding a new platform](#adding-a-new-platform) · [Limitations](#limitations) · [Roadmap](#roadmap)
 
 ---
@@ -1345,6 +1345,93 @@ connections. Connections, pipelines and incidents have no owner.
 - Server access cannot be technically excluded. Every principal change, from the API or the CLI, is audited. In
   particular, an operator of a self-hosted deployment with CLI access can give themselves the APPROVER role and add
   themselves to approver_ids: that is audited and visible to the customer's admin, but not prevented.
+
+### Who does what
+
+Five roles (SPEC A8). The agent enforces the ones it can see (roles, approver lists, audit); the rest is the
+customer's and the operator's own practice.
+
+| Who | Does | Never |
+|---|---|---|
+| **Operator** (runs the server) | Hosting, HTTPS, environment variables (including `HEALING_ENABLED`, `HEALING_EXECUTION_MODE` and `DEMO_MODE`), backups, upgrades, and creating principals with the CLI at the customer's request (first `bootstrap-admin`, then SERVICE principals) | Approves anything: the operator approves nothing, is never listed in any approver_ids and holds no APPROVER role in a customer deployment |
+| **Customer's Airflow admin** | Creates the read account (Viewer) and the write account (the narrowest role that can clear task instances, see [Airflow least-privilege roles](#airflow-least-privilege-roles)); restricts the write account to the onboarded DAGs where Airflow allows it; rotates both; watches Airflow's own audit log for any action by the write account other than clearing task instances | Gives the write account to anyone or anything but the agent |
+| **Customer engineer** (ENGINEER) | Connects Airflow with the read account, imports pipelines and answers the onboarding questions, diagnoses, attests manual fixes, and may ask for healing to be set up | Saves write access or turns healing on |
+| **Customer admin** (HUMAN ADMIN) | Saves the write account, allows AI use per connection, turns healing on per pipeline, sets allowed actions and approver_ids, manages people on the Users page, halts healing | Approves because of the ADMIN role: the ADMIN role does not allow approving |
+| **Customer approvers** (HUMAN APPROVER listed in the pipeline's approver_ids) | The only people who may approve a plan for that pipeline | Approve a plan of a pipeline that does not list them, or one diagnosed before they were listed |
+
+**Who is accountable for a clear.** Each executed clear is the responsibility of the approver(s) whose approval it
+consumed. The agent's audit log names them (`APPROVAL_GRANTED`, `EXECUTION_DISPATCHED`, with the plan hash, the
+connection and the credential version); Airflow's own log names the write account, never the approver.
+
+### Hosting it
+
+The API and the UI listen on `127.0.0.1` only until all of this is done. Then put an HTTPS reverse proxy in front and
+expose that, never the ports themselves.
+
+1. **Mode.** `DEMO_MODE=false`, `AUTH_PROVIDER=token`, `DEPLOYMENT_CUSTOMER_ID` set. Outside DEMO_MODE the server
+   does not serve `/docs`, `/redoc` or `/openapi.json`, and demo identities cannot exist. Create the first admin with
+   `python -m api.cli bootstrap-admin --id <customer admin>`.
+2. **Bind locally.** `python -m uvicorn api.main:app --host 127.0.0.1 --port 8000` and
+   `streamlit run frontend/streamlit_app.py --server.address 127.0.0.1 --server.port 8501`
+   (Streamlit listens on every interface unless told otherwise). In Docker, publish both on `127.0.0.1` only, as
+   `docker-compose.yml` does.
+3. **HTTPS at the proxy.** The proxy terminates TLS with a real certificate and forwards to `127.0.0.1`. People need
+   only the UI. Expose the API too only if something outside the server calls it (Airflow's `on_failure_callback`
+   webhook, automation with SERVICE tokens), on its own host name, with HTTPS.
+4. **`TRUSTED_PROXIES`.** List the proxy's own address, and nothing broader. The API then counts and audits sign-ins
+   by the right-most `X-Forwarded-For` address the proxy added; a client cannot choose its own address by sending
+   the header itself. Leave it empty when nothing sits in front of the API.
+5. **`UI_BASE_URL`** is the public `https://` address of the UI, so notification links point to it.
+6. **Secrets.** `SECRETS_ENCRYPTION_KEY`, `WEBHOOK_SECRET` and any LLM key come from the host's secret store or a
+   `.env` readable only by the service account, never from the repository.
+
+```nginx
+# UI: Streamlit needs WebSocket upgrades
+server {
+    listen 443 ssl;
+    server_name triage.example.com;
+    ssl_certificate     /etc/ssl/triage.example.com.pem;
+    ssl_certificate_key /etc/ssl/triage.example.com.key;
+    location / {
+        proxy_pass http://127.0.0.1:8501;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_read_timeout 3600s;
+    }
+}
+# API: only if something outside this server must call it (webhook, SERVICE tokens)
+server {
+    listen 443 ssl;
+    server_name triage-api.example.com;
+    ssl_certificate     /etc/ssl/triage-api.example.com.pem;
+    ssl_certificate_key /etc/ssl/triage-api.example.com.key;
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+```
+
+With nginx on the same machine, `TRUSTED_PROXIES=127.0.0.1`.
+
+**Known limit: sign-ins through the UI share one budget.** The UI signs people in by calling the API from the UI
+server itself, and it does not pass the browser's address on. So the API sees every UI sign-in as coming from the UI
+server: the per-client limit (`LOGIN_ATTEMPTS_PER_MINUTE`) is shared by everyone signing in through the UI, and the
+login audit records the UI server's address. The per-account lock (5 wrong passwords, 15 minutes) still applies to
+each account. Sign-ins sent straight to the API through the proxy are counted per client.
+
+**Before exposing anything beyond 127.0.0.1:**
+- [ ] `DEMO_MODE=false`, `AUTH_PROVIDER=token`, `DEPLOYMENT_CUSTOMER_ID` set, and the server starts.
+- [ ] `https://<ui host>/` works; `http://` redirects or is closed; ports 8000 and 8501 cannot be reached from another
+  machine.
+- [ ] `/docs` returns 404 through the proxy.
+- [ ] `TRUSTED_PROXIES` lists only the proxy.
+- [ ] The first admin can sign in, and has created the other people on the Users page.
+- [ ] The full test suite and the [local live run](#validating-against-a-real-airflow) pass on this version.
 
 ## Database schema versions
 
