@@ -41,9 +41,10 @@ def _forged_sign_ins(tmp_path, args: list[str]) -> list[int]:
     """11 failed sign-ins from 127.0.0.1, each with a different forged X-Forwarded-For; TRUSTED_PROXIES empty."""
     port = free_port()
     log = open(tmp_path / f"api-{port}.log", "wb")
+    env = {**demo_env(tmp_path, AUTH_PROVIDER="token", TRUSTED_PROXIES=""), "ANTHROPIC_API_KEY": "",
+           "OPENAI_API_KEY": ""}  # A-05: a subprocess never inherits a developer's real LLM keys
     proc = subprocess.Popen([sys.executable, "-m", *args, "--host", "127.0.0.1", "--port", str(port)], cwd=REPO,
-                            env=demo_env(tmp_path, AUTH_PROVIDER="token", TRUSTED_PROXIES=""), stdout=log,
-                            stderr=subprocess.STDOUT)
+                            env=env, stdout=log, stderr=subprocess.STDOUT)
     try:
         url = f"http://127.0.0.1:{port}"
         wait_for(f"{url}/health")
