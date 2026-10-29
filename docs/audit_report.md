@@ -207,7 +207,7 @@ Found while answering four questions from the code (no change during the review)
 | B-10 | P2 | `frontend/streamlit_app.py` (main, page_connect) | Found in the same rehearsal: after a save on Connect Airflow, and when switching pages, faded copies of the previous cards stayed on screen until the slow page finished loading (Streamlit keeps stale elements at reused positions; the save message shifted every card down one slot) | The save message has a fixed slot; on a page switch the page area is first replaced by an empty slot, so the old page is dropped at once. Same-page reruns keep their elements (no flicker) | **fixed** (display only; UI startup tests pass; not yet confirmed by eye in a browser) |
 | B-11 | P2 | `frontend/streamlit_app.py` (old page_evidence) | Found while redesigning the Evidence Explorer: the old page put the first 80 characters of each untrusted evidence description into an expander title, which Streamlit renders as Markdown, so a log line could shape the page (a `javascript:` link, emphasis, prompt-injection text shown as if part of the UI). Shown by `test_evidence_explorer_renders_hostile_evidence_inertly`, which fails against the old page | The redesigned page shows evidence text and values only in tables, plain text and the JSON viewer; titles, captions and labels carry only code-written words and identifiers | **fixed** (`tests/integration/test_servers_start.py`, `tests/integration/test_evidence_explorer.py`) |
 
-## 8. Postgres not run per commit for 5549771, 2549ba8, bb17e53, 4836787, 6fe5e0d; passed at c994287, 88d94ef, a7550a5 and 41f556a
+## 8. Postgres not run per commit for 5549771, 2549ba8, bb17e53, 4836787, 6fe5e0d; passed at c994287, 88d94ef, a7550a5, 41f556a and b575cc2
 
 The last full PostgreSQL runs (throwaway `postgres:16` on 127.0.0.1) were `4df5d6d` (2026-10-21, 2,166 passed) and
 `855726e` (2026-10-22, 2,189 passed). The run for `5549771` broke off part-way: from about 12:21 local time on
@@ -262,3 +262,20 @@ module). That file, rerun alone with the machine awake, passed 26/26. The counts
 PostgreSQL at `41f556a`: 2,548 collected = 2,548 passed + 0 skipped + 0 failed (1 h 2 min), on a throwaway
 `postgres:16` at 127.0.0.1:56432 with the same guards; driver psycopg 3.3.6 `binary`, libpq 18.0.4, no other driver
 loaded; the container was removed and `docker ps -a` was empty afterwards. No failures anywhere; no bisect.
+
+**Sign-ins through the UI (SPEC text `77a557c`, steps `838aeb4`, `ef691a7`, `4c1e555`, `b575cc2`), run at `b575cc2`
+(2026-10-28 to 29) on memory and SQLite in a clean worktree of that commit, then PostgreSQL.** The four steps were
+not run one by one. The run before them, at `f4e0115`, passed memory and SQLite: 2,558 collected = 2,551 passed + 7
+skipped + 0 failed each.
+
+| Store | Collected | Passed | Skipped | Failed |
+|---|---|---|---|---|
+| Memory | 2,610 | 2,603 | 7 | 0 |
+| SQLite | 2,610 | 2,603 | 7 | 0 |
+| PostgreSQL | 2,610 | 2,610 | 0 | 0 |
+
+The 52 tests more than at `f4e0115` are the four steps' new tests (42 + 4 + 3 + 3; the `838aeb4` commit message says
+40, the file count is 42). PostgreSQL took 32 min 39 s on a throwaway `postgres:16` at 127.0.0.1:56432 with the
+same guards; driver psycopg 3.3.6 `binary`, libpq 18.0.4, no other driver loaded; the container was removed and
+`docker ps -a` was empty afterwards, and the worktree was removed. SQLite's wall time (15 h 53 min) includes the
+machine's overnight standby; memory took 16 min 28 s. No failures anywhere; no bisect.
