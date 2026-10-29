@@ -14,6 +14,7 @@
     python -m api.cli copy-db --from sqlite:///./triage.db (copy everything into an EMPTY DATABASE_URL)
     python -m api.cli purge --dry-run | --apply         (remove the text of incidents closed > RETENTION_DAYS)
     python -m api.cli backup <file>                     (SQLite: a consistent copy plus <file>.manifest.json)
+    python -m api.cli restore <file>                    (a backup into an EMPTY DATABASE_URL; checks, then verifies)
 
 The bearer token is printed exactly once at creation; only its SHA-256 hash is stored. Passwords are
 stored only as salted scrypt hashes; setting one ends that principal's existing sign-in sessions. Uses
@@ -39,7 +40,7 @@ from core.models.enums import AuditEventType, PrincipalType, Role
 from core.models.report import UniversalTriageReport
 from core.remediation.audit import AuditLog
 from database.repository import Database, Repository, SqlAuditStore, SqlCredentialStore, SqlPrincipalStore, redacted
-from database.backup import BackupError, backup
+from database.backup import BackupError, RestoreError, backup, restore
 from database.retention import purge
 from database.schema import SchemaVersionError, database_label, require_current
 from database.transfer import TransferError, copy_database, table_counts
@@ -131,6 +132,8 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--apply", action="store_true", help="purge, and record RETENTION_PURGED in the audit log")
     save = sub.add_parser("backup", help="SQLite: copy DATABASE_URL to a new file, with a manifest (SPEC Part X)")
     save.add_argument("file", type=Path, help="the backup file to create; never overwritten")
+    load = sub.add_parser("restore", help="copy a backup into an empty DATABASE_URL (SPEC Part X); never merges")
+    load.add_argument("file", type=Path, help="the backup file; its .manifest.json must be beside it")
     args = parser.parse_args(argv)
 
     if args.command == "generate-secrets-key":
@@ -183,6 +186,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "purge":
         return _purge(db, Settings.from_env().retention_days, apply=args.apply)
+    if args.command == "restore":
+        return _restore(db, args.file)
     if args.command == "backup":
         try:
             manifest = backup(db, args.file)
@@ -281,6 +286,25 @@ def _purge(db: Database, days: int, *, apply: bool) -> int:
     else:
         print(f"purged {len(result.incidents)} incident(s) closed more than {days} days ago"
               + ("; RETENTION_PURGED recorded in the audit log" if result.incidents else ""))
+    return 0
+
+
+def _restore(db: Database, path: Path) -> int:
+    from api.container import deployment_customer
+
+    try:
+        result = restore(db, path, customer_id=deployment_customer(Settings.from_env()))
+    except RestoreError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 1
+    for name, n in result.rows.items():
+        print(f"  {name:<14} {n}")
+    print(f"restored {sum(result.rows.values())} row(s) from {path}")
+    if not result.chain.valid:
+        print(f"audit chain BROKEN at seq {result.chain.broken_at_seq}: {result.chain.reason}. The rows were "
+              "restored as they are in the backup; investigate before using this database.", file=sys.stderr)
+        return 1
+    print(f"audit chain verified: {result.chain.checked} event(s)")
     return 0
 
 

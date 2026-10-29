@@ -1543,6 +1543,24 @@ python -m api.cli backup /backups/triage-2026-10-29.db
 - Credentials stay encrypted in the backup. `SECRETS_ENCRYPTION_KEY` is an environment value and is never in the
   backup or its manifest, so a backup is useless without it: keep the key safe and separate from the backups.
 
+### Restore
+
+```
+python -m api.cli restore /backups/triage-2026-10-29.db
+```
+
+Copies a backup into `DATABASE_URL` (SQLite or PostgreSQL), which must be empty: a new database the server has
+created but not yet used. It never merges. It is refused, and the target left unchanged, when:
+
+- the backup file or its `.manifest.json` is missing, or the file's SHA-256 differs from the manifest's;
+- the schema version is not this build's (restore with the matching build);
+- the customer in the manifest, in the backup file, or already bound to the target differs from this server's
+  `DEPLOYMENT_CUSTOMER_ID`;
+- the target is not empty.
+
+Afterwards it verifies the restored audit chain and prints the row counts and the result. A broken chain is
+reported (exit code 1) for you to investigate; the rows stay as they were in the backup.
+
 ## Database schema versions
 
 The database records its schema version and its customer in a `schema_version` table (SPEC B6). A new, empty
