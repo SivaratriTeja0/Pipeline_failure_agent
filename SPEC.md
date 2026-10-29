@@ -274,7 +274,7 @@ TRUSTED_PROXIES=                      # reverse proxies whose X-Forwarded-For is
 TRUSTED_UI_SERVERS=                   # the agent's own UI servers; exactly one forwarded address each (Part M)
 FAILED_SIGN_INS_PER_MINUTE=300        # failed sign-ins per minute, all clients together (Part M); 429 beyond
 LLM_CONSENT_WITHOUT_CONNECTION=false  # may incidents of pipelines without a connection be sent to an LLM (B3)
-RETENTION_DAYS=180                    # closed incidents' evidence values, excerpts, reports and notice text kept this long (Part X; later stage)
+RETENTION_DAYS=180                    # closed incidents' evidence, excerpts and report text kept this long (Part X); 0 = never purge
 
 Startup validation (fail fast):
 - AUTH_PROVIDER=demo is refused when HEALING_EXECUTION_MODE=LIVE (see L5).
@@ -918,11 +918,11 @@ I27 First admin and user management (Part O). Each of these requires a named tes
 - test_every_principal_change_audited_without_password_or_token (API and CLI, each change type);
 - test_no_endpoint_deletes_a_principal;
 - test_service_principals_cannot_be_created_through_the_api.
-I28 Data lifecycle (Part X; built in a later stage, after the new-user test). Each of these requires a named test:
+I28 Data lifecycle (Part X). Each of these requires a named test:
 - test_purge_dry_run_changes_nothing;
 - test_purge_replaces_values_with_tombstones_keeping_digests;
 - test_audit_chain_verifies_after_purge;
-- test_purge_never_touches_open_incidents;
+- test_purge_never_touches_open_incidents (ESCALATED, MANUAL_FIX_REQUIRED and NO_ACTION_REQUIRED included);
 - test_purge_writes_retention_purged;
 - test_delete_connection_wipes_credentials_and_blocks_unexecuted_plans;
 - test_delete_connection_admin_only_and_audited;
@@ -931,7 +931,11 @@ I28 Data lifecycle (Part X; built in a later stage, after the new-user test). Ea
 - test_restore_refuses_non_empty_target;
 - test_restore_refuses_other_schema_version;
 - test_restore_refuses_other_customer_id;
-- test_restore_verifies_audit_chain_and_reports.
+- test_restore_verifies_audit_chain_and_reports;
+- test_purged_evidence_checks_as_purged_not_mismatch;
+- test_retention_days_zero_never_purges;
+- test_delete_connection_refused_while_a_plan_is_in_flight;
+- test_restore_refuses_a_backup_whose_checksum_differs.
 PART M: SECURITY
 Untrusted data: logs, data, error messages, Git messages, DB contents are data, never instructions.
 Prompt-injection mechanics: (1) wrap each evidence item in <evidence id="…" untrusted="true">…</evidence> after escaping delimiter text inside it; (2) the system prompt states that block contents are never instructions; (3) a detector flags instruction-like patterns ("ignore previous", "approve", "execute", "retry", "delete", "system:") and adds an injection_suspected limitation; (4) the tool allowlist comes from capabilities only; (5) all LLM output is parsed into Pydantic models; anything invalid is rejected; (6) text inside evidence can never alter approval state, plan contents, policy, or the selector's output.
@@ -1095,11 +1099,35 @@ Optional live test kit (demo/live_test/)
 
 A docker-compose file running a local, pinned-version Airflow (builder checks that the REST API and a basic-auth or token backend are enabled for that version) and a throwaway DAG that fails with a connection-reset-style error on the first attempt and succeeds after being cleared. Use it to run the hero demo in LIVE mode before ever pointing the agent at a shared environment. Never run LIVE against shared or production Airflow until the full test suite and this local run pass. Not part of the pytest gate; required deliverable if Docker is available.
 
-PART X: DATA LIFECYCLE (later stage, after the new-user test; I28)
-- Retention. RETENTION_DAYS (default 180) for evidence values, log excerpts, DAG-code excerpts, reports and notification text of incidents closed longer than that. A daily job (or api.cli purge --dry-run|--apply) replaces each value with a tombstone that keeps its digest (so evidence integrity and the audit chain still verify) and writes RETENTION_PURGED. The audit chain itself is never deleted or edited. Open incidents are never purged.
-- Deletion. An ADMIN can delete a connection: its credentials are wiped at once, its pipelines are unregistered (healing off), unexecuted plans are BLOCKED, and the connection row keeps only its id and the audit trail. A whole customer is deleted by deleting the deployment's database (A8: one per customer); the README states this.
-- Backup. python -m api.cli backup <file>: a consistent copy (SQLite online backup; for PostgreSQL the README gives the pg_dump command) with the schema version and DEPLOYMENT_CUSTOMER_ID in a manifest. Credentials stay encrypted; the backup is useless without SECRETS_ENCRYPTION_KEY, which is never in it.
-- Restore. python -m api.cli restore <file> only into an empty database, refused on a different schema version or DEPLOYMENT_CUSTOMER_ID; afterwards the audit chain is verified and the result reported. Never merges.
+PART X: DATA LIFECYCLE (I28; built before the new-user test, at the owner's decision on 2026-10-29)
+
+Retention.
+- Closed means RESOLVED or SUPERSEDED, the two states with no exit in the transition table (C12). An incident is closed from the time of the audit event that moved it there. Every other state, ESCALATED, MANUAL_FIX_REQUIRED and NO_ACTION_REQUIRED included, is open and is never purged.
+- RETENTION_DAYS (default 180) is how long a closed incident keeps the text below. 0 means never purge. A negative or non-integer value stops startup.
+- python -m api.cli purge --dry-run lists what would be purged (incident ids and the number of items of each kind) and changes nothing; --apply purges. The operator schedules the daily run (cron or Task Scheduler; the README gives the line). The server never purges by itself.
+- For each incident closed longer than RETENTION_DAYS:
+  - every evidence item, in the evidence table and inside the incident record and its reports (log excerpts and DAG-code excerpts included), becomes a tombstone: description, value, raw_signal, normalized_signal and metadata are removed; evidence_id, category, source, platform, execution_id, timestamps, reliability, temporal_label, provenance and content_kind are kept, with the item's original digest (Part L1 integrity);
+  - the failure event's error_message and stack_trace are removed;
+  - every free-text field of its reports and Solution cards (claims, hypotheses, suggested fix, impact, notes, limitations, headline, steps) becomes "removed after <N> days (retention)". Ids, pipeline, task, run, category, confidence levels, remediation class, rerun safety, states and times are kept, so Reports and Diagnosis Quality keep working.
+- Integrity. A tombstone checks as PURGED when its kept digest equals the digest recorded in EVIDENCE_STORED, and as MISMATCH otherwise. PURGED, like anything but OK, is never trusted as evidence.
+- Never touched: audit events (payloads stay as written; the chain is never deleted or edited), plans, approvals, executions and feedback.
+- Each --apply run writes one RETENTION_PURGED audit event: the incident ids, the number of items purged and RETENTION_DAYS. A dry run writes nothing.
+- Notifications are not stored in the database, so there is no notice text to purge; the README says so.
+
+Deleting a connection.
+- DELETE /airflow-connections/{id}, HUMAN ADMIN only, audited (CONNECTION_DELETED: who, the connection, the pipelines unregistered, the plans blocked; never a credential).
+- In one transaction: the read and write credentials, the credential fingerprint and the write-access check are wiped; the connection's LLM consent is removed; its name, base URL and web URL are blanked, and the row keeps only its id and a deleted marker; its pipelines are unregistered, with their idempotency and check-task declarations (their history stays in the audit log), so a later import starts from nothing; every unexecuted plan of those pipelines is BLOCKED ("connection deleted").
+- Refused with 409 while any plan of its pipelines is QUEUED, RUNNING or UNCERTAIN: reconciliation still needs the read credentials.
+- A deleted connection is not listed, its id is never reused, and nothing can be saved to it. Incidents keep their history until retention purges them.
+- A whole customer is deleted by deleting the deployment's database (A8: one per customer); the README states this.
+
+Backup.
+- python -m api.cli backup <file>. SQLite: a consistent copy through SQLite's online backup, plus <file>.manifest.json with the schema version, DEPLOYMENT_CUSTOMER_ID, the time, the row count of each table and the file's SHA-256. PostgreSQL: the command refuses and names the README's pg_dump command.
+- Credentials stay encrypted. SECRETS_ENCRYPTION_KEY is never in the file or the manifest, so a backup is useless without it.
+
+Restore.
+- python -m api.cli restore <file> copies a backup into DATABASE_URL (SQLite or PostgreSQL) with the existing copy-into-an-empty-database code. It is refused, and the target left unchanged, when the target is not empty, when the schema version differs, when the customer id differs from the server's DEPLOYMENT_CUSTOMER_ID, or when the manifest's SHA-256 does not match the file.
+- Afterwards it verifies the audit chain and prints the result with the row counts. It never merges.
 PART S: EVALUATION
 
 Fault-injection suite covering the scenarios above.
