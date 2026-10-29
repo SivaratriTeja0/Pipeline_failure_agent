@@ -83,6 +83,13 @@ def _int(raw: str | None, default: int, name: str) -> int:
         raise ConfigurationError(f"{name} must be an integer, got {raw!r}") from exc
 
 
+def _non_negative_int(raw: str | None, default: int, name: str) -> int:
+    value = _int(raw, default, name)
+    if value < 0:
+        raise ConfigurationError(f"{name} must be 0 or a positive integer, got {value}")
+    return value
+
+
 def _positive_int(raw: str | None, name: str) -> int | None:
     if raw is None or raw.strip() == "":
         return None
@@ -109,6 +116,7 @@ class Settings(BaseModel):
     approval_ttl_minutes: int = Field(default=60, ge=1)
     idempotency_declaration_days: int = Field(default=90, ge=1)  # SPEC F1: owner declarations expire after this
     check_declaration_days: int = Field(default=90, ge=1)  # SPEC L9a: declared check tasks expire after this
+    retention_days: int = Field(default=180, ge=0)  # SPEC Part X: closed incidents' text kept this long; 0 = never
     send_code_excerpt_to_llm: bool = False  # SPEC Part H: the DAG-file excerpt reaches the model only when true
     session_ttl_minutes: int = Field(default=480, ge=1)  # password sign-in sessions
     high_risk_approvals: int = Field(default=2, ge=2)
@@ -186,6 +194,7 @@ class Settings(BaseModel):
             idempotency_declaration_days=_int(e.get("IDEMPOTENCY_DECLARATION_DAYS"), 90,
                                               "IDEMPOTENCY_DECLARATION_DAYS"),
             check_declaration_days=_int(e.get("CHECK_DECLARATION_DAYS"), 90, "CHECK_DECLARATION_DAYS"),
+            retention_days=_non_negative_int(e.get("RETENTION_DAYS"), 180, "RETENTION_DAYS"),
             send_code_excerpt_to_llm=_bool(e.get("SEND_CODE_EXCERPT_TO_LLM"), False),
             session_ttl_minutes=_int(e.get("SESSION_TTL_MINUTES"), 480, "SESSION_TTL_MINUTES"),
             high_risk_approvals=_int(e.get("HIGH_RISK_APPROVALS"), 2, "HIGH_RISK_APPROVALS"),

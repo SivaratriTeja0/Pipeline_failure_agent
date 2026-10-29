@@ -411,6 +411,7 @@ class AuditEventType(str, Enum):
     # every read-credential check attempt (Connect, read replacement, Test), refused or not: who, action, connection,
     # result and a reason code; never a credential and never the raw input
     CONNECTION_CHECKED = "CONNECTION_CHECKED"
+    RETENTION_PURGED = "RETENTION_PURGED"  # SPEC Part X: one --apply run of the retention purge
     DIAGNOSE_REQUESTED = "DIAGNOSE_REQUESTED"
     SOLUTION_CARD_GENERATED = "SOLUTION_CARD_GENERATED"
     SOLUTION_CARD_SUPPRESSED_CODE = "SOLUTION_CARD_SUPPRESSED_CODE"

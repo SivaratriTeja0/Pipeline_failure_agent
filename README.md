@@ -14,7 +14,7 @@ Evidence-driven · human-controlled · security-conscious · auditable · determ
 - **How healing works:** [Remediation classes](#remediation-classes-and-eligibility) · [Action selection](#deterministic-action-selection) · [Recovery scope](#recovery-scope) · [Remediation confidence](#remediation-confidence) · [Approval](#approval-workflow-and-auth-providers) · [Policy and live re-validation](#policy-and-live-re-validation) · [Executor](#executor-write-ahead-and-idempotency) · [Verification](#verification-and-its-limits-state-only) · [Re-investigation](#re-investigation-and-cycle-limit) · [Kill switches](#kill-switches-and-modes)
 - **Security and Airflow setup:** [Security model](#security-model) · [Airflow least-privilege roles](#airflow-least-privilege-roles) · [Validating against a real Airflow](#validating-against-a-real-airflow) · [Generic onboarding](#generic-platform-onboarding)
 - **Using it:** [Guided fix for Ravi](#guided-fix-for-ravi) · [API](#api) · [UI](#ui) · [Demos (hero step by step)](#demos) · [Evaluation](#evaluation)
-- **Setup:** [Installation](#installation) · [Environment variables](#environment-variables) · [Running locally](#running-locally) · [Running tests](#running-tests) · [Deployment model](#deployment-model) · [Who does what](#who-does-what) · [Hosting it](#hosting-it) · [Database schema versions](#database-schema-versions)
+- **Setup:** [Installation](#installation) · [Environment variables](#environment-variables) · [Running locally](#running-locally) · [Running tests](#running-tests) · [Deployment model](#deployment-model) · [Who does what](#who-does-what) · [Hosting it](#hosting-it) · [Data lifecycle](#data-lifecycle) · [Database schema versions](#database-schema-versions)
 - **Extending and status:** [Adding a new platform](#adding-a-new-platform) · [Limitations](#limitations) · [Roadmap](#roadmap)
 
 ---
@@ -1257,6 +1257,7 @@ All variables are listed in `.env.example` with safe defaults.
 | `CONNECT_CHECKS_PER_HOST_PER_HOUR` | `20` | Read-credential checks against one Airflow host and port per hour, across everyone; 429 beyond |
 | `CONNECT_CHECKS_PER_HOUR` | `60` | Read-credential checks on the whole server per hour; 429 beyond |
 | `FAILED_SIGN_INS_PER_MINUTE` | `300` | Failed sign-ins per minute from every client together (API process memory). Beyond it every sign-in gets 429 until the minute has passed, and a `SIGN_IN_FLOOD` security event is logged and audited. A brake on guessing at scale, not a protection for availability: anyone sending enough wrong passwords can block everyone's sign-ins for a minute |
+| `RETENTION_DAYS` | `180` | How long a closed (RESOLVED or SUPERSEDED) incident keeps its evidence, log and DAG-code excerpts, and report and Solution card text. `0` = never purge; a negative value stops startup. The purge runs only when the operator runs it ([Data lifecycle](#data-lifecycle)) |
 | `TRUSTED_UI_SERVERS` | (empty) | The agent's own UI servers (IPs or CIDR ranges). From these, a sign-in may carry exactly one forwarded browser address in `X-Forwarded-For`; anything else is rejected, the server's own address is used, and the audit says why. No entry may overlap `TRUSTED_PROXIES`; the same refusals apply (`*`, catch-all ranges) |
 | `TRUSTED_PROXIES` | (empty) | Reverse proxies in front of the API (IPs or CIDR ranges). The client address for login rate limits and the login audit is the TCP peer; only when the peer is listed is `X-Forwarded-For` read, taking its right-most address that is not a listed proxy. Empty: the header is ignored. `*` and catch-all ranges (`0.0.0.0/0`, `::/0`) refuse startup |
 | `CREDENTIAL_ENV_READ_NAMES` | (empty) | `env:` names a read credential may reference: exact names or `PREFIX_*` (prefix of at least 4 characters). Server settings are always refused. Keep empty when hosting for a customer |
@@ -1472,6 +1473,40 @@ on it (which headers survive, and which address Streamlit reports), so repeat th
 - [ ] `TRUSTED_PROXIES` lists only the proxy.
 - [ ] The first admin can sign in, and has created the other people on the Users page.
 - [ ] The full test suite and the [local live run](#validating-against-a-real-airflow) pass on this version.
+
+## Data lifecycle
+
+### Retention
+
+An incident is **closed** when it is RESOLVED or SUPERSEDED, the two states nothing leaves. Every other state,
+ESCALATED, MANUAL_FIX_REQUIRED and NO_ACTION_REQUIRED included, is open, and an open incident is never purged.
+
+`RETENTION_DAYS` (default 180; `0` = never) is how long a closed incident keeps its text. The purge is a command the
+operator runs; the server never purges by itself:
+
+```
+python -m api.cli purge --dry-run   # list the incidents and counts that would be purged; changes nothing
+python -m api.cli purge --apply     # purge them, and record RETENTION_PURGED in the audit log
+```
+
+Schedule `--apply` once a day, for example with cron (`15 3 * * * cd /srv/triage && .venv/bin/python -m api.cli purge --apply`)
+or Windows Task Scheduler (same command, daily). It prints incident ids and counts only, never evidence text.
+
+For each incident closed longer than `RETENTION_DAYS`:
+
+- every evidence item becomes a tombstone: its description, value, signals and metadata are removed; its id,
+  category, source, times, reliability and provenance stay, with the item's original digest. The Evidence Explorer
+  then shows it as **PURGED** (the kept digest matches the one recorded when it was stored) or MISMATCH (it does
+  not, for example because the item had been edited in the database before the purge);
+- the failure's error message and stack trace are removed;
+- the free text of its reports and Solution cards (root cause, hypotheses, suggested fix, impact, notes, limitations,
+  headline, steps, the DAG-code excerpt) becomes "removed after N days (retention)". Ids, pipeline, task, run,
+  category, confidence levels, remediation class, rerun safety, states and times stay, so Reports and Diagnosis
+  Quality keep working.
+
+Never purged: the audit log (its payloads stay as written, and `GET /audit/verify` still verifies the chain), plans,
+approvals, executions and feedback. Notifications are not stored in the database, so there is no notice text to
+purge; what reached Slack or email is kept by those services under their own rules.
 
 ## Database schema versions
 

@@ -242,6 +242,8 @@ def build_evidence_view(*, report: UniversalTriageReport, evidence: list[Evidenc
         flagged = status is not IntegrityStatus.OK
         if flagged:
             why = ("failed its integrity check: changed after it was collected" if status is IntegrityStatus.MISMATCH
+                   else "text removed by retention; the digest it kept matches the one recorded"
+                   if status is IntegrityStatus.PURGED
                    else "integrity not recorded (stored before digests existed)")
             labels.append(why)
             couldnt.append(CouldNotCheck(kind="integrity", what=e.description, reason=why, evidence_id=e.evidence_id))

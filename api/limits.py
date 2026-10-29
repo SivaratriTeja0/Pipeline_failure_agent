@@ -78,6 +78,11 @@ def limits_view(s: Settings, env: dict[str, str], login: PasswordLogin | None) -
              "it no longer counts: rerun safety UNKNOWN, plans BLOCKED", DATABASE),
         _row("check_declaration", "A declared check task lasts", f"{s.check_declaration_days} days",
              "until it must be re-confirmed", "it no longer counts: verification is state-only", DATABASE),
+        _row("retention", "A closed incident keeps its text for",
+             f"{s.retention_days} days" if s.retention_days else "never purged",
+             "evidence, log and DAG-code excerpts, and report and Solution card text of RESOLVED or SUPERSEDED "
+             "incidents", "removed when the operator runs the purge (python -m api.cli purge); ids, verdicts and "
+             "the audit log are kept", DATABASE),
         _row("investigation_calls", "Investigation reads per cycle", str(MAX_CALLS_PER_CYCLE),
              "read-only tool calls the investigator may make in one cycle", "further requests are refused; the root "
              "cause may stay UNKNOWN", "each investigation"),

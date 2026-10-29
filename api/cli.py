@@ -12,6 +12,7 @@
     python -m api.cli generate-secrets-key               (a Fernet key for SECRETS_ENCRYPTION_KEY)
     python -m api.cli db-check                             (which database DATABASE_URL points to, row counts)
     python -m api.cli copy-db --from sqlite:///./triage.db (copy everything into an EMPTY DATABASE_URL)
+    python -m api.cli purge --dry-run | --apply         (remove the text of incidents closed > RETENTION_DAYS)
 
 The bearer token is printed exactly once at creation; only its SHA-256 hash is stored. Passwords are
 stored only as salted scrypt hashes; setting one ends that principal's existing sign-in sessions. Uses
@@ -32,10 +33,12 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from core.config import Settings
+from core.models.base import utcnow
 from core.models.enums import AuditEventType, PrincipalType, Role
 from core.models.report import UniversalTriageReport
 from core.remediation.audit import AuditLog
 from database.repository import Database, Repository, SqlAuditStore, SqlCredentialStore, SqlPrincipalStore, redacted
+from database.retention import purge
 from database.schema import SchemaVersionError, database_label, require_current
 from database.transfer import TransferError, copy_database, table_counts
 from evaluation.feedback import LABELS
@@ -119,6 +122,11 @@ def main(argv: list[str] | None = None) -> int:
                                     "(never creates or alters tables in an existing database)")
     copy = sub.add_parser("copy-db", help="copy all tables from another database into an empty DATABASE_URL")
     copy.add_argument("--from", dest="source", required=True, help="source URL, e.g. sqlite:///./triage.db")
+    retention = sub.add_parser("purge", help="remove the text of incidents closed longer than RETENTION_DAYS "
+                                             "(SPEC Part X); schedule it daily")
+    mode = retention.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--dry-run", action="store_true", help="list what would be purged; change nothing")
+    mode.add_argument("--apply", action="store_true", help="purge, and record RETENTION_PURGED in the audit log")
     args = parser.parse_args(argv)
 
     if args.command == "generate-secrets-key":
@@ -126,6 +134,9 @@ def main(argv: list[str] | None = None) -> int:
         print(KEY_WARNING, file=sys.stderr)
         return 0
     url = Settings.from_env().database_url
+    if args.command == "purge" and Settings.from_env().retention_days == 0:
+        print("RETENTION_DAYS is 0: nothing is ever purged")
+        return 0
     if args.command == "copy-db":
         if redacted(args.source) == redacted(url):
             print("refused: source and DATABASE_URL are the same database", file=sys.stderr)
@@ -166,6 +177,8 @@ def main(argv: list[str] | None = None) -> int:
                 fh.write(json.dumps(case, sort_keys=True) + "\n")
         print(f"wrote {len(cases)} labelled incident(s) to {args.out}")
         return 0
+    if args.command == "purge":
+        return _purge(db, Settings.from_env().retention_days, apply=args.apply)
     store = SqlPrincipalStore(db)
     audit = AuditLog(SqlAuditStore(db))
 
@@ -237,6 +250,21 @@ def main(argv: list[str] | None = None) -> int:
             print(_refusal(exc), file=sys.stderr)
             return 1
         print(f"updated roles for {args.id}")
+    return 0
+
+
+def _purge(db: Database, days: int, *, apply: bool) -> int:
+    """SPEC Part X: lists ids and counts only, never evidence or report text."""
+    result = purge(db, retention_days=days, now=utcnow(), apply=apply)
+    for item in result.incidents:
+        print(f"  {item.incident_id}  closed {item.closed_at.isoformat()}  evidence {item.evidence}  "
+              f"reports {item.reports}  cards {item.cards}")
+    if not apply:
+        print(f"dry run: nothing was changed; {len(result.incidents)} incident(s) closed more than {days} days ago "
+              "would be purged")
+    else:
+        print(f"purged {len(result.incidents)} incident(s) closed more than {days} days ago"
+              + ("; RETENTION_PURGED recorded in the audit log" if result.incidents else ""))
     return 0
 
 
