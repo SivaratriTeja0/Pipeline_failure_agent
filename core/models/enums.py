@@ -412,6 +412,8 @@ class AuditEventType(str, Enum):
     # result and a reason code; never a credential and never the raw input
     CONNECTION_CHECKED = "CONNECTION_CHECKED"
     RETENTION_PURGED = "RETENTION_PURGED"  # SPEC Part X: one --apply run of the retention purge
+    CONNECTION_DELETED = "CONNECTION_DELETED"  # SPEC Part X: an ADMIN deleted a connection
+    PLAN_VOIDED_CONNECTION_DELETED = "PLAN_VOIDED_CONNECTION_DELETED"  # its unexecuted plan was BLOCKED
     DIAGNOSE_REQUESTED = "DIAGNOSE_REQUESTED"
     SOLUTION_CARD_GENERATED = "SOLUTION_CARD_GENERATED"
     SOLUTION_CARD_SUPPRESSED_CODE = "SOLUTION_CARD_SUPPRESSED_CODE"

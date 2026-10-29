@@ -1014,6 +1014,7 @@ Run with `uvicorn api.main:app --no-proxy-headers`. All endpoints except `/healt
 | `POST /admin/healing/halt` | HUMAN ADMIN |
 | `POST /airflow-connections`, `POST /airflow-connections/{id}/test`, `POST /airflow-connections/{id}/pipelines` | ENGINEER or ADMIN (credentials sealed; never returned) |
 | `PUT /airflow-connections/{id}/write-credentials`, `DELETE /airflow-connections/{id}/write-credentials` | HUMAN ADMIN; a new credential version, unexecuted plans of the connection BLOCKED |
+| `DELETE /airflow-connections/{id}` | HUMAN ADMIN; wipes the connection's credentials, unregisters its pipelines (with their declarations) and BLOCKS their unexecuted plans; 409 while one of their recoveries is in flight ([Data lifecycle](#data-lifecycle)) |
 | `PUT /airflow-connections/{id}/read-credentials` | ENGINEER or ADMIN; credentials only (never the URL or API version); a new credential version, unexecuted plans BLOCKED |
 | `POST /airflow-connections/{id}/test-write` | HUMAN ADMIN; LIVE only sends one dry-run preview; at most `WRITE_CHECKS_PER_HOUR` per connection (429 beyond) |
 | `GET /airflow-connections`, `GET /airflow-connections/{id}/dags`, `GET /airflow-connections/{id}/failed-runs` | any (failed runs rate-limited) |
@@ -1507,6 +1508,25 @@ For each incident closed longer than `RETENTION_DAYS`:
 Never purged: the audit log (its payloads stay as written, and `GET /audit/verify` still verifies the chain), plans,
 approvals, executions and feedback. Notifications are not stored in the database, so there is no notice text to
 purge; what reached Slack or email is kept by those services under their own rules.
+
+### Deleting a connection
+
+`DELETE /airflow-connections/{id}` (HUMAN ADMIN only, audited as `CONNECTION_DELETED`). In one transaction:
+
+- the read and write credentials, the credential fingerprint and the write-access check are wiped;
+- the connection's LLM consent is removed;
+- its name, base URL and web URL are blanked; the row keeps only its id and a deleted marker, so the id is never
+  reused and nothing can be saved to it;
+- its pipelines are unregistered, together with their idempotency and check-task declarations (their history stays
+  in the audit log), so a later import starts from nothing;
+- every unexecuted plan of those pipelines is BLOCKED ("connection deleted").
+
+It is refused with 409 while any plan of its pipelines is QUEUED, RUNNING or UNCERTAIN: reconciliation still needs
+the read credentials. Nothing is sent to Airflow. The incidents stay readable until retention purges their text;
+actions on them (close, re-check, approve) are refused, because the Airflow they belong to is gone.
+
+To delete a whole customer, delete the deployment's database: one deployment serves one customer
+([Deployment model](#deployment-model)).
 
 ## Database schema versions
 

@@ -665,6 +665,12 @@ class CredentialState(BaseModel):
 
 
 _KEEP: Any = object()
+DELETED_AUTH = "deleted"  # SPEC Part X: a deleted connection's row keeps only its id and this marker
+IN_FLIGHT = (ExecutionStatus.QUEUED.value, ExecutionStatus.RUNNING.value, ExecutionStatus.UNCERTAIN.value)
+
+
+class ConnectionInFlight(StoreError):
+    """A plan of the connection's pipelines is QUEUED, RUNNING or UNCERTAIN: deleting is refused."""
 
 
 class ConnectionRepository:
@@ -738,16 +744,63 @@ class ConnectionRepository:
                 s.add(AirflowConnectionWebRow(connection_id=view.connection_id, web_url=view.web_url))
 
     def get(self, connection_id: str) -> StoredConnection | None:
+        """None for an unknown or deleted connection: nothing can be read from or saved to a deleted one."""
         with self._db.session() as s:
             row = s.get(AirflowConnectionRow, connection_id)
             web = s.get(AirflowConnectionWebRow, connection_id)
-            return None if row is None else self._stored(row, web.web_url if web else None)
+            if row is None or row.read_auth == DELETED_AUTH:
+                return None
+            return self._stored(row, web.web_url if web else None)
 
     def list(self) -> list[StoredConnection]:
         with self._db.session() as s:
             web = {w.connection_id: w.web_url for w in s.scalars(select(AirflowConnectionWebRow))}
-            rows = s.scalars(select(AirflowConnectionRow).order_by(AirflowConnectionRow.created_at))
+            rows = s.scalars(select(AirflowConnectionRow).where(AirflowConnectionRow.read_auth != DELETED_AUTH)
+                             .order_by(AirflowConnectionRow.created_at))
             return [self._stored(r, web.get(r.connection_id)) for r in rows]
+
+    def delete(self, connection_id: str, *, pipeline_ids: "list[str]", incident_ids: "list[str]",
+               blocked: "list[RemediationPlan]") -> None:  # quoted: list() above shadows the builtin here
+        """SPEC Part X, in one transaction: refuse while a plan of ``incident_ids`` is in flight; block each plan in
+        ``blocked`` (only if still unexecuted); wipe the credentials, check, consent, name and URLs (the row keeps
+        its id and DELETED_AUTH); unregister ``pipeline_ids`` with their declarations. Any refusal rolls back all."""
+        with self._db.session() as s:
+            row = s.get(AirflowConnectionRow, connection_id)
+            if row is None or row.read_auth == DELETED_AUTH:
+                raise StoreError(f"unknown connection {connection_id}")
+            if incident_ids and s.scalars(select(PlanRow.remediation_id).where(
+                    PlanRow.incident_id.in_(incident_ids), PlanRow.execution_status.in_(IN_FLIGHT))).first():
+                raise ConnectionInFlight("a recovery of this connection's pipelines is in flight (QUEUED, RUNNING or "
+                                         "UNCERTAIN); delete the connection after it has finished")
+            for plan in blocked:
+                data = plan.model_dump(mode="json")
+                changed = s.execute(
+                    update(PlanRow).where(PlanRow.remediation_id == plan.remediation_id,
+                                          PlanRow.execution_status == ExecutionStatus.NOT_EXECUTED.value,
+                                          PlanRow.action_execution_id.is_(None))
+                    .values(execution_status=plan.execution_status.value, approval_status=plan.approval_status.value,
+                            data=data))
+                if changed.rowcount != 1:
+                    raise StoreError("a plan of this connection changed meanwhile; nothing was deleted, try again")
+                s.add(PlanHistoryRow(remediation_id=plan.remediation_id, plan_version=plan.plan_version, data=data))
+            row.name = row.base_url = row.read_secret = ""
+            row.read_auth, row.write_secret = DELETED_AUTH, None
+            web = s.get(AirflowConnectionWebRow, connection_id)
+            if web is not None:
+                s.delete(web)
+            state_row = s.get(AirflowConnectionCredentialRow, connection_id)
+            state = CredentialState() if state_row is None else CredentialState.model_validate(state_row.data)
+            self._put_state(s, connection_id, CredentialState(credential_version=state.credential_version + 1))
+            consent = s.get(FlagRow, f"{LLM_CONSENT_FLAG}{connection_id}")
+            if consent is not None:
+                s.delete(consent)
+            for pipeline_id in pipeline_ids:
+                for model in (IdempotencyDeclarationRow, CheckTaskDeclarationRow):
+                    for declaration in s.scalars(select(model).where(model.pipeline_id == pipeline_id)):
+                        s.delete(declaration)
+                pipeline = s.get(PipelineRow, pipeline_id)
+                if pipeline is not None:
+                    s.delete(pipeline)
 
     def set_web_url(self, connection_id: str, web_url: str | None) -> None:
         with self._db.session() as s:

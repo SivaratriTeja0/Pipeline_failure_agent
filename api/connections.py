@@ -580,6 +580,42 @@ class ConnectionManager:
             blocked.append(plan.remediation_id)
         return blocked
 
+    def delete(self, connection_id: str, principal: Principal) -> dict[str, Any]:
+        """SPEC Part X, HUMAN ADMIN only (checked by the route). Refused with 409 while a plan of its pipelines is in
+        flight. Otherwise, in one transaction: credentials, check, consent, name and URLs wiped; its pipelines
+        unregistered with their declarations; every unexecuted plan BLOCKED. No request is sent to Airflow."""
+        self._stored(connection_id)
+        reason = "connection deleted"
+        store, life = self._c.store, Lifecycle(self._c.store, self._c.audit)
+        pipeline_ids = sorted(p.pipeline_id for p in self._c.repo.list_pipelines() if p.connection_id == connection_id)
+        incidents = [r for r in store.list_incidents()
+                     if r.registration.connection_id == connection_id or r.event.pipeline_id in pipeline_ids]
+        blocked = [revalidated(plan, execution_status=ExecutionStatus.BLOCKED, block_reason=reason)
+                   for record in incidents for plan in store.plans_for_incident(record.incident_id)
+                   if plan.execution_status is ExecutionStatus.NOT_EXECUTED and plan.action_execution_id is None
+                   and plan.approval_status in (ApprovalStatus.PENDING, ApprovalStatus.APPROVED)]
+        try:
+            self.repo.delete(connection_id, pipeline_ids=pipeline_ids,
+                             incident_ids=[r.incident_id for r in incidents], blocked=blocked)
+        except StoreError as exc:
+            raise ConnectionRequestError(str(exc), status=409) from exc
+        self._runtimes.pop(connection_id, None)
+        with self._dag_cache_lock:
+            for key in [k for k in self._dag_cache if k[0] == connection_id]:
+                del self._dag_cache[key]
+        for plan in blocked:
+            life.record(plan.incident_id, AuditEventType.PLAN_VOIDED_CONNECTION_DELETED,
+                        {"reason": reason, "connection_id": connection_id}, actor=principal.audit_actor,
+                        remediation_id=plan.remediation_id)
+            life.move_if_legal(plan.incident_id, IncidentState.BLOCKED, actor=principal.audit_actor, reason=reason,
+                               remediation_id=plan.remediation_id)
+        result = {"connection_id": connection_id, "pipelines_unregistered": pipeline_ids,
+                  "plans_blocked": [p.remediation_id for p in blocked]}
+        self._c.audit.record(incident_id=f"connection:{connection_id}", actor=principal.audit_actor,
+                             event_type=AuditEventType.CONNECTION_DELETED,
+                             payload={"by": principal.principal_id, **result})
+        return result
+
     def credentials_rejected(self, connection_id: str, status: int) -> None:
         """SPEC B5: Airflow answered 401 or 403 to the executor's pre-flight: write access is not verified."""
         version = self.repo.credential_state(connection_id).credential_version

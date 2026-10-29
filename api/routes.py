@@ -1349,6 +1349,13 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         with c.lock:
             return c.connections.remove_write_credentials(connection_id, principal).model_dump(mode="json")
 
+    @app.delete("/airflow-connections/{connection_id}")
+    def delete_connection(connection_id: str, principal: Principal = human_admin) -> dict[str, Any]:
+        """SPEC Part X: wipes the credentials, unregisters the connection's pipelines and BLOCKS their unexecuted
+        plans; refused (409) while one of their recoveries is in flight. The incidents keep their history."""
+        with c.lock:
+            return c.connections.delete(connection_id, principal)
+
     @app.put("/airflow-connections/{connection_id}/read-credentials")
     def set_read_credentials(connection_id: str, body: Credentials, principal: Principal = engineer) -> dict[str, Any]:
         """SPEC B4: credentials only (the base URL and API version never change: another Airflow is a new
