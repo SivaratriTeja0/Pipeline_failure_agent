@@ -27,6 +27,7 @@ from status_view import DRY_RUN_HINT, resolved_count, split_attention  # noqa: E
 from glossary import GLOSSARY, SIDEBAR_ORDER, explain  # noqa: E402
 from airflow_roles import READ_ROLE, WRITE_WARNING, write_role  # noqa: E402
 from forwarding import browser_address, startup_line, unlisted_forwarding_warning  # noqa: E402
+import brand  # noqa: E402
 
 PAGES = ["Overview", "Connect Airflow", "Failed Runs", "Pipelines", "Register Pipeline", "Incident Details",
          "Approvals Queue", "Evidence Explorer", "Audit Log", "Reports", "Diagnosis Quality", "Settings", "Limits",
@@ -136,8 +137,8 @@ body:has(section[data-testid="stSidebar"][aria-expanded="true"]) .triage-ribbon{
 
 # ----------------------------------------------------------------------------- sidebar (branding + navigation)
 
-APP_TITLE = "Pipeline Failure Triage Agent"
-BRAND = "#F15A22"  # Feuji orange
+APP_TITLE = brand.APP_TITLE
+BRAND = "#F15A22"  # the brand orange
 LOGO_FILES = [Path(__file__).resolve().parent / "assets" / name for name in ("logo.png", "logo.svg")]
 PAGE_ICONS = {"Overview": "home", "Connect Airflow": "link", "Failed Runs": "running_with_errors", "Pipelines": "database", "Register Pipeline": "add", "Run Triage": "play_arrow",
               "Incident Details": "description", "Approvals Queue": "task_alt", "Evidence Explorer": "search",
@@ -191,8 +192,8 @@ def _logo_html(css_class: str = "tr-logo-img") -> str:
         if path.is_file():
             mime = "image/svg+xml" if path.suffix == ".svg" else "image/png"
             data = base64.b64encode(path.read_bytes()).decode()
-            return f'<img class="{css_class}" alt="feuji logo" src="data:{mime};base64,{data}">'
-    return '<div class="tr-logo" aria-label="feuji">feuji</div>'
+            return f'<img class="{css_class}" alt="{brand.logo_alt()}" src="data:{mime};base64,{data}">'
+    return f'<div class="tr-logo" aria-label="{brand.wordmark()}">{brand.wordmark()}</div>'
 
 
 def sidebar_brand() -> None:
@@ -447,8 +448,7 @@ def page_login(health: dict[str, Any]) -> None:
                 if st.button("Use token") and token:
                     _token_sign_in(token)
             st.markdown('<p class="tr-login-foot">New here? Contact your administrator.</p>', unsafe_allow_html=True)
-    st.markdown('<p class="tr-page-foot">© Feuji · Pipeline Failure Triage Agent · Investigation is read-only; '
-                'every recovery needs explicit human approval.</p>', unsafe_allow_html=True)
+    st.markdown(f'<p class="tr-page-foot">{brand.footer()}</p>', unsafe_allow_html=True)
 
 
 # ----------------------------------------------------------------------------- pages

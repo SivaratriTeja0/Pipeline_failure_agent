@@ -1,5 +1,5 @@
 """Small design kit for the Streamlit UI: page headers, KPI cards, status badges, content cards and empty
-states, all in the Feuji palette. Presentation only: nothing here talks to the API or decides anything."""
+states, all in the brand palette. Presentation only: nothing here talks to the API or decides anything."""
 
 import html
 from collections.abc import Iterator
