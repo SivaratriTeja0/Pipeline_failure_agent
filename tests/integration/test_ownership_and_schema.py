@@ -189,7 +189,8 @@ def test_a_demo_database_cannot_later_be_served_to_a_customer(tmp_path):
 def test_no_authorization_decision_reads_the_customer_id():
     """A8: the id is checked once at startup and recorded; nothing else may use it to decide anything."""
     allowed = {"core/config.py", "api/container.py", "database/schema.py", "database/transfer.py",
-               "database/models.py", "security/credential_refs.py", "api/cli.py"}
+               "database/models.py", "security/credential_refs.py", "api/cli.py",
+               "database/backup.py"}  # Part X: the backup manifest records the id (and restore compares it)
     users = set()
     for folder in ("api", "actions", "agent", "core", "database", "security", "tools", "frontend", "notifications"):
         for path in (REPO / folder).rglob("*.py"):

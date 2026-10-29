@@ -1528,6 +1528,21 @@ actions on them (close, re-check, approve) are refused, because the Airflow they
 To delete a whole customer, delete the deployment's database: one deployment serves one customer
 ([Deployment model](#deployment-model)).
 
+### Backup
+
+```
+python -m api.cli backup /backups/triage-2026-10-29.db
+```
+
+- **SQLite:** a consistent copy through SQLite's online backup (safe while the server runs), plus
+  `/backups/triage-2026-10-29.db.manifest.json` with the schema version, `DEPLOYMENT_CUSTOMER_ID`, the time, each
+  table's row count and the file's SHA-256. An existing file is never overwritten.
+- **PostgreSQL:** the command refuses; use `pg_dump --format=custom --file=<file> <database>` (and `pg_restore` into
+  an empty database). The server's own startup checks still refuse a database at another schema version or of another
+  customer.
+- Credentials stay encrypted in the backup. `SECRETS_ENCRYPTION_KEY` is an environment value and is never in the
+  backup or its manifest, so a backup is useless without it: keep the key safe and separate from the backups.
+
 ## Database schema versions
 
 The database records its schema version and its customer in a `schema_version` table (SPEC B6). A new, empty

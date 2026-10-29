@@ -13,6 +13,7 @@
     python -m api.cli db-check                             (which database DATABASE_URL points to, row counts)
     python -m api.cli copy-db --from sqlite:///./triage.db (copy everything into an EMPTY DATABASE_URL)
     python -m api.cli purge --dry-run | --apply         (remove the text of incidents closed > RETENTION_DAYS)
+    python -m api.cli backup <file>                     (SQLite: a consistent copy plus <file>.manifest.json)
 
 The bearer token is printed exactly once at creation; only its SHA-256 hash is stored. Passwords are
 stored only as salted scrypt hashes; setting one ends that principal's existing sign-in sessions. Uses
@@ -38,6 +39,7 @@ from core.models.enums import AuditEventType, PrincipalType, Role
 from core.models.report import UniversalTriageReport
 from core.remediation.audit import AuditLog
 from database.repository import Database, Repository, SqlAuditStore, SqlCredentialStore, SqlPrincipalStore, redacted
+from database.backup import BackupError, backup
 from database.retention import purge
 from database.schema import SchemaVersionError, database_label, require_current
 from database.transfer import TransferError, copy_database, table_counts
@@ -127,6 +129,8 @@ def main(argv: list[str] | None = None) -> int:
     mode = retention.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true", help="list what would be purged; change nothing")
     mode.add_argument("--apply", action="store_true", help="purge, and record RETENTION_PURGED in the audit log")
+    save = sub.add_parser("backup", help="SQLite: copy DATABASE_URL to a new file, with a manifest (SPEC Part X)")
+    save.add_argument("file", type=Path, help="the backup file to create; never overwritten")
     args = parser.parse_args(argv)
 
     if args.command == "generate-secrets-key":
@@ -179,6 +183,18 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "purge":
         return _purge(db, Settings.from_env().retention_days, apply=args.apply)
+    if args.command == "backup":
+        try:
+            manifest = backup(db, args.file)
+        except BackupError as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 1
+        print(f"backup written: {args.file} ({sum(manifest['tables'].values())} row(s), schema version "
+              f"{manifest['schema_version']}, customer {manifest['customer_id'] or '(not bound)'})")
+        print(f"manifest: {args.file}.manifest.json  sha256 {manifest['sha256']}")
+        print("Credentials in it stay encrypted: keep SECRETS_ENCRYPTION_KEY safe and separate; the backup is "
+              "useless without it, and it is never in the backup.")
+        return 0
     store = SqlPrincipalStore(db)
     audit = AuditLog(SqlAuditStore(db))
 
