@@ -77,6 +77,9 @@ class TriageApi:
     def put(self, path: str, body: Any) -> Any:
         return self._check(self._http.put(path, headers=self._headers, json=body))
 
+    def delete(self, path: str) -> Any:
+        return self._check(self._http.delete(path, headers=self._headers))
+
     def health(self) -> dict[str, Any]:
         return self._check(self._http.get("/health"))
 

@@ -1511,7 +1511,10 @@ purge; what reached Slack or email is kept by those services under their own rul
 
 ### Deleting a connection
 
-`DELETE /airflow-connections/{id}` (HUMAN ADMIN only, audited as `CONNECTION_DELETED`). In one transaction:
+`DELETE /airflow-connections/{id}` (HUMAN ADMIN only, audited as `CONNECTION_DELETED`), or the **Delete a connection**
+card on Connect Airflow, shown only to a HUMAN ADMIN: it lists what will happen (the pipelines unregistered, the
+plans blocked), needs the connection's exact name typed, and is disabled while a recovery is in flight. In one
+transaction:
 
 - the read and write credentials, the credential fingerprint and the write-access check are wiped;
 - the connection's LLM consent is removed;

@@ -28,6 +28,7 @@ from glossary import GLOSSARY, SIDEBAR_ORDER, explain  # noqa: E402
 from airflow_roles import READ_ROLE, WRITE_WARNING, write_role  # noqa: E402
 from forwarding import browser_address, startup_line, unlisted_forwarding_warning  # noqa: E402
 import brand  # noqa: E402
+import connection_delete  # noqa: E402
 
 PAGES = ["Overview", "Connect Airflow", "Failed Runs", "Pipelines", "Register Pipeline", "Incident Details",
          "Approvals Queue", "Evidence Explorer", "Audit Log", "Reports", "Diagnosis Quality", "Settings", "Limits",
@@ -1469,6 +1470,37 @@ def page_connect(api: TriageApi) -> None:
                 if saved:
                     _saved_then_redraw(f"Links for {saved['name']} now open "
                                        f"{saved.get('web_url') or saved['base_url']}.")
+
+    if is_human_admin(api):
+        _delete_card(api, conns)
+
+
+def _delete_card(api: TriageApi, conns: list[dict[str, Any]]) -> None:
+    """SPEC Part X: HUMAN ADMIN only (the API enforces it too). Says what will happen, needs the exact name typed, and
+    is disabled while a recovery is in flight. Pressing it is the only thing that sends the request."""
+    with ui.card("conn-delete", danger=True):
+        ui.section("Delete a connection", "delete_forever", "HUMAN ADMIN only; cannot be undone")
+        conn = _connection_picker(conns, "delete-conn-pick")
+        if not conn:
+            return
+        p = connection_delete.preview(conn["connection_id"], call(api.get, "/pipelines") or [],
+                                      call(api.get, "/incidents") or [])
+        st.warning("\n".join(f"- {line}" for line in connection_delete.consequences(p)), icon=":material/warning:")
+        blocked = connection_delete.in_flight_reason(p)
+        if blocked:
+            st.error(blocked)
+        st.caption("To confirm, type this connection's name exactly:")
+        st.code(conn["name"], language=None)  # shown inert: a name is free text
+        typed = st.text_input("Connection name", key="delete-confirm", label_visibility="collapsed")
+        ok = connection_delete.confirmed(typed, conn["name"]) and not blocked
+        if st.button("Delete connection", key="delete-conn", type="primary", icon=":material/delete_forever:",
+                     disabled=not ok):
+            done = call(api.delete, f"/airflow-connections/{conn['connection_id']}")
+            if done:
+                st.session_state.pop("delete-confirm", None)
+                _saved_then_redraw(f"Deleted {conn['name']}: {len(done['pipelines_unregistered'])} pipeline(s) "
+                                   f"unregistered, {len(done['plans_blocked'])} plan(s) blocked. Its incidents stay "
+                                   "readable.")
 
 
 def _show_write_check(check: dict[str, Any] | None) -> None:
