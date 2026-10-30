@@ -1163,6 +1163,8 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                 reg = c.store.effective_registration(c.store.get_incident(plan.incident_id))
                 view = plan_view(plan)
                 view["caller_may_approve"] = approve_refusal(principal, plan) is None
+                view["caller_may_reject"] = (c.orchestrator_for_incident(plan.incident_id).approvals
+                                             .reject_refusal(principal, plan) is None)
                 out.append(view)
         return out
 

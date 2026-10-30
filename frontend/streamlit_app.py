@@ -23,7 +23,7 @@ from api_client import ApiError, TriageApi, version_warning  # noqa: E402
 from check_view import CHECK_CAVEAT_TEXT, check_caveat_line, declared_check_rows  # noqa: E402
 from report_export import (failing_code_line, incident_markdown, outcome_summary, report_rows,  # noqa: E402
                            reports_csv, reports_markdown)
-from status_view import DRY_RUN_HINT, resolved_count, split_attention  # noqa: E402
+from status_view import DRY_RUN_HINT, incident_badges, resolved_count, split_attention  # noqa: E402
 from glossary import GLOSSARY, SIDEBAR_ORDER, explain  # noqa: E402
 from airflow_roles import READ_ROLE, WRITE_WARNING, write_role  # noqa: E402
 from forwarding import browser_address, startup_line, unlisted_forwarding_warning  # noqa: E402
@@ -1161,11 +1161,14 @@ def _incident_picker(api: TriageApi) -> str | None:
     return choice
 
 
-def remediation_panel(api: TriageApi, view: dict[str, Any], may_approve: bool, audit: list[dict[str, Any]]) -> None:
+def remediation_panel(api: TriageApi, view: dict[str, Any], may_approve: bool, audit: list[dict[str, Any]],
+                      may_reject: bool = False) -> None:
     plan = view["plan"]
     status = plan["execution_status"]
     with ui.card(f"plan-{plan['remediation_id']}"):
         st.subheader(f"Remediation plan v{plan['plan_version']}")
+        if flash := st.session_state.pop(f"plan-flash-{plan['remediation_id']}", None):
+            st.success(flash)
         if status == "UNCERTAIN":
             st.error("EXECUTION UNCERTAIN - the outcome is unknown; it was NOT resent. A human must decide.")
         if not plan["executed"]:
@@ -1201,29 +1204,37 @@ def remediation_panel(api: TriageApi, view: dict[str, Any], may_approve: bool, a
             with st.expander("Verification result"):
                 st.json(plan["verification_result"])
 
-        may_act = may_approve and plan["approval_status"] == "PENDING" and status == "NOT_EXECUTED"
-        if plan["conditions"] or may_act:
+        open_plan = plan["approval_status"] == "PENDING" and status == "NOT_EXECUTED"
+        may_act = may_approve and open_plan
+        may_stop = (may_reject or may_approve) and open_plan  # SPEC L5: stopping a plan stays available
+        if plan["conditions"] or may_act or may_stop:
             ui.section("Decision", "gavel", "approval is bound to this exact plan hash")
+        if plan["conditions"]:
+            st.caption("Tick each condition to confirm you have read and accept it.")
         acknowledged = [c["condition_id"] for c in plan["conditions"]
-                        if st.checkbox(f"{c['condition_id']}: {c['text']}",
-                                       key=f"ack-{plan['remediation_id']}-{c['condition_id']}")]
-        if may_act:
+                        if st.checkbox(c["text"], key=f"ack-{plan['remediation_id']}-{c['condition_id']}")]
+        all_ticked = len(acknowledged) == len(plan["conditions"])
+        if may_act or may_stop:
             blocked_by = view.get("approval_blocked_by") or []  # Decision 5: never approve a plan that would block
-            if blocked_by:
+            if may_act and blocked_by:
                 st.warning("Approval is unavailable: " + "; ".join(blocked_by) + ". Reject stays available.",
                            icon=":material/block:")
             a, r = st.columns(2, gap="medium")
-            if a.button("Approve this exact plan", key=f"approve-{plan['remediation_id']}", type="primary",
-                        icon=":material/check_circle:", width="stretch", disabled=bool(blocked_by)):
+            if may_act and a.button("Approve this exact plan", key=f"approve-{plan['remediation_id']}",
+                                    type="primary", icon=":material/check_circle:", width="stretch",
+                                    disabled=bool(blocked_by) or not all_ticked,
+                                    help=None if all_ticked else "Tick every condition above first."):
                 body = {"plan_version": plan["plan_version"], "displayed_plan_hash": view["server_plan_hash"],
                         "conditions_acknowledged": acknowledged}
                 if call(api.post, f"/remediation/{plan['remediation_id']}/approve", body):
-                    st.success("Approval recorded.")
+                    st.session_state[f"plan-flash-{plan['remediation_id']}"] = "Approval recorded."
+                    st.rerun()  # show the plan as it is now (approved, executed or waiting for another approver)
             reason = r.text_input("Rejection reason", key=f"reason-{plan['remediation_id']}",
                                   placeholder="Why should this plan not run?")
             if r.button("Reject", key=f"reject-{plan['remediation_id']}", icon=":material/block:", width="stretch"):
                 if call(api.post, f"/remediation/{plan['remediation_id']}/reject", {"reason": reason}):
-                    st.success("Rejected.")
+                    st.session_state[f"plan-flash-{plan['remediation_id']}"] = "Rejected."
+                    st.rerun()
         elif plan["approval_status"] == "PENDING":
             st.caption("You are not an approver for this pipeline, so approve/reject is not available to you.")
         ui.section("Execution timeline", "timeline")
@@ -1889,14 +1900,17 @@ def page_incident(api: TriageApi) -> None:
     report = call(api.get, f"/triage/{incident_id}")
     if not report:
         return
-    pending = {v["plan"]["remediation_id"]: v["caller_may_approve"] for v in (call(api.get, "/approvals/pending") or [])}
+    listing = call(api.get, "/approvals/pending") or []
+    pending = {v["plan"]["remediation_id"]: v["caller_may_approve"] for v in listing}
+    stoppable = {v["plan"]["remediation_id"]: v.get("caller_may_reject", False) for v in listing}
     progress = call(api.get, f"/incidents/{incident_id}/progress") or {}
     dry_run_complete = progress.get("dry_run", False)
     with ui.card("incident-summary"):
         st.markdown(f"<div class='tr-row-title' style='font-size:18px'>{html.escape(report['pipeline_id'])} · "
                     f"{html.escape(report['task_id'] or '-')}</div>"
                     + ui.state_badge(report["incident_state"], dry_run_complete)
-                    + ui.badge(report["remediation_class"])
+                    + (ui.badge(report["remediation_class"])
+                       if "class" in incident_badges(report["incident_state"], report["remediation_class"]) else "")
                     + ui.badge(report["failure_category"], tone_name="blue") + ui.badge(report["status"])
                     + ui.badge(report["llm_mode"], label=f"LLM {report['llm_mode']}", tone_name="gray"),
                     unsafe_allow_html=True)
@@ -1972,15 +1986,27 @@ def page_incident(api: TriageApi) -> None:
     with safety, ui.card("incident-safety"):
         st.markdown(ui.badge(report["rerun_safety"]) + html.escape(report["rerun_safety_reason"]),
                     unsafe_allow_html=True)
-        st.dataframe(report["rerun_safety_rule_trace"], width="stretch", hide_index=True)
+        trace = [{k: ("" if v is None else v) for k, v in row.items()} for row in report["rerun_safety_rule_trace"]]
+        deciding = [row for row in trace if row.get("matched")]
+        ui.section("Rules that decided", "rule", "the most conservative outcome wins")
+        if deciding:
+            st.dataframe(deciding, width="stretch", hide_index=True)
+        else:
+            st.caption("No rule matched.")
+        with st.expander("All rerun-safety rules"):
+            st.dataframe(trace, width="stretch", hide_index=True)
     with plans_tab:
         if not remediation.get("plans"):
             with ui.card("no-plan"):
                 ui.empty("No executable plan", f"Remediation class is {report['remediation_class']}; nothing can be "
                          "executed for this incident.", "block")
         for view in remediation.get("plans", []):
-            remediation_panel(api, view, pending.get(view["plan"]["remediation_id"], False), audit)
+            remediation_panel(api, view, pending.get(view["plan"]["remediation_id"], False), audit,
+                              may_reject=stoppable.get(view["plan"]["remediation_id"], False))
     with review:
+        if not may_diagnose(api):
+            st.caption("An engineer or admin can review this diagnosis, report a fix or close the incident.")
+            return
         left, right = st.columns(2, gap="medium")
         with left, ui.card("review-feedback"):
             ui.section("Was the diagnosis right?", "rate_review")
@@ -1994,12 +2020,7 @@ def page_incident(api: TriageApi) -> None:
                         st.success("Feedback recorded.")
         with right:
             if report["incident_state"] == "MANUAL_FIX_REQUIRED":
-                with ui.card("review-fix"):
-                    ui.section("I fixed the cause", "build")
-                    fix_note = st.text_area("Describe the fix you applied (an attestation, not proof)")
-                    if st.button("I applied a fix - re-investigate", type="primary") and fix_note:
-                        if call(api.post, f"/incidents/{incident_id}/fix-applied", {"note": fix_note}):
-                            st.success("Attestation recorded; re-investigation complete.")
+                st.caption("Fixed the cause? Use I applied the fix on the Solution tab.")
             with ui.card("review-close"):
                 ui.section("Close manually", "inventory")
                 close_note = st.text_input("Manual close note")

@@ -245,6 +245,18 @@ class ApprovalService:
             raise ForbiddenError(refusal)
         return human
 
+    def reject_refusal(self, principal: Principal | None, plan: RemediationPlan) -> str | None:
+        """Why ``principal`` may not reject or stop ``plan``, or None: the rule _require_rejecter applies, read-only
+        (nothing is recorded). For display; the reject endpoint decides."""
+        if principal is None or principal.principal_type is not PrincipalType.HUMAN:
+            return "only a HUMAN may reject a plan"
+        diagnosed = self._registration(plan)
+        current = self._store.current_registration(diagnosed.pipeline_id)
+        listed = set(diagnosed.approver_ids) | set(current.approver_ids if current is not None else [])
+        if principal.has_role(Role.ADMIN) or (principal.has_role(Role.APPROVER) and principal.principal_id in listed):
+            return None
+        return f"{principal.principal_id} is not an approver for pipeline {diagnosed.pipeline_id}"
+
     def _require_rejecter(self, principal: Principal | None, plan: RemediationPlan, action: str) -> tuple[Principal, Role]:
         """Stopping a plan is always allowed (SPEC L5): to an ADMIN, and to a HUMAN APPROVER listed in the
         registration at diagnosis or the one saved now. Never refused because a registration lists no approvers."""

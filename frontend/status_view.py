@@ -41,3 +41,9 @@ def resolved_count(incidents: list[dict[str, Any]]) -> int:
     """RESOLVED incidents, not counting a dry run a person closed by hand."""
     return sum(1 for i in incidents
                if i.get("state") == "RESOLVED" and not is_dry_run_end("RESOLVED", i.get("dry_run_complete")))
+
+
+def incident_badges(state: str, remediation_class: str) -> list[str]:
+    """Which header badges Incident Details shows: the state, and the class unless it reads the same as the state
+    (MANUAL_FIX_REQUIRED or NO_ACTION_REQUIRED twice in a row)."""
+    return ["state"] if state == remediation_class else ["state", "class"]

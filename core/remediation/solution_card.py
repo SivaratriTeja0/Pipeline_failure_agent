@@ -64,8 +64,8 @@ WILL_NOT_DO = [
 
 # Every GUIDED_MANUAL card ends with this step (Phase 8, Y3): the agent cannot trigger runs, and a code fix is only
 # confirmed by a later successful run of the same task.
-TEST_RUN_STEP = ("Apply the change, then trigger a test run of this task in Airflow (this agent cannot trigger runs), "
-                 "then click Re-check.")
+TEST_RUN_STEP = ("Then trigger a test run of this task in Airflow (this agent cannot trigger runs), and click "
+                 "Re-check.")
 
 _CREDENTIAL_STEP = ("Rotate or renew the expired or wrong credential, or grant the missing access, in the system "
                     "that owns it (your secrets manager, vault or IAM). Then update the Airflow Connection there. "
