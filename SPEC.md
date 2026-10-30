@@ -407,7 +407,7 @@ C12. Incident lifecycle (enforced state machine)
 
 States: DETECTED → INVESTIGATING → DIAGNOSED → PLAN_PROPOSED → AWAITING_APPROVAL → (APPROVED | REJECTED | EXPIRED | CANCELLED) → POLICY_VALIDATING → REVALIDATING → EXECUTING → (VERIFYING | EXECUTION_UNCERTAIN → RECONCILING) → (RESOLVED | RE_INVESTIGATING | ESCALATED | BLOCKED), plus NO_ACTION_REQUIRED, MANUAL_FIX_REQUIRED, AWAITING_FIX_CONFIRMATION, SUPERSEDED.
 
-SUPERSEDED (Part N, re-triage): reachable only from BLOCKED, REJECTED, EXPIRED or CANCELLED, when a new incident for the same failed run replaces it. It is terminal; its plans never execute.
+SUPERSEDED (Part N, re-triage): reachable only from BLOCKED, REJECTED, EXPIRED or CANCELLED, and, under Part N's "Healing set up after the diagnosis", also from MANUAL_FIX_REQUIRED, NO_ACTION_REQUIRED and AWAITING_FIX_CONFIRMATION, when a new incident for the same failed run replaces it. It is terminal; its plans never execute.
 
 A transition table in core/remediation/ raises on illegal transitions. REJECTED, EXPIRED, CANCELLED, BLOCKED are terminal for that plan and never lead to execution. Every transition writes an AuditEvent.
 
@@ -686,7 +686,7 @@ Expiry (expires_at = created + APPROVAL_TTL_MINUTES) is checked at execution tim
 Reject and cancel are always available and record a reason. Approval is single-use. Plan edits void approvals.
 Approval can occur only through the authenticated UI/API. Notifications never carry links that approve without authentication.
 A pipeline with healing_enabled=true must list at least one approver in approver_ids. Registration is refused otherwise, and the UI says so before saving.
-Approval is refused, with a clear reason, while the pipeline lists no approvers; this applies to ADMINs too, and nothing is recorded as approved. Reject and cancel stay available.
+Approval is refused, with a clear reason, while the pipeline lists no approvers; this applies to ADMINs too, and nothing is recorded as approved. Reject and cancel stay available: they are allowed to a HUMAN APPROVER listed in the registration at diagnosis or the one saved now, and to an ADMIN, and are never refused because a registration lists no approvers (stopping a plan is always allowed). Named test: test_reject_allowed_to_an_approver_listed_now_when_none_was_listed_at_diagnosis.
 Approval is also refused while policy would block the plan: global or pipeline healing off, healing or an action turned on only after the diagnosis, the action not allowed, healing halted, a task policy changed since the diagnosis, the environment now giving the plan a higher risk than its own, or a declared upstream dependency the plan rests on no longer declared (I22). The approve endpoint itself refuses, whatever the UI shows: HTTP 409 with a plain reason naming each cause; no approval record and no audit event are written; the number of approvals a plan requires is never lowered. Reject and cancel stay available. The UI shows the same reasons and disables approval instead of asking anyone to approve such a plan. Policy (L6) and live re-validation (L7) still check everything at execution time.
 An approval counts only when its principal holds APPROVER and is listed in approver_ids, in the registration at diagnosis and the one saved now (I22). The approval service, policy validation (L6) and live re-validation (L7) apply this same rule, so an approval that was accepted is never then counted as invalid. An approval recorded under the former ADMIN break-glass rule no longer counts: its plan is BLOCKED at policy or live re-validation, never executed. Reject and cancel stay available to listed approvers and to ADMINs (stopping a plan is always allowed), and HALT stays ADMIN-only (L11).
 L6. Policy validation (actions/policy/, deterministic)
@@ -822,6 +822,9 @@ I20 Re-triage of a failed run (Part N). Each of these requires a named test:
 - repeated re-triage cannot create unlimited incidents: refused once the chain would exceed MAX_HEALING_CYCLES;
 - a superseded incident's plan never executes, before or after superseding;
 - an open incident (any state other than BLOCKED, REJECTED, EXPIRED, CANCELLED) still deduplicates.
+- test_healing_set_up_after_diagnosis_allows_diagnose_again_with_its_own_budget (MANUAL_FIX_REQUIRED, and a pending plan diagnosed with healing off; the new incident starts at cycle 1 and its plan can be approved);
+- test_diagnose_again_after_setup_needs_a_change_and_nothing_approved_or_executed (no change: deduplicates; an approval or an execution in the chain: the old rules apply);
+- test_write_access_saved_after_diagnosis_counts_as_a_setup_change.
 I21 Owner idempotency declaration (F1). Each of these requires a named test:
 - "don't know" or a missing yes for either statement (same final state; no external side effects) is not a declaration;
 - only overwrite, upsert, full_refresh and snapshot tasks with state_mechanism none and idempotent true can be declared; append, streaming, any other task type, write_mode append or unknown, and any state mechanism are refused;
@@ -981,6 +984,11 @@ Re-triage of the same failed run (same pipeline, execution and task):
   - The old incident moves to SUPERSEDED, with an INCIDENT_SUPERSEDED audit event on both incidents.
   - A SUPERSEDED incident deduplicates to its successor.
 - **Pending plan resting on unverifiable evidence.** If the existing incident's pending plan rests on cause-cleared evidence that fails its integrity check (edited, missing, or stored before digests were recorded), that plan is first BLOCKED, with its own audit event (fail closed). Then the rule above applies.
+- **Healing set up after the diagnosis.** A new deployment diagnoses its first failures before healing is set up, and those incidents must not stay stuck. Re-triage also opens a new incident when all of these hold:
+  - no plan of the incident's chain was ever approved (no APPROVED approval record, partial approvals included) or executed (no write-ahead record, DRY_RUN included);
+  - the incident is MANUAL_FIX_REQUIRED, NO_ACTION_REQUIRED, AWAITING_FIX_CONFIRMATION, PLAN_PROPOSED, AWAITING_APPROVAL, BLOCKED, REJECTED, EXPIRED or CANCELLED;
+  - the healing setup changed since the incident was diagnosed: the pipeline's registration now differs from the one it was diagnosed under in healing_enabled, allowed_actions, approver_ids, environment, connection_id or a task policy's seven F1 digest fields, or its connection's write credentials were saved, replaced or removed after the diagnosis (an audit event of that connection dated after the incident was created).
+  Then any unexecuted plan of the old incident is first BLOCKED ("healing setup changed; diagnosed again"), with its own audit event, and the new incident supersedes the old one as in "No active plan". It starts its own budget at investigation cycle 1, because no healing cycle was used; MAX_ACTIONS_PER_DAG_PER_HOUR still counts every execution of the DAG. Each such re-triage needs a further setup change after the previous diagnosis, so it cannot repeat without one. Diagnose again is offered on the Solution card and Failed Runs whenever this rule or "No active plan" allows it, and only then.
 - **Limits.** A superseding incident continues its chain's cycle count: its first cycle is the chain's last cycle + 1.
   - Re-triage is refused, with an audit event and the existing incident returned, when that would exceed MAX_HEALING_CYCLES. So repeated triage can never create unlimited incidents.
   - Actions count toward MAX_ACTIONS_PER_DAG_PER_HOUR across every incident of the DAG.
@@ -1039,6 +1047,8 @@ Airflow roles on Connect Airflow. Next to the credential fields, the page shows 
 The text is fixed in code, in the same words as the README's "Airflow least-privilege roles".
 
 Reports lists one row per incident, newest first: pipeline, task, run, the Solution card's headline, remediation class, rerun safety, state and time, under a one-line summary of the outcomes (for example "5 incidents: 1 fixed and verified, 4 need a person"). Superseded incidents are hidden unless the viewer asks for them. Selecting a row opens it in Incident Details. The rows shown export as CSV and Markdown, and the full report rows as JSON.
+
+Healing not set up yet. When the class was lowered to MANUAL_FIX_REQUIRED only because the pipeline cannot heal (its platform or connection declares no action capability, for example no write access saved), the Solution card says "A rerun would likely fix this, but healing is not set up for this pipeline yet." instead of asking a person to fix the cause, and its steps are: the healing checklist on Pipelines says what is missing (an ENGINEER can use Ask an admin to set up healing); once it is done, Diagnose again; meanwhile, re-run the task in Airflow yourself only if it is safe. The class, rerun safety and every gate are unchanged. Named test: test_card_says_healing_not_set_up_instead_of_a_manual_fix.
 
 Diagnosis Quality shows how often the agent's diagnoses were right on this deployment's own incidents, measured only from engineer feedback (POST /feedback): confirmed, partly correct or incorrect; over-confidence (HIGH but incorrect); and review coverage (the share of incidents reviewed). These are shown per failure category and separately for MOCK and LIVE LLM runs. With no feedback yet it says so and explains how to review a diagnosis. It never shows the offline evaluation (Part S), which is a maintainer's release check, not something a user acts on.
 
