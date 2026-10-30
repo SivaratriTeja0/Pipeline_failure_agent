@@ -29,6 +29,7 @@ from stdin; they are never a command-line argument or an environment variable.
 import argparse
 import getpass
 import json
+import logging
 import sys
 from pathlib import Path
 
@@ -96,26 +97,28 @@ KEY_WARNING = ("WARNING: this is a new, random SECRETS_ENCRYPTION_KEY. Store it 
 
 def main(argv: list[str] | None = None) -> int:
     load_dotenv()
+    # The audit chain records every change; its INFO log lines would only clutter the operator's screen.
+    logging.getLogger("core.remediation.audit").setLevel(logging.WARNING)
     parser = argparse.ArgumentParser(prog="python -m api.cli")
     sub = parser.add_subparsers(dest="command", required=True)
     bootstrap = sub.add_parser("bootstrap-admin", help="create the first HUMAN ADMIN (only while none is enabled)")
     bootstrap.add_argument("--id", required=True)
     bootstrap.add_argument("--password-stdin", action="store_true", help="read the password from stdin")
-    create = sub.add_parser("create-principal")
+    create = sub.add_parser("create-principal", help="create a principal (SERVICE for automation); prints its API token once")
     create.add_argument("--id", required=True)
     create.add_argument("--type", choices=[t.value for t in PrincipalType], default="HUMAN")
     create.add_argument("--roles", required=True, help="comma-separated: VIEWER,ENGINEER,APPROVER,ADMIN")
-    sub.add_parser("list-principals")
-    disable = sub.add_parser("disable-principal")
+    sub.add_parser("list-principals", help="list every principal with its type and roles")
+    disable = sub.add_parser("disable-principal", help="disable a principal; its sessions and token stop working at once")
     disable.add_argument("--id", required=True)
-    enable = sub.add_parser("enable-principal")
+    enable = sub.add_parser("enable-principal", help="enable a principal again; it signs in afresh")
     enable.add_argument("--id", required=True)
-    roles = sub.add_parser("set-roles")
+    roles = sub.add_parser("set-roles", help="replace a principal's roles (comma-separated)")
     roles.add_argument("--id", required=True)
     roles.add_argument("--roles", required=True)
     unlock = sub.add_parser("unlock-principal", help="clear a sign-in lock and the failure count; keeps the password")
     unlock.add_argument("--id", required=True)
-    password = sub.add_parser("set-password")
+    password = sub.add_parser("set-password", help="set a HUMAN principal's password (prompts twice); ends its sessions")
     password.add_argument("--id", required=True)
     password.add_argument("--password-stdin", action="store_true", help="read the password from stdin")
     export = sub.add_parser("export-labelled", help="write human-labelled incidents as JSONL evaluation cases")
@@ -125,14 +128,14 @@ def main(argv: list[str] | None = None) -> int:
                                     "(never creates or alters tables in an existing database)")
     copy = sub.add_parser("copy-db", help="copy all tables from another database into an empty DATABASE_URL")
     copy.add_argument("--from", dest="source", required=True, help="source URL, e.g. sqlite:///./triage.db")
-    retention = sub.add_parser("purge", help="remove the text of incidents closed longer than RETENTION_DAYS "
-                                             "(SPEC Part X); schedule it daily")
+    retention = sub.add_parser("purge", help="remove the text of incidents closed longer than RETENTION_DAYS; "
+                                             "schedule it daily")
     mode = retention.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true", help="list what would be purged; change nothing")
     mode.add_argument("--apply", action="store_true", help="purge, and record RETENTION_PURGED in the audit log")
-    save = sub.add_parser("backup", help="SQLite: copy DATABASE_URL to a new file, with a manifest (SPEC Part X)")
+    save = sub.add_parser("backup", help="SQLite: copy DATABASE_URL to a new file, with a manifest")
     save.add_argument("file", type=Path, help="the backup file to create; never overwritten")
-    load = sub.add_parser("restore", help="copy a backup into an empty DATABASE_URL (SPEC Part X); never merges")
+    load = sub.add_parser("restore", help="copy a backup into an empty DATABASE_URL; never merges")
     load.add_argument("file", type=Path, help="the backup file; its .manifest.json must be beside it")
     args = parser.parse_args(argv)
 
