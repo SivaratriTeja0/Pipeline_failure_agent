@@ -434,7 +434,7 @@ def page_login(health: dict[str, Any]) -> None:
         hero, form = st.columns([1.12, 1], gap="small")
         hero.container(key="login_hero").markdown(_login_hero(), unsafe_allow_html=True)
         with form.container(key="login_card"):
-            st.markdown('<p class="tr-eyebrow">Welcome back</p>', unsafe_allow_html=True)
+            st.markdown('<p class="tr-eyebrow">Your team\'s workspace</p>', unsafe_allow_html=True)
             st.header("Sign in")
             st.markdown(f'<p class="tr-login-sub">Access your {APP_TITLE}</p>'
                         f'<div class="tr-env"><b>Environment</b>{chip_html(banner_chips(health))}</div>',
@@ -479,8 +479,17 @@ URGENT_HINTS = {"EXECUTION_UNCERTAIN": "Dispatch outcome unknown; being reconcil
 
 
 def next_step(api: TriageApi, key: str) -> None:
-    """The way in, for an empty page: Connect Airflow while nothing is connected, then Failed Runs (diagnose a failed
-    run there). Navigation only: nothing is sent or changed."""
+    """The way in, for an empty page: a new HUMAN ADMIN who is still alone adds the team first; then Connect Airflow
+    while nothing is connected, then Failed Runs (diagnose a failed run there). Navigation only."""
+    if is_human_admin(api):
+        try:
+            alone = len(api.get("/principals").get("principals", [])) <= 1
+        except Exception:  # noqa: BLE001 - e.g. demo auth: no user management
+            alone = False
+        if alone:
+            st.button("Add your team", key=f"next-users-{key}", type="primary", icon=":material/group_add:",
+                      on_click=go_to, args=("Users",), help="Create the people who will use the agent, with their "
+                                                             "roles. Each gets a one-time password.")
     if not (call(api.get, "/airflow-connections") or []):
         st.button("Connect Airflow", key=f"next-connect-{key}", type="primary", icon=":material/link:",
                   on_click=go_to, args=("Connect Airflow",))
@@ -690,6 +699,9 @@ def page_overview(api: TriageApi) -> None:
 def effective_healing(pipeline: dict[str, Any], b: dict[str, Any], caps: dict[str, Any] | None) -> tuple[str, str]:
     """What healing will actually do for this pipeline right now (display only; the API enforces it)."""
     if caps and caps.get("healing") == "NOT_APPLICABLE":
+        if pipeline.get("connection_id"):
+            return "not set up", ("No write access is saved for its Airflow connection (HUMAN ADMIN: Connect "
+                                  "Airflow, Write access for healing); until then the agent diagnoses and guides only.")
         return "not applicable", "This platform has no remediation executor (investigation only)."
     if not pipeline.get("healing_enabled"):
         return "disabled", "The pipeline's healing_enabled flag is off; plans are never executed."
@@ -705,7 +717,7 @@ def effective_healing(pipeline: dict[str, Any], b: dict[str, Any], caps: dict[st
 
 
 HEALING_TONES = {"allowed (LIVE)": "red", "allowed, dry-run only": "blue", "disabled": "gray",
-                 "disabled globally": "gray", "halted": "amber", "not applicable": "gray"}
+                 "disabled globally": "gray", "halted": "amber", "not applicable": "gray", "not set up": "amber"}
 
 
 def page_pipelines(api: TriageApi) -> None:
@@ -990,7 +1002,7 @@ def page_register(api: TriageApi) -> None:
         environment = b.text_input("Environment", current.get("environment") or "production",
                                    help="'production' raises plan risk; non-production FAILED_TASK plans are LOW risk.")
         ui.section("Healing and approvals", "verified_user")
-        healing = st.toggle("healing_enabled (requires a HUMAN ADMIN)", value=bool(current.get("healing_enabled")))
+        healing = st.toggle("Healing on for this pipeline (HUMAN ADMIN)", value=bool(current.get("healing_enabled")))
         a, b = st.columns(2)
         actions = a.multiselect("Allowed actions", ["RETRY_FAILED_TASK", "RETRY_FAILED_DAG_RUN"],
                                 default=current.get("allowed_actions", ["RETRY_FAILED_TASK"]))
@@ -1286,11 +1298,12 @@ def page_connect(api: TriageApi) -> None:
             if warning:
                 st.warning(warning, icon=":material/warning:")
             _show_write_check(flash[1])
-            if flash[2]:  # navigation only (open_healing_settings): nothing is sent or turned on
+            if flash[2] and is_human_admin(api):  # navigation only (open_healing_settings)
                 st.button("Set up healing", key="connect-setup-healing", icon=":material/settings:",
                           on_click=open_healing_settings, args=(flash[2],),
-                          help="Opens Register Pipeline for this pipeline. Nothing changes until a HUMAN ADMIN "
-                               "saves there.")
+                          help="Opens Register Pipeline for this pipeline. Nothing changes until you save there.")
+            elif flash[2] and is_human_engineer(api):
+                healing_setup_request_form(api, flash[2], "connect")
     conns = _connections(api)
     left, right = st.columns([3, 2], gap="medium")
     with left, ui.card("conn-list"):
@@ -1346,7 +1359,7 @@ def page_connect(api: TriageApi) -> None:
                 username = st.text_input("Username")
                 password = st.text_input("Password", type="password")
             st.caption(READ_ROLE)
-            st.caption("A value can be an env:VARIABLE_NAME reference. Typed values are encrypted at rest and never "
+            st.caption("Typed values are encrypted at rest and never "
                        "shown again, logged, or sent to the AI.")
             if st.form_submit_button("Connect", type="primary", icon=":material/link:"):
                 body = {"name": name, "base_url": base_url, "environment": environment,
@@ -1404,7 +1417,8 @@ def page_connect(api: TriageApi) -> None:
                        "person who runs this agent.", icon=":material/warning:")
         help_text = data.get("questions", {})
         if data.get("marker_tip"):
-            st.info(data["marker_tip"], icon=":material/edit_note:")
+            with st.expander("Make tasks eligible for automatic reruns (for DAG authors)", icon=":material/edit_note:"):
+                st.info(data["marker_tip"], icon=":material/edit_note:")
         for dag in data["dags"]:
             status = ("registered" if dag["registered"] else
                       "registered with another connection" if dag["registered_elsewhere"] else "not registered")
@@ -1432,6 +1446,9 @@ def page_connect(api: TriageApi) -> None:
                                                "Register Pipeline, and approvers and allowed actions must also be "
                                                "set there.", setup_pipeline=dag["pipeline_id"])
 
+    if not is_human_admin(api):
+        st.caption("A HUMAN ADMIN sets write access, AI use and the web address for links on this page.")
+        return
     with ui.card("conn-write", danger=True):
         ui.section("Write access for healing", "admin_panel_settings", "HUMAN ADMIN only")
         st.caption("Separate credentials that may only clear task instances, never the read account. Without them "
@@ -1488,8 +1505,7 @@ def page_connect(api: TriageApi) -> None:
                     _saved_then_redraw(f"Links for {saved['name']} now open "
                                        f"{saved.get('web_url') or saved['base_url']}.")
 
-    if is_human_admin(api):
-        _delete_card(api, conns)
+    _delete_card(api, conns)
 
 
 def _delete_card(api: TriageApi, conns: list[dict[str, Any]]) -> None:
@@ -1502,7 +1518,8 @@ def _delete_card(api: TriageApi, conns: list[dict[str, Any]]) -> None:
             return
         p = connection_delete.preview(conn["connection_id"], call(api.get, "/pipelines") or [],
                                       call(api.get, "/incidents") or [])
-        st.warning("\n".join(f"- {line}" for line in connection_delete.consequences(p)), icon=":material/warning:")
+        with st.expander("What deleting a connection does", icon=":material/warning:"):
+            st.warning("\n".join(f"- {line}" for line in connection_delete.consequences(p)), icon=":material/warning:")
         blocked = connection_delete.in_flight_reason(p)
         if blocked:
             st.error(blocked)
@@ -2314,14 +2331,6 @@ def page_users(api: TriageApi) -> None:
     except Exception as exc:
         st.error(unreachable_text(exc))
         return
-    rows = listing["principals"]
-    with ui.card("users-list"):
-        ui.section("Principals", "group", f"{len(rows)} in total; none is ever deleted")
-        st.dataframe([{"principal": r["principal_id"], "type": r["principal_type"], "roles": ", ".join(r["roles"]),
-                       "enabled": r["enabled"], "created by": r["created_by"],
-                       "roles given by": ", ".join(f"{k}: {v}" for k, v in r["role_granted_by"].items())}
-                      for r in rows], width="stretch", hide_index=True)
-        st.caption("SERVICE principals (API tokens for automation) are created only by the operator with the CLI.")
     with ui.card("users-create"):
         ui.section("Add a person", "person_add", "gets a one-time password")
         with st.form("create-user", border=False, clear_on_submit=True):
@@ -2331,11 +2340,20 @@ def page_users(api: TriageApi) -> None:
                 created = call(api.post, "/principals", {"principal_id": new_id.strip(), "roles": roles})
                 if created:
                     _show_one_time(created["principal_id"], created["one_time_password"])
+                    listing = call(api.get, "/principals") or listing  # the list below shows the new person
+    rows = listing["principals"]
+    with ui.card("users-list"):
+        ui.section("People", "group", f"{len(rows)} in total; none is ever deleted")
+        st.dataframe([{"person": r["principal_id"], "type": r["principal_type"], "roles": ", ".join(r["roles"]),
+                       "enabled": r["enabled"], "created by": r["created_by"],
+                       "roles given by": ", ".join(f"{k}: {v}" for k, v in r["role_granted_by"].items())}
+                      for r in rows], width="stretch", hide_index=True)
+        st.caption("Automation accounts (SERVICE, with API tokens) are created only by the operator with the CLI.")
     if not rows:
         return
     with ui.card("users-change"):
         ui.section("Change a person", "manage_accounts", "every change is audited")
-        target = st.selectbox("Principal", [r["principal_id"] for r in rows], key="users_target")
+        target = st.selectbox("Person", [r["principal_id"] for r in rows], key="users_target")
         row = next(r for r in rows if r["principal_id"] == target)
         me = (st.session_state.get("me") or {}).get("principal_id")
         if target == me:

@@ -81,7 +81,7 @@ def assert_opened_register_pipeline_unchanged(at, url: str, pipeline_id: str, be
     assert {method for method, _ in sent} == {"GET"}, sent  # no state-changing request at all
     assert at.sidebar.radio[0].value == "Register Pipeline"
     assert next(s for s in at.selectbox if s.label == "Start from").value == pipeline_id
-    toggle = next(t for t in at.toggle if t.label.startswith("healing_enabled"))
+    toggle = next(t for t in at.toggle if t.label.startswith("Healing on for this pipeline"))
     assert toggle.value is False  # shown as saved: off; nothing is turned on
     actions = next(m for m in at.multiselect if m.label == "Allowed actions")
     assert list(actions.value) == list(before["allowed_actions"])  # the saved values only, nothing pre-filled
@@ -95,7 +95,7 @@ def assert_opened_register_pipeline_unchanged(at, url: str, pipeline_id: str, be
 
 def test_A_after_registering_the_message_says_an_admin_turns_healing_on_and_the_button_only_opens_settings(
         server, requests_sent):
-    at = app_for(server, "Connect Airflow")
+    at = app_for(server, "Connect Airflow", principal="demo-admin")  # the button is an admin's (an engineer asks)
     fields = {ti.label: ti for ti in at.text_input}
     fields["Name"].set_value("Set-up-healing test")
     fields["Airflow URL"].set_value("http://fake-airflow")
@@ -193,7 +193,7 @@ def test_B_after_the_admin_saves_healing_on_the_card_offers_diagnose_again(tmp_p
         at.run()
         next(b for b in at.button if b.label == "Set up healing").click()
         at.run()
-        next(t for t in at.toggle if t.label.startswith("healing_enabled")).set_value(True)
+        next(t for t in at.toggle if t.label.startswith("Healing on for this pipeline")).set_value(True)
         next(b for b in at.button if b.label == "Register pipeline").click()
         at.run()
         assert not at.exception, [e.value for e in at.exception]
