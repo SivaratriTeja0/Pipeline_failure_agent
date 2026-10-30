@@ -127,6 +127,7 @@ def app_for(url: str, page: str, principal: str = "demo-engineer"):
     at = AppTest.from_file(str(UI), default_timeout=60)
     at.run()
     at.sidebar.selectbox[0].set_value(principal)
+    at.run()  # SPEC Part P: the sidebar lists this principal's pages only after it is applied
     at.sidebar.radio[0].set_value(page)
     at.run()
     assert not at.exception, [e.value for e in at.exception]
@@ -140,7 +141,7 @@ PAGES = ["Overview", "Pipelines", "Register Pipeline", "Run Triage", "Incident D
 @pytest.mark.parametrize("page", PAGES)
 def test_every_ui_page_renders_with_banners(api_server, page):
     url, _ = api_server
-    at = app_for(url, page)
+    at = app_for(url, page, principal="demo-admin" if page == "Users" else "demo-engineer")  # Part P: Users is admin's
     ribbon = ribbon_of(at)
     for chip in ("llm_mode=MOCK", "DEMO MODE", "FAKE AIRFLOW (DEMO)", "DRY_RUN", "State-only verification"):
         assert f">{chip}</span>" in ribbon, chip

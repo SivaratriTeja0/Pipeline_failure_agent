@@ -1030,6 +1030,19 @@ Interactive docs (DEMO_MODE only): `http://localhost:8000/docs`.
 
 Run with `FORWARDED_ALLOW_IPS= streamlit run frontend/streamlit_app.py` (set `TRIAGE_API_URL`). The UI is an HTTP client only; the API enforces every rule.
 
+**Pages by role.** The sidebar shows each person only the pages their roles can use:
+
+| Pages | Shown to |
+|---|---|
+| Overview, Failed Runs, Pipelines, Incident Details, Evidence Explorer, Audit Log, Reports, Diagnosis Quality, Settings, Limits | everyone |
+| Connect Airflow, Register Pipeline, Advanced: paste a failure | ENGINEER or ADMIN |
+| Approvals Queue | APPROVER or ADMIN |
+| Users | HUMAN ADMIN |
+
+Someone with several roles sees every page any of them allows. A link to a page that is not theirs opens Overview
+with "That page is not available for your role", and when the roles cannot be read only the read pages are shown.
+This is presentation only: the API still refuses, on every request, anything the role may not do.
+
 **Plain errors.** Refusals say what went wrong in plain words. Those only the server's operator can fix end with
 "ask the person who runs this agent":
 - a private or loopback Airflow address that `AIRFLOW_ALLOWED_HOSTS` could allow;

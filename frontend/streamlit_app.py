@@ -29,6 +29,7 @@ from airflow_roles import READ_ROLE, WRITE_WARNING, write_role  # noqa: E402
 from forwarding import browser_address, startup_line, unlisted_forwarding_warning  # noqa: E402
 import brand  # noqa: E402
 import connection_delete  # noqa: E402
+import page_access  # noqa: E402
 
 PAGES = ["Overview", "Connect Airflow", "Failed Runs", "Pipelines", "Register Pipeline", "Incident Details",
          "Approvals Queue", "Evidence Explorer", "Audit Log", "Reports", "Diagnosis Quality", "Settings", "Limits",
@@ -222,6 +223,14 @@ def signed_in_block() -> None:
         st.rerun()
 
 
+def _me_for_pages() -> dict[str, Any] | None:
+    """GET /me for the page list; None (read pages only) when it cannot be read. Never shows an error itself."""
+    try:
+        return client().get("/me")
+    except Exception:  # noqa: BLE001 - unreadable roles: fail closed to the read pages
+        return None
+
+
 def sidebar(health: dict[str, Any]) -> str:
     sidebar_brand()
     if health.get("banners", {}).get("auth_provider") == "demo":
@@ -232,7 +241,15 @@ def sidebar(health: dict[str, Any]) -> str:
     if st.session_state.get("nav") not in PAGES:
         default = params.get("page", "Overview")
         st.session_state["nav"] = default if default in PAGES else "Overview"
-    page = st.sidebar.radio("Page", PAGES, key="nav",
+    # SPEC Part P, pages by role: only the pages this principal's roles can use (presentation only; the API
+    # enforces every role). A link or button to another page opens Overview with a note.
+    visible = page_access.visible_pages(_me_for_pages(), PAGES)
+    target, note = page_access.resolve(st.session_state["nav"], visible)
+    if target != st.session_state["nav"]:
+        st.session_state["nav"] = target
+        if note:
+            st.session_state["page_note"] = note
+    page = st.sidebar.radio("Page", visible, key="nav",
                             format_func=lambda p: f":material/{PAGE_ICONS[p]}: {PAGE_LABELS.get(p, p)}")
     with st.sidebar.expander("What do these words mean?", icon=":material/menu_book:"):
         st.markdown("\n".join(f"- **{term.replace('[', '&#91;')}**: {GLOSSARY[term]}" for term in SIDEBAR_ORDER))
@@ -2377,6 +2394,8 @@ def main() -> None:
         return
     page = sidebar(health)
     banners(health)
+    if note := st.session_state.pop("page_note", None):
+        st.info(note, icon=":material/lock:")
     # On a page switch the page area is first replaced by an empty slot, which drops the previous page's cards at once;
     # otherwise Streamlit leaves them on screen, faded, under the new page until it finishes loading. Reruns of the
     # same page keep their elements in place, so forms and the tracker do not flicker.
