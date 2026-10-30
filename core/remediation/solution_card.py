@@ -113,6 +113,18 @@ _MARKER_STEP = ("This task's log does not say whether it wrote to its target bef
 _NOT_PROVEN_MANUAL_STEP = ("Until then, check the target data yourself, and re-run the task in Airflow if it is safe "
                            "to do so.")
 
+# SPEC Part P, "Healing not set up yet": the class was lowered to MANUAL_FIX_REQUIRED only because the pipeline cannot
+# heal (no action capability, e.g. no write access saved). The agent records HEALING_NOT_SET_UP in the report.
+HEALING_NOT_SET_UP = ("healing not set up: a rerun would be proposed once this pipeline can heal; its healing "
+                      "checklist on Pipelines says what is missing")
+HEALING_NOT_SET_UP_HEADLINE = "A rerun would likely fix this, but healing is not set up for this pipeline yet."
+_HEALING_NOT_SET_UP_STEPS = [
+    "The healing checklist on Pipelines says what is missing for {dag} (an engineer can use Ask an admin to set up "
+    "healing on this card).",
+    "Once it is done, click Diagnose again: the agent reads the run again and can then propose clearing the failed "
+    "task instances, which an approver must approve.",
+    "Meanwhile, re-run task {task} in Airflow yourself only if it is safe to do so.",
+]
 _HEADLINES: dict[FixType, str] = {
     FixType.AUTO_RETRY: "A temporary problem stopped the task; a retry should fix it.",
     FixType.GUIDED_MANUAL: "The task needs a fix only a person can make.",
@@ -298,12 +310,15 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
 
     # headline + plain cause. A BLOCKED headline states a safety fact computed by code: never LLM-written.
     not_proven = _safety_not_proven(report)
+    not_set_up = report.remediation_class is RemediationClass.MANUAL_FIX_REQUIRED and HEALING_NOT_SET_UP in report.limitations
     headline = NOT_PROVEN_HEADLINE if not_proven else _HEADLINES[fix_type]
-    if fix_type is FixType.GUIDED_MANUAL:
+    if not_set_up:
+        headline = HEALING_NOT_SET_UP_HEADLINE
+    elif fix_type is FixType.GUIDED_MANUAL:
         headline = f"{guide.reading} stopped task {names['task']}; a person needs to fix it."
     elif fix_type is FixType.AUTO_RETRY:
         headline = f"{guide.reading} stopped task {names['task']}; it has cleared since, so a retry should fix it."
-    if draft is not None and fix_type not in (FixType.UNKNOWN, FixType.BLOCKED):
+    if draft is not None and fix_type not in (FixType.UNKNOWN, FixType.BLOCKED) and not not_set_up:
         cleaned = clean_text(draft.headline, 160)
         if cleaned and live_prose:
             headline = cleaned
@@ -338,7 +353,10 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
         steps.append(Claim(claim_id="c-step-credential", text=_CREDENTIAL_STEP, kind=ClaimKind.RECOMMENDATION,
                            evidence_ids=anchor_ids))
     fixed: list[Claim] = []  # code-written steps that lead the card (never replaced by AI steps)
-    if not_proven and anchor_ids:
+    if not_set_up and anchor_ids:
+        fixed += [Claim(claim_id=f"c-step-setup-{n}", text=named(text), kind=ClaimKind.RECOMMENDATION,
+                        evidence_ids=anchor_ids) for n, text in enumerate(_HEALING_NOT_SET_UP_STEPS, start=1)]
+    elif not_proven and anchor_ids:
         deciding = [f"{t.rule}: {t.detail}" for t in report.rerun_safety_rule_trace
                     if t.matched and t.outcome is RerunSafety.UNKNOWN] or ["no rule established safety"]
         fixed.append(Claim(claim_id="c-step-not-proven", text=_NOT_PROVEN_STEP.format(rules="; ".join(deciding)),
@@ -348,7 +366,7 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
                                evidence_ids=anchor_ids))
         fixed.append(Claim(claim_id="c-step-not-proven-manual", text=_NOT_PROVEN_MANUAL_STEP,
                            kind=ClaimKind.RECOMMENDATION, evidence_ids=anchor_ids))
-    if draft is not None and fix_type in (FixType.GUIDED_MANUAL, FixType.AUTO_RETRY, FixType.BLOCKED):
+    if draft is not None and fix_type in (FixType.GUIDED_MANUAL, FixType.AUTO_RETRY, FixType.BLOCKED) and not not_set_up:
         for n, step in enumerate(draft.steps, start=1):
             ids = _cited(step, known)
             text = clean_text(step.text, 600)
@@ -372,7 +390,7 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
             steps += [Claim(claim_id=f"c-step-t{n}", text=named(text), kind=ClaimKind.RECOMMENDATION,
                             evidence_ids=anchor_ids) for n, text in enumerate(written, start=1)]
     steps = fixed + steps
-    if fix_type is FixType.GUIDED_MANUAL:
+    if fix_type is FixType.GUIDED_MANUAL and not not_set_up:
         steps = [s for s in steps[:MAX_STEPS - 1]]
         steps.append(Claim(claim_id="c-step-test-run", text=test_run_step(next_run_at), kind=ClaimKind.RECOMMENDATION,
                            evidence_ids=anchor_ids))

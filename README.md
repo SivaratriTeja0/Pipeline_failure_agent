@@ -922,6 +922,15 @@ a note).
   plan resting on evidence that fails its integrity check is blocked first. The healing-cycle limit counts across
   the chain, so with the default `MAX_HEALING_CYCLES=2` a run can be re-diagnosed once; after that the agent refuses
   and a person takes over. The webhook and poller never do this, so they cannot undo a rejection on every sweep.
+- **Healing set up after the diagnosis.** A new deployment usually diagnoses its first failures before healing is set
+  up. Such a card says "A rerun would likely fix this, but healing is not set up for this pipeline yet." and points to
+  the pipeline's healing checklist (an engineer can ask an admin from the card). Once an admin has changed the healing
+  setup (the pipeline's healing switch, allowed actions, approvers, environment, task answers, or the connection's
+  write access), **Diagnose again** opens a new incident even from MANUAL_FIX_REQUIRED, NO_ACTION_REQUIRED or a
+  pending plan, provided nothing in that run's chain was ever approved or executed. Its pending plan is blocked first,
+  and the new incident gets its own cycle budget, because no healing cycle was used. It needs a further setup change
+  to happen again. An approver listed now can always reject or cancel a plan, even one diagnosed before they were
+  listed.
 - **REFUTED** means the same error appeared again. **UNCONFIRMED** means nothing new. In both cases the incident stays
   in `AWAITING_FIX_CONFIRMATION`, shows what was checked and what is still unknown, and offers **Re-check**. Nothing
   runs.

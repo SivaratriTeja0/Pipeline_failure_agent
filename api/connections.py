@@ -768,14 +768,18 @@ class ConnectionManager:
         if not live:
             return (incident_ids[0] if incident_ids else None), None, False, ""
         record = self._c.store.get_incident(live[0])
-        supersedable = {"BLOCKED", "REJECTED", "EXPIRED", "CANCELLED"}
-        eligible = record.state.value in supersedable or self._unverifiable(record)
+        try:  # the same check the re-triage itself applies (SPEC Part N), read-only
+            allowed, note = self._c.orchestrator_for_incident(record.incident_id).retriage_check(record.incident_id)
+        except Exception:  # noqa: BLE001 - an incident whose connection is gone is not offered
+            allowed, note = False, ""
         limit = self._c.settings.max_healing_cycles
-        if eligible and record.investigation_cycle + 1 > limit:
-            return (record.incident_id, record.state.value, False,
-                    f"Not offered: this run has had {record.investigation_cycle} investigation cycle(s) "
-                    f"(MAX_HEALING_CYCLES={limit}); it needs a person.")
-        return record.incident_id, record.state.value, eligible, ""
+        if not allowed and not note and self._unverifiable(record):  # re-triage blocks such a plan first
+            if record.investigation_cycle + 1 > limit:
+                note = (f"this run has had {record.investigation_cycle} investigation cycle(s) "
+                        f"(MAX_HEALING_CYCLES={limit}); it needs a person")
+            else:
+                allowed = True
+        return record.incident_id, record.state.value, allowed, f"Not offered: {note}." if note else ""
 
     def _dry_run_complete(self, incident_id: str | None, state: str | None) -> bool:
         """Display only: the latest incident ended solely because a DRY_RUN finished (core/remediation/outcome.py)."""

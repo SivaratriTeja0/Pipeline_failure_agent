@@ -1711,7 +1711,6 @@ def failing_code_section(failing: dict[str, Any] | None) -> None:
     st.text(failing["note"])
 
 
-RETRIAGE_STATES = {"BLOCKED", "REJECTED", "EXPIRED", "CANCELLED"}  # no active plan: re-triage allowed (SPEC Part N)
 
 
 def may_diagnose(api: TriageApi) -> bool:
@@ -1792,9 +1791,19 @@ def solution_card(api: TriageApi, incident_id: str, report: dict[str, Any]) -> N
                        + " ".join(card.get("limitations", [])))
 
         action = card.get("primary_action")
-        if solution.get("incident_state") in RETRIAGE_STATES:
+        if solution.get("healing_not_set_up"):  # SPEC Part P: a rerun would help, but this pipeline cannot heal yet
+            if is_human_admin(api):
+                st.button("Set up healing", key="card-setup-healing-missing", icon=":material/settings:",
+                          on_click=open_healing_settings, args=(report["pipeline_id"],),
+                          help="Opens this pipeline's healing settings. The healing checklist on Pipelines says "
+                               "what else is missing (for example write access on Connect Airflow).")
+            elif is_human_engineer(api):
+                healing_setup_request_form(api, report["pipeline_id"], "card-missing")
+        if solution.get("can_diagnose_again"):  # the server's own re-triage rule (SPEC Part N)
             diagnose_again_section(api, solution, report)
-        if action is None:
+        elif solution.get("diagnose_again_note"):
+            st.caption("Diagnose again is not offered: " + solution["diagnose_again_note"] + ".")
+        if action is None or solution.get("healing_not_set_up"):
             return
         label = action["label"]
         if label in ("Accept & fix", "Request approval"):

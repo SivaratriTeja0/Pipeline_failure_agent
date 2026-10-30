@@ -96,7 +96,9 @@ def test_repeated_retriage_cannot_create_unlimited_incidents():
     second = triage(api)["incident_id"]  # cycle 2 of MAX_HEALING_CYCLES=2
     assert second != first
     assert accept(api, card_of(api, second)).status_code == 409  # healing off: approval refused
-    set_healing(api, True)  # voids the stale plan (I22)
+    # An ADMIN halt blocks the plan without changing the healing setup, so the cycle limit applies (a setup change
+    # would give the run its own budget once: tests/remediation/test_setup_after_diagnosis.py).
+    assert api.post("/admin/healing/halt", who="human-admin", json={"reason": "test"}).status_code == 200
     assert state(api, second) == "BLOCKED"
     for _ in range(3):
         refused = triage(api)

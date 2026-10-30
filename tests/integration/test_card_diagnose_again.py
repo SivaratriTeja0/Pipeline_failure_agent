@@ -49,6 +49,20 @@ def blocked_by_turning_healing_on(url: str) -> str:
     return incident_id
 
 
+def blocked_by_halt(url: str) -> str:
+    """Diagnosed with healing on, then an ADMIN halts healing: the plan is BLOCKED and the pipeline's healing setup is
+    unchanged, so a re-triage follows the cycle limit (SPEC Part N; a setup change would give the run its own budget)."""
+    assert httpx.post(f"{url}/pipelines/register", json={**REG, "healing_enabled": True},
+                      headers=ADMIN).status_code == 201
+    triage = httpx.post(f"{url}/triage", json={"pipeline_id": "sales_etl", "failure": HERO}, headers=ENGINEER,
+                        timeout=60)
+    assert triage.status_code == 201, triage.text
+    incident_id = triage.json()["incident_id"]
+    assert httpx.post(f"{url}/admin/healing/halt", json={"reason": "test"}, headers=ADMIN).status_code == 200
+    assert incident(url, incident_id)["incident_state"] == "BLOCKED"
+    return incident_id
+
+
 def incident(url: str, incident_id: str) -> dict:
     return httpx.get(f"{url}/triage/{incident_id}", headers=ENGINEER).json()
 
@@ -139,12 +153,11 @@ def test_diagnose_again_is_not_offered_while_the_incident_has_an_active_plan(ser
 def test_diagnose_again_refused_at_the_cycle_limit_shows_the_reason_and_opens_nothing(tmp_path, requests_sent):
     url, proc, log = start_server(tmp_path, MAX_HEALING_CYCLES="1")
     try:
-        old = blocked_by_turning_healing_on(url)
+        old = blocked_by_halt(url)  # no healing setup change, so the cycle limit applies (SPEC Part N)
         at = open_incident(url, old, "demo-engineer")
-        next(b for b in at.button if b.label == "Diagnose again").click()
-        at.run()
-        assert not at.exception, [e.value for e in at.exception]
-        assert any("re-triage refused" in w.value and "MAX_HEALING_CYCLES=1" in w.value for w in at.warning)
+        assert not [b for b in at.button if b.label == "Diagnose again"]  # not offered: the server would refuse
+        assert any("Diagnose again is not offered" in c.value and "MAX_HEALING_CYCLES=1" in c.value
+                   for c in at.caption), [c.value for c in at.caption]
         assert incident(url, old)["incident_state"] == "BLOCKED"  # not superseded; no new incident
         assert at.session_state["incident_id"] == old
     finally:

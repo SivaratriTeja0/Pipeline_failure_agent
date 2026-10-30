@@ -64,6 +64,7 @@ from core.models.enums import (
     ApprovalStatus,
     AuditEventType,
     ExecutionStatus,
+    IncidentState,
     PrincipalType,
     RemediationClass,
     Role,
@@ -80,7 +81,7 @@ from core.remediation.audit import verify_audit_chain
 from core.trusted_proxies import limiter_key, parse_trusted_proxies, resolve_client
 from core.remediation.outcome import ended_by_dry_run_only
 from core.remediation.progress import build_progress
-from core.remediation.solution_card import primary_action_for
+from core.remediation.solution_card import HEALING_NOT_SET_UP, primary_action_for
 from core.safety.check_declaration import CheckTaskDeclaration, check_declaration_view
 from core.safety.declaration import DeclarationError, IdempotencyDeclaration, declaration_view
 from evaluation.feedback import feedback_accuracy, similar_incidents
@@ -1211,7 +1212,16 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                                                "endpoint": f"/remediation/{plan.remediation_id}/request-approval"})
         healing_off = blocking_reasons(record, plan, pending=pending)
         links, links_note = airflow_links(record, card)
+        try:  # SPEC Part N: offered exactly when an explicit re-triage would open a new incident (read-only)
+            can_again, again_note = c.orchestrator_for_incident(incident_id).retriage_check(incident_id)
+        except Exception:  # noqa: BLE001 - e.g. its connection was deleted: nothing to diagnose against
+            can_again, again_note = False, ""
+        latest = c.repo.latest_report(incident_id)
+        not_set_up = (record.state is IncidentState.MANUAL_FIX_REQUIRED and latest is not None
+                      and HEALING_NOT_SET_UP in latest.limitations)
         return {"card": card.model_copy(update={"primary_action": action}).model_dump(mode="json"),
+                "can_diagnose_again": can_again, "diagnose_again_note": again_note,
+                "healing_not_set_up": not_set_up,
                 "incident_state": record.state.value, "caller_may_approve": bool(may_approve),
                 "approve_refusal": refusal if plan is not None else None,
                 "plan": plan_view(plan) if plan is not None and pending else None,

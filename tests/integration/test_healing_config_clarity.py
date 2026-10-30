@@ -67,7 +67,9 @@ def test_diagnose_again_is_offered_only_when_a_retriage_would_be_accepted():
     assert row()["can_retriage"] is True and row()["retriage_note"] == ""
     second = triage(api)["incident_id"]  # cycle 2 of MAX_HEALING_CYCLES=2
     assert accept(api, card_of(api, second)).status_code == 409
-    set_healing(api, True)
+    # An ADMIN halt blocks the plan without changing the healing setup, so the cycle limit applies (SPEC Part N; a
+    # setup change would give the run its own budget once: tests/remediation/test_setup_after_diagnosis.py).
+    assert api.post("/admin/healing/halt", who="human-admin", json={"reason": "test"}).status_code == 200
     assert row()["latest_state"] == "BLOCKED"
     at_limit = row()
     assert at_limit["can_retriage"] is False and "MAX_HEALING_CYCLES" in at_limit["retriage_note"]

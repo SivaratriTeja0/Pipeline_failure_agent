@@ -60,6 +60,7 @@ from core.logging_setup import get_logger
 from core.models.auth import Principal
 from core.models.base import utcnow
 from core.models.enums import (
+    ApprovalDecision,
     ApprovalStatus,
     AuditEventType,
     EvidenceCategory,
@@ -326,6 +327,77 @@ class HealingOrchestrator:
                 self._life.move_if_legal(incident.incident_id, IncidentState.BLOCKED, reason=reason,
                                          remediation_id=remediation_id)
 
+    # SPEC Part N, "Healing set up after the diagnosis": states from which a setup change allows a re-triage.
+    SETUP_RETRIAGE_STATES = SUPERSEDABLE | frozenset({
+        IncidentState.MANUAL_FIX_REQUIRED, IncidentState.NO_ACTION_REQUIRED, IncidentState.AWAITING_FIX_CONFIRMATION,
+        IncidentState.PLAN_PROPOSED, IncidentState.AWAITING_APPROVAL})
+    SETUP_CHANGED = "healing setup changed; diagnosed again"
+    _WRITE_CREDENTIAL_EVENTS = frozenset({AuditEventType.AIRFLOW_CREDENTIALS_REPLACED,
+                                          AuditEventType.AIRFLOW_CREDENTIALS_REMOVED})
+
+    def _nothing_tried(self, incident_id: str) -> bool:
+        """No plan of the chain was ever approved (partial approvals included) or executed (DRY_RUN included)."""
+        if self.store.executions_for_chain(incident_id):
+            return False
+        for member in self.store.incident_chain(incident_id):
+            for plan in self.store.plans_for_incident(member):
+                if any(r.decision is ApprovalDecision.APPROVED for r in self.store.approvals_for(plan.remediation_id)):
+                    return False
+        return True
+
+    def setup_changed_since_diagnosis(self, incident: IncidentRecord) -> bool:
+        """The pipeline's healing setup differs from the one this incident was diagnosed under (SPEC Part N)."""
+        diagnosed = incident.registration
+        current = self.store.current_registration(diagnosed.pipeline_id)
+        if current is None:
+            return False  # unregistered: healing off; nothing to diagnose again for
+        if (diagnosed.healing_enabled != current.healing_enabled
+                or set(diagnosed.allowed_actions) != set(current.allowed_actions)
+                or set(diagnosed.approver_ids) != set(current.approver_ids)
+                or diagnosed.environment != current.environment or diagnosed.connection_id != current.connection_id):
+            return True
+        tasks = set(diagnosed.task_policies) | set(current.task_policies)
+        if any(policy_digest(diagnosed.policy_for(t)) != policy_digest(current.policy_for(t)) for t in tasks):
+            return True
+        if current.connection_id is None:
+            return False
+        events = self.audit.events(incident.incident_id)
+        if not events:
+            return False
+        diagnosed_seq = events[0].seq  # the hash chain's order: later events have a higher seq
+        return any(e.event_type in self._WRITE_CREDENTIAL_EVENTS and e.payload.get("credential") == "write"
+                   and e.seq > diagnosed_seq for e in self.audit.events(f"connection:{current.connection_id}"))
+
+    def setup_retriage_allowed(self, incident_id: str) -> bool:
+        incident = self.store.get_incident(incident_id)
+        return (incident.state in self.SETUP_RETRIAGE_STATES and self._nothing_tried(incident_id)
+                and self.setup_changed_since_diagnosis(incident))
+
+    def retriage_check(self, incident_id: str) -> tuple[bool, str]:
+        """Read-only (nothing recorded): would an explicit re-triage open a new incident, and why not."""
+        incident = self.store.get_incident(incident_id)
+        if self.setup_retriage_allowed(incident_id):
+            return True, ""
+        if incident.state not in self.SUPERSEDABLE:
+            return False, ""
+        if incident.investigation_cycle + 1 > self.settings.max_healing_cycles:
+            return False, (f"this run has had {incident.investigation_cycle} investigation cycle(s) "
+                           f"(MAX_HEALING_CYCLES={self.settings.max_healing_cycles}); it needs a person")
+        return True, ""
+
+    def _block_for_setup_change(self, incident: IncidentRecord) -> None:
+        for remediation_id in incident.plan_ids:
+            plan = self.store.get_plan(remediation_id)
+            if (plan.execution_status is not ExecutionStatus.NOT_EXECUTED or plan.action_execution_id is not None
+                    or plan.approval_status not in (ApprovalStatus.PENDING, ApprovalStatus.APPROVED)):
+                continue
+            if self.store.save_plan_if_unexecuted(revalidated(plan, execution_status=ExecutionStatus.BLOCKED,
+                                                              block_reason=self.SETUP_CHANGED)):
+                self._life.record(incident.incident_id, AuditEventType.EXECUTION_BLOCKED,
+                                  {"reason": self.SETUP_CHANGED}, remediation_id=remediation_id)
+                self._life.move_if_legal(incident.incident_id, IncidentState.BLOCKED, reason=self.SETUP_CHANGED,
+                                         remediation_id=remediation_id)
+
     def supersede(self, incident_id: str, event: PipelineFailureEvent,
                   registration: PipelineRegistration) -> TriageResult | str | None:
         """Explicit re-triage of the same failed run. Returns the new incident's result, a refusal reason (str), or
@@ -333,9 +405,15 @@ class HealingOrchestrator:
         incident = self.store.get_incident(incident_id)
         self._block_unverifiable_open_plans(incident)
         incident = self.store.get_incident(incident_id)
-        if incident.state not in self.SUPERSEDABLE:
+        if self.setup_retriage_allowed(incident_id):
+            # SPEC Part N: healing was set up after this diagnosis and nothing was ever tried. Unexecuted plans are
+            # BLOCKED first (fail closed); the new incident has its own budget, since no healing cycle was used.
+            self._block_for_setup_change(incident)
+            cycle = 1
+        elif incident.state not in self.SUPERSEDABLE:
             return None
-        cycle = incident.investigation_cycle + 1
+        else:
+            cycle = incident.investigation_cycle + 1
         if cycle > self.settings.max_healing_cycles:
             reason = (f"re-triage refused: this failed run has had {incident.investigation_cycle} investigation "
                       f"cycle(s) (MAX_HEALING_CYCLES={self.settings.max_healing_cycles}); it needs a person")

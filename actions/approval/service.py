@@ -245,12 +245,23 @@ class ApprovalService:
             raise ForbiddenError(refusal)
         return human
 
-    def _require_rejecter(self, principal: Principal | None, plan: RemediationPlan, action: str) -> Principal:
-        """Stopping a plan is always allowed to a listed approver and to an ADMIN (SPEC L5)."""
+    def _require_rejecter(self, principal: Principal | None, plan: RemediationPlan, action: str) -> tuple[Principal, Role]:
+        """Stopping a plan is always allowed (SPEC L5): to an ADMIN, and to a HUMAN APPROVER listed in the
+        registration at diagnosis or the one saved now. Never refused because a registration lists no approvers."""
         human = self._require_human(principal, plan, action)
-        if human.has_role(Role.ADMIN) or self.approval_refusal(human, plan) is None:
-            return human
-        return self._require_approver(principal, plan, action)
+        diagnosed = self._registration(plan)
+        current = self._store.current_registration(diagnosed.pipeline_id)
+        listed = set(diagnosed.approver_ids) | set(current.approver_ids if current is not None else [])
+        if human.has_role(Role.APPROVER) and human.principal_id in listed:
+            return human, Role.APPROVER  # the role the decision was taken under
+        if human.has_role(Role.ADMIN):
+            return human, Role.ADMIN
+        refusal = (f"{human.principal_id} lacks the APPROVER role" if not human.has_role(Role.APPROVER) else
+                   f"{human.principal_id} is not an approver for pipeline {diagnosed.pipeline_id}")
+        self._life.record(plan.incident_id, AuditEventType.AUTH_FAILURE,
+                          {"action": action, "principal_id": human.principal_id, "reason": refusal},
+                          remediation_id=plan.remediation_id)
+        raise ForbiddenError(refusal)
 
     @staticmethod
     def _authority(principal: Principal, registration: PipelineRegistration) -> Role:
@@ -414,7 +425,7 @@ class ApprovalService:
                body: Mapping[str, Any] | None = None) -> RemediationPlan:
         plan = self._plan(remediation_id)
         self._scrub_body(body or {}, plan, principal)
-        approver = self._require_rejecter(principal, plan, "reject")
+        approver, authority = self._require_rejecter(principal, plan, "reject")
         if not reason or not reason.strip():
             raise ApprovalError("a rejection reason is required")
         self._require_open(plan, "reject")
@@ -422,7 +433,7 @@ class ApprovalService:
         self._store.add_approval(ApprovalRecord(
             approval_id=_new_id("apr"), remediation_id=plan.remediation_id, plan_version=plan.plan_version,
             plan_hash=compute_plan_hash(plan), decision=ApprovalDecision.REJECTED, decided_by=approver.principal_id,
-            role=self._authority(approver, self._registration(plan)), decided_at=now,
+            role=authority, decided_at=now,
             comment=reason.strip()[:_MAX_TEXT], expires_at=plan.expires_at))
         rejected = revalidated(plan, approval_status=ApprovalStatus.REJECTED, rejected_by=approver.principal_id,
                                rejected_at=now, rejection_reason=reason.strip()[:_MAX_TEXT])

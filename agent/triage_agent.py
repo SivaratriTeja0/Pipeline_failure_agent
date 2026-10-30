@@ -64,6 +64,7 @@ from core.remediation.classification import (
 from core.remediation.conditions import code_conditions
 from core.remediation.plan_builder import build_plan
 from core.remediation.selector import RunSnapshot, SelectionResult, select_action
+from core.remediation.solution_card import HEALING_NOT_SET_UP
 from core.remediation.state_machine import IncidentStateMachine
 from core.safety.check_declaration import CheckTaskDeclaration, check_check_declaration, declared_check_line
 from core.safety.declaration import IdempotencyDeclaration, check_declaration
@@ -563,6 +564,7 @@ class TriageAgent:
             elif not self._actions:
                 lower(RemediationClass.MANUAL_FIX_REQUIRED, "healing_not_applicable",
                       "platform declares no action capabilities (healing NOT_APPLICABLE)")
+                limitations.append(HEALING_NOT_SET_UP)  # the card says so (SPEC Part P); the class is unchanged
             elif selection is None or not selection.selected:
                 lower(RemediationClass.BLOCKED, "selection",
                       f"no deterministic plan: {selection.block_reason if selection else 'run state unavailable'}")

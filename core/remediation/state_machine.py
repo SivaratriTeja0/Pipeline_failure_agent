@@ -53,10 +53,11 @@ TRANSITIONS: MappingProxyType[IncidentState, frozenset[IncidentState]] = Mapping
         S.RECONCILING: frozenset({S.VERIFYING, S.ESCALATED}),
         S.VERIFYING: frozenset({S.RESOLVED, S.RE_INVESTIGATING, S.ESCALATED}),
         S.RE_INVESTIGATING: frozenset({S.DIAGNOSED, S.ESCALATED}),
-        S.NO_ACTION_REQUIRED: frozenset({S.RESOLVED}),
-        S.MANUAL_FIX_REQUIRED: frozenset({S.AWAITING_FIX_CONFIRMATION, S.RESOLVED, S.ESCALATED}),
+        # -> SUPERSEDED: Part N "Healing set up after the diagnosis" (nothing was ever approved or executed).
+        S.NO_ACTION_REQUIRED: frozenset({S.RESOLVED, S.SUPERSEDED}),
+        S.MANUAL_FIX_REQUIRED: frozenset({S.AWAITING_FIX_CONFIRMATION, S.RESOLVED, S.ESCALATED, S.SUPERSEDED}),
         S.AWAITING_FIX_CONFIRMATION: frozenset(
-            {S.RE_INVESTIGATING, S.MANUAL_FIX_REQUIRED, S.RESOLVED, S.ESCALATED}
+            {S.RE_INVESTIGATING, S.MANUAL_FIX_REQUIRED, S.RESOLVED, S.ESCALATED, S.SUPERSEDED}
         ),
         S.RESOLVED: frozenset(),
         S.ESCALATED: frozenset({S.RESOLVED}),
