@@ -33,8 +33,8 @@ def test_every_command_has_a_help_line_and_no_spec_wording(capsys, monkeypatch):
 
 def test_bootstrap_admin_prints_no_audit_log_lines(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "OPENAI_", "LLM_", "DATABASE_"))}
-    env.update(DATABASE_URL=f"sqlite:///{(tmp_path / 'cli.db').as_posix()}", ANTHROPIC_API_KEY="", OPENAI_API_KEY="",
-               PYTHONPATH=str(REPO))
+    env.update({"DATABASE_URL": f"sqlite:///{(tmp_path / 'cli.db').as_posix()}", "ANTHROPIC_API_KEY": "",
+                "OPENAI_API_KEY": "", "PYTHONPATH": str(REPO)})  # A-05: empty LLM keys, as a dict literal
     done = subprocess.run([sys.executable, "-m", "api.cli", "bootstrap-admin", "--id", "first-admin",
                            "--password-stdin"], cwd=REPO, env=env, capture_output=True, text=True,
                           input="a long enough test-only password\n")

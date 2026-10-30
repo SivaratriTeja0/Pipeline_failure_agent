@@ -17,7 +17,7 @@ ADMIN_PASSWORD = "walkthrough admin password"
 def fresh_deployment(tmp_path_factory):
     """Token sign-in on a new database whose only principal is the first admin (bootstrap-admin)."""
     tmp = tmp_path_factory.mktemp("fresh")
-    env = demo_env(tmp, AUTH_PROVIDER="token")
+    env = {**demo_env(tmp, AUTH_PROVIDER="token"), "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": ""}  # A-05
     subprocess.run([sys.executable, "-m", "api.cli", "bootstrap-admin", "--id", "acme-admin", "--password-stdin"],
                    cwd=REPO, env=env, check=True, capture_output=True, input=ADMIN_PASSWORD + "\n", text=True)
     port = free_port()
