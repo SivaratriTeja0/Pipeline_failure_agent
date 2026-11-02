@@ -69,3 +69,22 @@ def test_markdown_export_is_a_readable_report_with_inert_cells():
     assert "| incident | pipeline | task | run | headline | class | rerun safety | state | time |" in text
     assert "<script>" not in text and "&lt;script&gt;" in text and "a \\| b" in text  # inert in any renderer
     assert "\nnext" not in text  # a newline in a cell cannot break the table
+
+
+def test_a_finished_dry_run_is_counted_and_labelled_as_on_overview():
+    """Third walkthrough (2026-11-02): Reports said "1 needs a person" for a finished dry run that Overview lists as a
+    finished dry run. Both now use the same label and keep it apart from incidents that need a person."""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "frontend"))
+    from status_view import state_label
+
+    reports = [report("inc-dry", "ESCALATED", "2026-10-21T10:00:00+00:00", dry_run_complete=True),
+               report("inc-closed-dry", "RESOLVED", "2026-10-21T11:00:00+00:00", dry_run_complete=True),
+               report("inc-esc", "ESCALATED", "2026-10-21T12:00:00+00:00", dry_run_complete=False)]
+    rows = {r["incident"]: r for r in report_rows(reports)}
+    assert rows["inc-dry"]["state"] == state_label("ESCALATED", True)[0] == "Dry run: nothing sent (ESCALATED)"
+    assert rows["inc-closed-dry"]["state"] == state_label("RESOLVED", True)[0]
+    assert rows["inc-esc"]["state"] == "ESCALATED"
+    assert outcome_summary(list(rows.values())) == "3 incidents: 1 needs a person, 2 finished dry runs"

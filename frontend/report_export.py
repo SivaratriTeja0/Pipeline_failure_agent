@@ -168,7 +168,14 @@ _CLOSED_WITHOUT_FIX = {"REJECTED", "EXPIRED", "CANCELLED"}
 _OUTCOMES = (("fixed and verified", "fixed and verified"), ("awaiting approval", "awaiting approval"),
              ("in progress", "in progress"), ("needs a person", "need a person"),
              ("closed by a person", "closed by a person"), ("closed without a fix", "closed without a fix"),
-             ("no action needed", "no action needed"))
+             ("no action needed", "no action needed"), ("finished dry run", "finished dry runs"))
+# The same words as status_view.state_label (tests/unit/test_reports_view.py keeps them equal): an incident that ended
+# only because a DRY_RUN finished is a finished dry run, never one that needs a person or was fixed.
+_DRY_RUN_ENDS = {"ESCALATED": "Dry run: nothing sent (ESCALATED)", "RESOLVED": "Dry run: nothing sent (closed by a person)"}
+
+
+def _dry_run_end(r: dict[str, Any]) -> bool:
+    return r.get("dry_run_complete") is True and r.get("incident_state") in _DRY_RUN_ENDS
 
 
 def _outcome(state: str, verification: str | None) -> str:
@@ -191,8 +198,10 @@ def report_rows(reports: list[dict[str, Any]], include_superseded: bool = False)
     return [{"incident": r["incident_id"], "pipeline": r.get("pipeline_id"), "task": r.get("task_id"),
              "run": r.get("execution_id"), "headline": r.get("headline") or NO_HEADLINE,
              "class": r.get("remediation_class"), "rerun safety": r.get("rerun_safety"),
-             "state": r.get("incident_state"), "time": r.get("created_at"),
-             "_outcome": _outcome(r.get("incident_state") or "", r.get("verification_status"))}
+             "state": _DRY_RUN_ENDS[r["incident_state"]] if _dry_run_end(r) else r.get("incident_state"),
+             "time": r.get("created_at"),
+             "_outcome": "finished dry run" if _dry_run_end(r) else _outcome(r.get("incident_state") or "",
+                                                                              r.get("verification_status"))}
             for r in sorted(shown, key=lambda r: r.get("created_at") or "", reverse=True)]
 
 
