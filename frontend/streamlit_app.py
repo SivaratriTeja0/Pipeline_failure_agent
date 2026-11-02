@@ -769,6 +769,8 @@ def page_pipelines(api: TriageApi) -> None:
             declarations_summary(p)
             check_declarations_summary(p)
             healing_checklist_panel(api, p["pipeline_id"])
+            if status in ("not set up", "disabled") and not admin and is_human_engineer(api):
+                healing_setup_request_form(api, p["pipeline_id"], f"pipelines-{p['pipeline_id']}")
             with st.expander(f"Details · healing setting: {status}"):
                 policies, capabilities, raw = st.tabs(["Task policies", "Capabilities", "Raw registration"])
                 with policies:

@@ -153,3 +153,23 @@ def test_the_if_you_accept_box_is_gone_once_a_fix_was_reported(tmp_path):
         proc.terminate()
         proc.wait(timeout=20)
         log.close()
+
+
+def test_an_engineer_can_ask_an_admin_from_pipelines_when_healing_is_not_on(tmp_path):
+    """Third walkthrough (2026-11-02): the checklist names what an admin must do; the engineer can ask from there."""
+    from tests.integration.test_card_diagnose_again import REG, start_server
+
+    url, proc, log = start_server(tmp_path)
+    try:
+        reg = {**REG, "healing_enabled": False}
+        assert httpx.post(f"{url}/pipelines/register", json=reg,
+                          headers={"X-Demo-Principal": "demo-admin"}).status_code == 201
+        ask = "Ask an admin to set up healing"
+        engineer = app_for(url, "Pipelines", principal="demo-engineer")
+        assert any(b.label == ask for b in engineer.button)
+        assert not any(b.label == ask for b in app_for(url, "Pipelines", principal="demo-admin").button)
+        assert not any(b.label == ask for b in app_for(url, "Pipelines", principal="demo-viewer").button)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=20)
+        log.close()
