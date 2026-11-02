@@ -47,3 +47,15 @@ def incident_badges(state: str, remediation_class: str) -> list[str]:
     """Which header badges Incident Details shows: the state, and the class unless it reads the same as the state
     (MANUAL_FIX_REQUIRED or NO_ACTION_REQUIRED twice in a row)."""
     return ["state"] if state == remediation_class else ["state", "class"]
+
+
+def chain_result_text(result: dict[str, Any]) -> str:
+    """GET /audit/verify, as a sentence (Audit Log)."""
+    if result.get("valid"):
+        n = result.get("checked", 0)
+        if n == 1:
+            return "The audit chain is intact: the 1 event was checked and was not edited or deleted."
+        return f"The audit chain is intact: all {n} events were checked and none was edited or deleted."
+    why = f" ({result['reason']})" if result.get("reason") else ""
+    return (f"The audit chain is broken at event {result.get('broken_at_seq')}{why}: an event from there on was "
+            "edited, deleted or added outside the agent. Keep the database as it is and find out who changed it.")

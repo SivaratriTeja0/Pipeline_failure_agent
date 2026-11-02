@@ -23,7 +23,8 @@ from api_client import ApiError, TriageApi, version_warning  # noqa: E402
 from check_view import CHECK_CAVEAT_TEXT, check_caveat_line, declared_check_rows  # noqa: E402
 from report_export import (failing_code_line, incident_markdown, outcome_summary, report_rows,  # noqa: E402
                            reports_csv, reports_markdown)
-from status_view import DRY_RUN_HINT, incident_badges, resolved_count, split_attention  # noqa: E402
+from status_view import (DRY_RUN_HINT, chain_result_text, incident_badges, resolved_count,  # noqa: E402
+                         split_attention)
 from glossary import GLOSSARY, SIDEBAR_ORDER, explain  # noqa: E402
 from airflow_roles import READ_ROLE, WRITE_WARNING, write_role  # noqa: E402
 from forwarding import browser_address, startup_line, unlisted_forwarding_warning  # noqa: E402
@@ -2157,7 +2158,7 @@ def page_audit(api: TriageApi) -> None:
         if action.button("Verify the whole chain", type="primary", width="stretch"):
             result = call(api.get, "/audit/verify")
             if result:
-                (st.success if result["valid"] else st.error)(json.dumps(result))
+                (st.success if result["valid"] else st.error)(chain_result_text(result))
     incident_id = _incident_picker(api)
     events = (call(api.get, f"/incidents/{incident_id}/audit") or {}).get("events", []) if incident_id else []
     if not incident_id:
