@@ -27,3 +27,11 @@ def test_a_counted_approval_says_what_happens_next():
 def test_the_panel_and_the_dialog_use_these_words():
     source = (REPO / "frontend" / "streamlit_app.py").read_text(encoding="utf-8")
     assert source.count("approval_view.not_counted_notes(") >= 2 and source.count("approval_view.after_approval(") >= 2
+
+
+def test_pipelines_never_says_an_admin_may_approve():
+    assert av.approvers_line(["priya", "omar"]) == "priya, omar"
+    assert av.approvers_line([]) == av.approvers_line(None) == \
+        "none: nobody can approve yet (HUMAN ADMIN: Register Pipeline)"
+    source = (REPO / "frontend" / "streamlit_app.py").read_text(encoding="utf-8")
+    assert "(ADMIN only)" not in source and "approval_view.approvers_line(" in source

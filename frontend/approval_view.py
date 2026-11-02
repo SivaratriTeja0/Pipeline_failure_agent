@@ -17,3 +17,8 @@ def after_approval(result: dict[str, Any]) -> str:
     if notes:
         return "Approval recorded. " + " ".join(notes)
     return f"Approval recorded. Waiting for another approver ({result['approvals']} of {result['required']})."
+
+
+def approvers_line(approver_ids: list[str] | None) -> str:
+    """Pipelines: who may approve. The ADMIN role never allows approving (SPEC L5), so an empty list means nobody."""
+    return ", ".join(approver_ids or []) or "none: nobody can approve yet (HUMAN ADMIN: Register Pipeline)"

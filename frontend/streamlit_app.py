@@ -763,7 +763,7 @@ def page_pipelines(api: TriageApi) -> None:
                            args=(p["pipeline_id"],),
                            help="Turning healing on requires a HUMAN ADMIN; nothing changes until you save there.")
             ui.kv([("Allowed actions", ", ".join(p.get("allowed_actions") or []) or "none"),
-                   ("Approvers", ", ".join(p.get("approver_ids") or []) or "none (ADMIN only)"),
+                   ("Approvers", approval_view.approvers_line(p.get("approver_ids"))),
                    ("Task policies", f"{len(p.get('task_policies') or {})} task(s)"),
                    ("Healing setting", f"{status}: {detail}")])
             declarations_summary(p)
