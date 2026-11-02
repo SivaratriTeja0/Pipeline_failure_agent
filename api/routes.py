@@ -403,6 +403,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                 "cause_cleared": cause_cleared,
                 "approvals_required": required,
                 "valid_approvals": len(orch.approvals.valid_approvals(plan)) if orch else 0,
+                "approvals_not_counted": orch.approvals.uncounted_approvals(plan) if orch else [],
                 "approval_records": [a.public_view() for a in approvals],  # never the credential fingerprint
                 "executed": plan.executed, "not_executed_banner": not plan.executed}
 
@@ -1125,7 +1126,9 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                 "approvals": approval.approvals if approval else 0, "required": approval.required if approval else 1,
                 "decided_by": approval.record.decided_by if approval and approval.record else None,
                 "server_plan_hash": approval.record.plan_hash if approval and approval.record else None,
-                "execution": "scheduled" if approval and approval.complete else "awaiting further approvals"}
+                "execution": "scheduled" if approval and approval.complete else "awaiting further approvals",
+                "not_counted": [] if approval and approval.complete else
+                c.orchestrator_for_incident(plan.incident_id).approvals.uncounted_approvals(c.store.get_plan(remediation_id))}
 
     @app.post("/remediation/{remediation_id}/reject")
     def reject(remediation_id: str, body: dict[str, Any] = Body(...),

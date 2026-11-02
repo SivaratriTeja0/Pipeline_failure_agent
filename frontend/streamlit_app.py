@@ -28,6 +28,7 @@ from glossary import GLOSSARY, SIDEBAR_ORDER, explain  # noqa: E402
 from airflow_roles import READ_ROLE, WRITE_WARNING, write_role  # noqa: E402
 from forwarding import browser_address, startup_line, unlisted_forwarding_warning  # noqa: E402
 import brand  # noqa: E402
+import approval_view  # noqa: E402
 import connection_delete  # noqa: E402
 import page_access  # noqa: E402
 
@@ -1169,6 +1170,8 @@ def remediation_panel(api: TriageApi, view: dict[str, Any], may_approve: bool, a
         st.subheader(f"Remediation plan v{plan['plan_version']}")
         if flash := st.session_state.pop(f"plan-flash-{plan['remediation_id']}", None):
             st.success(flash)
+        for note in approval_view.not_counted_notes(view):  # SPEC L5: why an approval does not count
+            st.warning(note, icon=":material/group_off:")
         if status == "UNCERTAIN":
             st.error("EXECUTION UNCERTAIN - the outcome is unknown; it was NOT resent. A human must decide.")
         if not plan["executed"]:
@@ -1226,8 +1229,8 @@ def remediation_panel(api: TriageApi, view: dict[str, Any], may_approve: bool, a
                                     help=None if all_ticked else "Tick every condition above first."):
                 body = {"plan_version": plan["plan_version"], "displayed_plan_hash": view["server_plan_hash"],
                         "conditions_acknowledged": acknowledged}
-                if call(api.post, f"/remediation/{plan['remediation_id']}/approve", body):
-                    st.session_state[f"plan-flash-{plan['remediation_id']}"] = "Approval recorded."
+                if result := call(api.post, f"/remediation/{plan['remediation_id']}/approve", body):
+                    st.session_state[f"plan-flash-{plan['remediation_id']}"] = approval_view.after_approval(result)
                     st.rerun()  # show the plan as it is now (approved, executed or waiting for another approver)
             reason = r.text_input("Rejection reason", key=f"reason-{plan['remediation_id']}",
                                   placeholder="Why should this plan not run?")
@@ -1683,6 +1686,8 @@ def accept_dialog(api: TriageApi, solution: dict[str, Any]) -> None:
                     if st.checkbox(f"I confirm: {c['text']}", key=f"dlg-ack-{c['condition_id']}")]
     if view["approvals_required"] > 1:
         st.caption("HIGH risk: after your approval the plan waits for a second approver.")
+    for note in approval_view.not_counted_notes(view):  # SPEC L5: why an approval does not count
+        st.warning(note, icon=":material/group_off:")
     ok = len(acknowledged) == len(plan["conditions"])
     if st.button("Approve this exact plan and fix", type="primary", disabled=not ok, icon=":material/check_circle:"):
         body = {"plan_version": plan["plan_version"], "displayed_plan_hash": view["server_plan_hash"],
@@ -1690,7 +1695,7 @@ def accept_dialog(api: TriageApi, solution: dict[str, Any]) -> None:
         result = call(api.post, solution["card"]["primary_action"]["endpoint"], body)
         if result:
             if not result["complete"]:
-                next_step = "Waiting for a second approver."
+                next_step = approval_view.after_approval(result).removeprefix("Approval recorded. ")
             elif healing_off:
                 next_step = "Healing is turned off, so nothing will run. The tracker shows the block reason."
             elif solution.get("dry_run"):

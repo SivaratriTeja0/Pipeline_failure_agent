@@ -20,7 +20,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
-from actions.approval.distinct import countable
+from actions.approval.distinct import countable, not_counted
 from actions.lifecycle import Lifecycle
 from actions.policy.engine import declared_upstream_relied_on
 from actions.store import HealingStore, IncidentRecord, revalidated
@@ -322,6 +322,13 @@ class ApprovalService:
     def valid_approvals(self, plan: RemediationPlan, now: datetime | None = None) -> list[ApprovalRecord]:
         """APPROVED, unconsumed, unexpired records bound to this exact version and recomputed hash, taken under
         APPROVER (a record of the former ADMIN break-glass rule never counts), counted as distinct people (L5)."""
+        return countable(self._eligible(plan, now), self._grants)
+
+    def uncounted_approvals(self, plan: RemediationPlan, now: datetime | None = None) -> list[dict[str, str]]:
+        """Display only (SPEC L5): eligible approvals that do not count as distinct people, each with why."""
+        return not_counted(self._eligible(plan, now), self._grants)
+
+    def _eligible(self, plan: RemediationPlan, now: datetime | None) -> list[ApprovalRecord]:
         now = now or self._clock()
         current_hash = compute_plan_hash(plan)
         seen: set[str] = set()
@@ -332,7 +339,7 @@ class ApprovalService:
                     and not record.consumed and not record.is_expired(now) and record.decided_by not in seen):
                 seen.add(record.decided_by)
                 out.append(record)
-        return countable(out, self._grants)
+        return out
 
     def _recorded_by(self, plan: RemediationPlan, principal_id: str, now: datetime) -> bool:
         current_hash = compute_plan_hash(plan)

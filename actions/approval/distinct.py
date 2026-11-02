@@ -51,3 +51,40 @@ def countable(approvals: list[ApprovalRecord], grants: Callable[[str], Principal
         if clean((*chosen, p)):
             chosen.append(p)
     return [by_principal[p] for p in chosen]
+
+
+HOW_TO_COUNT = ("Another approval must come from an approver whose APPROVER role was given by someone else: another "
+                "HUMAN ADMIN, or the operator with the CLI. Giving the role again to the same person does not change "
+                "who gave it.")
+
+
+def why_together(a: str, b: str, grants_a: PrincipalGrants, grants_b: PrincipalGrants) -> str | None:
+    """Display only (SPEC L5): the reason arranged_together is true for a counted approver a and an uncounted b."""
+    giver_a, giver_b = grants_a.granted(Role.APPROVER), grants_b.granted(Role.APPROVER)
+    if giver_a == giver_b and giver_a != OPERATOR_CLI:
+        return f"{a} and {b} were both given APPROVER by {giver_a}"
+    if giver_b == a:
+        return f"{a} gave {b} APPROVER"
+    if grants_b.created_by == a:
+        return f"{a} created {b}'s account"
+    if giver_a == b:
+        return f"{b} gave {a} APPROVER"
+    if grants_a.created_by == b:
+        return f"{b} created {a}'s account"
+    return None
+
+
+def not_counted(approvals: list[ApprovalRecord], grants: Callable[[str], PrincipalGrants]) -> list[dict[str, str]]:
+    """Display only (SPEC L5): each recorded approval left out by countable, with why and how to get one that counts.
+    It reads the same rule and changes no count; the earlier approvals are the ones shown as counted."""
+    approvals = sorted(approvals, key=lambda r: r.decided_at)
+    counted = [r.decided_by for r in countable(approvals, grants)]
+    out: list[dict[str, str]] = []
+    for record in approvals:
+        p = record.decided_by
+        if p in counted or any(o["principal_id"] == p for o in out):
+            continue
+        reason = next((why for c in counted if (why := why_together(c, p, grants(c), grants(p)))), None)
+        out.append({"principal_id": p, "reason": f"{p}'s approval is recorded but does not count as a second "
+                    f"person: {reason or 'it was arranged together with another approval'}. {HOW_TO_COUNT}"})
+    return out
