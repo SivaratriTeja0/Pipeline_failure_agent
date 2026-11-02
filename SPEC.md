@@ -675,6 +675,7 @@ Distinct people for HIGH risk. The HIGH_RISK_APPROVALS approvals of one plan mus
 - no counted approver may have created another counted approver's account or given them APPROVER;
 - each principal records who created it and who last gave it each role. These come from the auth layer, or "operator (CLI)" for the CLI.
 A plan that does not meet this waits for another approver, as when too few have approved. The agent cannot prove that two accounts belong to two different people. This rule stops one ADMIN from creating two approver accounts and approving alone. Grants made with the CLI are the operator's, are audited (I25), and are covered by A8, not by this rule.
+The approve response and the plan's panel say when an approval was recorded but does not count, and why (both approvers received APPROVER from the same principal, naming it; or one created the other or gave them APPROVER), and that a further approval must come from an approver whose APPROVER was given by someone else: another HUMAN ADMIN, or the operator with the CLI. This is shown only; it changes no count. Named test: test_an_approval_that_does_not_count_says_why.
 
 Binding. The approval request carries plan_version, the hash the engineer saw (for stale-view detection → HTTP 409 on mismatch), and conditions_acknowledged. The server recomputes the hash from the persisted plan and stores its own value in the ApprovalRecord.
 
