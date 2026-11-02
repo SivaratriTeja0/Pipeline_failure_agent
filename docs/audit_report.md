@@ -207,7 +207,7 @@ Found while answering four questions from the code (no change during the review)
 | B-10 | P2 | `frontend/streamlit_app.py` (main, page_connect) | Found in the same rehearsal: after a save on Connect Airflow, and when switching pages, faded copies of the previous cards stayed on screen until the slow page finished loading (Streamlit keeps stale elements at reused positions; the save message shifted every card down one slot) | The save message has a fixed slot; on a page switch the page area is first replaced by an empty slot, so the old page is dropped at once. Same-page reruns keep their elements (no flicker) | **fixed** (display only; UI startup tests pass; not yet confirmed by eye in a browser) |
 | B-11 | P2 | `frontend/streamlit_app.py` (old page_evidence) | Found while redesigning the Evidence Explorer: the old page put the first 80 characters of each untrusted evidence description into an expander title, which Streamlit renders as Markdown, so a log line could shape the page (a `javascript:` link, emphasis, prompt-injection text shown as if part of the UI). Shown by `test_evidence_explorer_renders_hostile_evidence_inertly`, which fails against the old page | The redesigned page shows evidence text and values only in tables, plain text and the JSON viewer; titles, captions and labels carry only code-written words and identifiers | **fixed** (`tests/integration/test_servers_start.py`, `tests/integration/test_evidence_explorer.py`) |
 
-## 8. Postgres not run per commit for 5549771, 2549ba8, bb17e53, 4836787, 6fe5e0d; passed at c994287, 88d94ef, a7550a5, 41f556a, b575cc2 and 3f58145
+## 8. Postgres not run per commit for 5549771, 2549ba8, bb17e53, 4836787, 6fe5e0d; passed at c994287, 88d94ef, a7550a5, 41f556a, b575cc2, 3f58145 and 45f0fb4
 
 The last full PostgreSQL runs (throwaway `postgres:16` on 127.0.0.1) were `4df5d6d` (2026-10-21, 2,166 passed) and
 `855726e` (2026-10-22, 2,189 passed). The run for `5549771` broke off part-way: from about 12:21 local time on
@@ -300,3 +300,26 @@ mostly overnight standby. Both files, rerun alone with the machine awake: 9 pass
 and PostgreSQL. PostgreSQL took 28 min 59 s on a throwaway `postgres:16` at 127.0.0.1:56432 with the same guards;
 driver psycopg 3.3.6 `binary`, libpq 18.0.4, no other driver loaded; the container was removed and `docker ps -a` was
 empty afterwards, and the worktree was removed. No bisect.
+
+**New-user walkthrough fixes, run at `45f0fb4` (2026-10-30 to 2026-11-02).** A walkthrough as each new person on a
+fresh deployment (MOCK LLM, FAKE AIRFLOW, DRY_RUN, real sign-in) found that a deployment's first failures, diagnosed
+before healing was set up, could never be healed afterwards, plus a list of confusing screens. Commits: `e24be46`
+(Delete a connection card), `a86412a` and `3607d2c` (pages by role), `f54c1a0` (SPEC: healing set up after the
+diagnosis), `ba14441` (that fix: re-triage with its own budget when the setup changed and nothing was tried; reject
+for an approver listed now; the card says healing is not set up), `b9855ae`, `70d2776` and `5e94bef` (UI and CLI
+fixes), `45f0fb4` (two new subprocess tests blank the LLM keys as A-05 recognises). A repeat walkthrough on a fresh
+deployment went end to end without any of the earlier problems.
+
+| Store | Collected | Passed | Skipped | Failed |
+|---|---|---|---|---|
+| Memory | 2,684 | 2,677 | 7 | 0 |
+| SQLite | 2,684 | 2,677 | 7 | 0 |
+| PostgreSQL | 2,684 | 2,684 | 0 | 0 |
+
+The earlier run at `5e94bef` failed the A-05 check on memory and SQLite (fixed in `45f0fb4`), and on SQLite also three
+UI tests the harness flagged as paused in standby (the machine slept over a weekend); all of them pass above.
+PostgreSQL took 43 min 42 s on a throwaway `postgres:16` at 127.0.0.1:56432 with the same guards; driver psycopg 3.3.6
+`binary`, libpq 18.0.4, no other driver loaded; the container was removed and `docker ps -a` was empty afterwards.
+Memory and SQLite ran in the main tree at `45f0fb4`, one after the other. Three existing cycle-limit tests now block
+their plan with the admin halt instead of turning healing on (which is now a setup change), so they still test the
+cap without a setup change. No bisect.
