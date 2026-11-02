@@ -38,7 +38,8 @@ from core.config import AuthProviderName, ConfigurationError, Settings, validate
 from core.incidents.dedup import IncidentIndex
 from core.logging_setup import get_logger
 from core.models.base import utcnow
-from core.models.enums import AuditEventType, LLMMode
+from core.models.auth import Principal
+from core.models.enums import AuditEventType, IncidentState, LLMMode
 from core.models.pipeline import PipelineRegistration
 from core.remediation.audit import AuditLog
 from database.repository import (
@@ -314,6 +315,19 @@ class AppContainer:
         if orchestrator is None:
             raise StoreError(f"platform of incident {incident_id} is not configured")
         return orchestrator
+
+    def connection_deleted(self, incident_id: str) -> bool:
+        """The incident's pipeline came from a connection that was deleted (SPEC Part X)."""
+        connection_id = self.store.get_incident(incident_id).registration.connection_id
+        return connection_id is not None and self.connections.repo.get(connection_id) is None
+
+    def close_incident(self, incident_id: str, principal: Principal | None, note: str) -> IncidentState:
+        """POST /incidents/{id}/manual-close. A deleted connection's incident can still be closed (SPEC Part X): closing
+        only records the close and moves the state, so any orchestrator's lifecycle does it (the store and audit are
+        shared, as for the halt); nothing is sent to any Airflow."""
+        if self.connection_deleted(incident_id):
+            return next(iter(self.orchestrators.values())).manual_close(incident_id, principal, note)
+        return self.orchestrator_for_incident(incident_id).manual_close(incident_id, principal, note)
 
     def all_orchestrators(self) -> list[HealingOrchestrator]:
         return [*self.orchestrators.values(), *(r.orchestrator for r in self.connections.runtimes())]

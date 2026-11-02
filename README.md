@@ -1251,7 +1251,7 @@ All variables are listed in `.env.example` with safe defaults.
 | `SEND_CODE_EXCERPT_TO_LLM` | `false` | Send the scrubbed DAG-file excerpt to the model (SPEC Part H), and only for a connection whose AI use is allowed; people always see it |
 | `LLM_CONSENT_WITHOUT_CONNECTION` | `false` | May incidents of pipelines registered without an Airflow connection be sent to a real model. Pipelines on a connection follow that connection's own AI-use consent instead (off by default; a HUMAN ADMIN sets it on Connect Airflow) |
 | `SESSION_TTL_MINUTES` | `480` | UI password sign-in session lifetime (token auth only) |
-| `LOGIN_ATTEMPTS_PER_MINUTE` | `10` | Password sign-in attempts per client per minute; more get HTTP 429 |
+| `LOGIN_ATTEMPTS_PER_MINUTE` | `10` | Password sign-in attempts per client per minute; more get HTTP 429. Without a reverse proxy in front of the UI, every browser signs in through the UI server's own address and shares this one budget, so one person's wrong passwords can hold everyone back for the rest of the minute: put a listed proxy in front for more than a few users |
 | `HIGH_RISK_APPROVALS` | `2` | Distinct approvers for HIGH risk |
 | `MAX_TASKS_CLEARED` | `25` | Upper bound on the enumerated list |
 | `MAX_ACTIONS_PER_DAG_PER_HOUR` | `2` | Rate limit; counts DRY_RUN executions too |
@@ -1547,8 +1547,9 @@ transaction:
 - every unexecuted plan of those pipelines is BLOCKED ("connection deleted").
 
 It is refused with 409 while any plan of its pipelines is QUEUED, RUNNING or UNCERTAIN: reconciliation still needs
-the read credentials. Nothing is sent to Airflow. The incidents stay readable until retention purges their text;
-actions on them (close, re-check, approve) are refused, because the Airflow they belong to is gone.
+the read credentials. Nothing is sent to Airflow. The incidents stay readable until retention purges their text, and
+an engineer or admin can still close them (closing sends nothing to Airflow); every other action on them (fix
+applied, re-check, approve, Diagnose again) is refused, because the Airflow they belong to is gone.
 
 To delete a whole customer, delete the deployment's database: one deployment serves one customer
 ([Deployment model](#deployment-model)).

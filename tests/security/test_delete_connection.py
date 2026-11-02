@@ -123,3 +123,25 @@ def test_delete_connection_refused_while_a_plan_is_in_flight(status):
     refused = delete(api, cid)
     assert refused.status_code == 409 and "in flight" in refused.text, refused.text
     assert snapshot(api) == before  # nothing wiped, nothing blocked, nothing audited
+
+
+def test_an_incident_of_a_deleted_connection_can_still_be_closed():
+    """SPEC Part X: closing sends nothing to Airflow, so it stays available; every other action is refused."""
+    api, cid, incident_id, _ = live_with_pending_plan()
+    assert delete(api, cid).status_code == 200
+    requests_before = len(api.state.request_log)
+    for path in ("solution", "progress", "remediation", "evidence-view", "reports", "audit"):  # every page still opens
+        assert api.get(f"/incidents/{incident_id}/{path}").status_code == 200, path
+    solution = api.get(f"/incidents/{incident_id}/solution").json()
+    assert solution["connection_deleted"] is True and solution["can_diagnose_again"] is False
+    viewer = api.post(f"/incidents/{incident_id}/manual-close", who=pid(PrincipalType.HUMAN, Role.VIEWER),
+                      json={"note": "gone"})
+    assert viewer.status_code == 403
+    refused = api.post(f"/incidents/{incident_id}/fix-applied", who="human-engineer", json={"note": "fixed"})
+    assert refused.status_code in (404, 409), refused.text
+    closed = api.post(f"/incidents/{incident_id}/manual-close", who="human-engineer",
+                      json={"note": "the Airflow connection was removed"})
+    assert closed.status_code == 200 and closed.json()["incident_state"] == "RESOLVED", closed.text
+    events = [e.event_type for e in api.container.audit_store.for_incident(incident_id)]
+    assert AuditEventType.MANUAL_CLOSE in events
+    assert len(api.state.request_log) == requests_before  # nothing was sent to Airflow

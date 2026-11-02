@@ -1223,6 +1223,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                       and HEALING_NOT_SET_UP in latest.limitations)
         return {"card": card.model_copy(update={"primary_action": action}).model_dump(mode="json"),
                 "can_diagnose_again": can_again, "diagnose_again_note": again_note,
+                "connection_deleted": c.connection_deleted(incident_id),
                 "healing_not_set_up": not_set_up,
                 "incident_state": record.state.value, "caller_may_approve": bool(may_approve),
                 "approve_refusal": refusal if plan is not None else None,
@@ -1251,6 +1252,8 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
     def airflow_links(record, card: SolutionCard) -> tuple[list[PlatformLink], str | None]:
         """Phase 2.4: pages in the person's own Airflow that help with this incident. Built by code from the
         incident's identifiers; the server never fetches them."""
+        if c.connection_deleted(record.incident_id):  # SPEC Part X: no Airflow left to link to
+            return [], "The incident's Airflow connection was deleted, so there are no links into Airflow."
         target = c.airflow_web_target(record.registration)
         if target is None:
             if record.registration.platform == "airflow":
@@ -1277,7 +1280,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
     @app.post("/incidents/{incident_id}/manual-close")
     def manual_close(incident_id: str, body: NoteRequest, principal: Principal = human_engineer) -> dict[str, Any]:
         with c.lock:
-            state = c.orchestrator_for_incident(incident_id).manual_close(incident_id, principal, body.note)
+            state = c.close_incident(incident_id, principal, body.note)
         return {"incident_id": incident_id, "incident_state": state.value}
 
     @app.get("/incidents")

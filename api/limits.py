@@ -43,7 +43,8 @@ def limits_view(s: Settings, env: dict[str, str], login: PasswordLogin | None) -
              f"{s.reconcile_interval_seconds} s apart", "reads of Airflow after a dispatch with an unknown outcome",
              "ESCALATED; nothing is ever resent", DATABASE),
         _row("sign_ins_per_client", "Sign-in attempts per client", f"{sign_ins} per minute",
-             "password sign-ins from one client address", "429 Too Many Requests", MEMORY),
+             "password sign-ins from one client address. Without a reverse proxy in front of the UI, everyone "
+             "signing in through the UI shares this one budget", "429 Too Many Requests", MEMORY),
         _row("failed_sign_ins", "Failed sign-ins on this server", f"{s.failed_sign_ins_per_minute} per minute",
              "wrong passwords from every client together", "429 for every sign-in until the minute has passed. A "
              "brake on guessing at scale, not a protection for availability: enough wrong passwords block everyone's "

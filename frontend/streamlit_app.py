@@ -1805,8 +1805,9 @@ def solution_card(api: TriageApi, incident_id: str, report: dict[str, Any]) -> N
             st.code(change["text"], language=change.get("language") or ("text" if change["kind"] != "code" else None))
         elif card.get("suggested_change_suppressed"):
             st.caption(f":material/shield: No change is suggested: {card['suggested_change_suppressed']}.")
-        ui.section("If you accept", "bolt", "written by code from the plan, not by the AI")
-        st.info(card["what_happens_if_accepted"], icon=":material/info:")
+        if solution.get("incident_state") != "AWAITING_FIX_CONFIRMATION":  # a fix was reported: the tracker says what now
+            ui.section("If you accept", "bolt", "written by code from the plan, not by the AI")
+            st.info(card["what_happens_if_accepted"], icon=":material/info:")
         cols = st.columns(2)
         with cols[0].expander("What the agent will not do", icon=":material/do_not_disturb_on:"):
             for item in card["what_the_agent_will_not_do"]:
@@ -1819,6 +1820,11 @@ def solution_card(api: TriageApi, incident_id: str, report: dict[str, Any]) -> N
                        + " ".join(card.get("limitations", [])))
 
         action = card.get("primary_action")
+        if solution.get("connection_deleted"):  # SPEC Part X: only closing is still possible
+            st.info("This incident's Airflow connection was deleted, so the agent can no longer read or re-run "
+                    "anything for it. It stays readable; an engineer or admin can still close it on Review & actions.",
+                    icon=":material/link_off:")
+            return
         if solution.get("healing_not_set_up"):  # SPEC Part P: a rerun would help, but this pipeline cannot heal yet
             if is_human_admin(api):
                 st.button("Set up healing", key="card-setup-healing-missing", icon=":material/settings:",
@@ -2303,6 +2309,8 @@ def page_settings(api: TriageApi) -> None:
                 repeat = st.text_input("Repeat new password", type="password")
                 if st.form_submit_button("Change password", type="primary"):
                     _change_password(current, new, repeat)
+    if not is_human_admin(api):
+        return
     with ui.card("halt", danger=True):
         ui.section("Danger zone: halt all healing", "emergency_home", "ADMIN only")
         st.caption("Immediately blocks every pending plan. Nothing already dispatched is undone.")

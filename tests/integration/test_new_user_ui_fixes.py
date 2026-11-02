@@ -118,3 +118,38 @@ def test_after_an_import_an_engineer_can_ask_an_admin_instead_of_opening_admin_s
     assert any("(healing off)" in s.value for s in at.success)
     labels = [b.label for b in at.button]
     assert "Set up healing" not in labels and "Ask an admin to set up healing" in labels
+
+
+def test_halt_is_shown_only_to_an_admin(api_server):
+    url, _ = api_server
+    for who in ("demo-viewer", "demo-engineer", "demo-approver-2"):
+        at = app_for(url, "Settings", principal=who)
+        assert not [b for b in at.button if b.label.startswith("HALT")], who
+    assert [b for b in app_for(url, "Settings", principal="demo-admin").button if b.label.startswith("HALT")]
+
+
+def test_the_if_you_accept_box_is_gone_once_a_fix_was_reported(tmp_path):
+    from demo.scenarios.run_triage import FAILURE_PAYLOADS
+    from tests.integration.test_card_diagnose_again import REG, start_server
+
+    url, proc, log = start_server(tmp_path, FAKE_AIRFLOW_SCENARIO="schema_drift")
+    try:
+        admin, engineer = {"X-Demo-Principal": "demo-admin"}, {"X-Demo-Principal": "demo-engineer"}
+        assert httpx.post(f"{url}/pipelines/register", json=REG, headers=admin).status_code == 201
+        failure = {"dag_id": "sales_etl", "dag_run_id": "scheduled__2026-10-08T00:00:00+00:00", "state": "failed",
+                   **FAILURE_PAYLOADS["schema_drift"]}
+        triage = httpx.post(f"{url}/triage", json={"pipeline_id": "sales_etl", "failure": failure}, headers=engineer,
+                            timeout=60)
+        incident_id = triage.json()["incident_id"]
+        before = app_for(url, "Incident Details")
+        assert any("Nothing yet" in i.value for i in before.info)  # still useful before a fix is reported
+        fixed = httpx.post(f"{url}/incidents/{incident_id}/fix-applied", json={"note": "restored the column"},
+                           headers=engineer, timeout=60)
+        assert fixed.status_code == 200, fixed.text
+        after = app_for(url, "Incident Details")
+        assert not any("Nothing yet" in i.value for i in after.info)
+        assert any(b.label == "Re-check" for b in after.button)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=20)
+        log.close()
