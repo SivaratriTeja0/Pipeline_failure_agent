@@ -35,3 +35,26 @@ def test_pipelines_never_says_an_admin_may_approve():
         "none: nobody can approve yet (HUMAN ADMIN: Register Pipeline)"
     source = (REPO / "frontend" / "streamlit_app.py").read_text(encoding="utf-8")
     assert "(ADMIN only)" not in source and "approval_view.approvers_line(" in source
+
+
+def _view(valid, required, records, mode="DRY_RUN"):
+    return {"valid_approvals": valid, "approvals_required": required, "approval_records": records,
+            "plan": {"plan_version": 1, "execution_mode": mode}}
+
+
+def _record(who, consumed, version=1, decision="APPROVED"):
+    return {"decided_by": who, "decision": decision, "consumed": consumed, "plan_version": version}
+
+
+def test_an_approval_used_by_the_run_still_shows_as_given():
+    """Third walkthrough (2026-11-02): after the dry run used the approval the panel said "0 of 1 required"."""
+    assert av.approvals_line(_view(0, 1, [_record("priya", True)])) == "1 of 1 given; used by the dry run"
+    assert av.approvals_line(_view(0, 2, [_record("ann", True), _record("ben", True)], "LIVE")) == \
+        "2 of 2 given; used by the execution"
+    assert av.approvals_line(_view(1, 2, [_record("ann", False)])) == "1 of 2 required"
+    assert av.approvals_line(_view(0, 1, [])) == "0 of 1 required"
+    assert av.approvals_line(_view(0, 1, [_record("old", True, version=0), _record("x", True, decision="REJECTED")])) \
+        == "0 of 1 required"  # another version's or a rejection is not this plan's approval
+    source = (REPO / "frontend" / "streamlit_app.py").read_text(encoding="utf-8")
+    assert source.count("approval_view.approvals_line(view)") == 2
+    assert "f\"{view['valid_approvals']} of {view['approvals_required']} required\"" not in source

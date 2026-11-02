@@ -1186,7 +1186,7 @@ def remediation_panel(api: TriageApi, view: dict[str, Any], may_approve: bool, a
         left, right = st.columns([3, 2], gap="medium")
         with left:
             ui.kv([("Target", f"{target.get('dag_id')} / {target.get('dag_run_id')} / {target.get('task_id') or '*'}"),
-                   ("Approvals", f"{view['valid_approvals']} of {view['approvals_required']} required"),
+                   ("Approvals", approval_view.approvals_line(view)),
                    ("Expires", f"{ui.short_time(plan['expires_at'])} UTC ({_expires_in(plan['expires_at'])} left)"),
                    ("Execution", f"{status} ({plan['execution_mode']})"),
                    ("Verification", f"{plan['verification_status']} ({plan['verification_depth']})")])
@@ -1672,7 +1672,7 @@ def accept_dialog(api: TriageApi, solution: dict[str, Any]) -> None:
                 + ui.badge(plan["risk_level"], risk=True, label=f"{plan['risk_level']} risk"), unsafe_allow_html=True)
     ui.kv([("Run", f"{target.get('dag_id')} / {target.get('dag_run_id')}"),
            ("Plan hash", f"{view['server_plan_hash'][:16]}…"),
-           ("Approvals", f"{view['valid_approvals']} of {view['approvals_required']} required"),
+           ("Approvals", approval_view.approvals_line(view)),
            ("Expires", f"in {_expires_in(plan['expires_at'])}")])
     ui.section("Exactly these task instances, nothing else", "checklist")
     st.dataframe(plan["task_instances_to_clear"], width="stretch", hide_index=True)
