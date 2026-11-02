@@ -207,7 +207,7 @@ Found while answering four questions from the code (no change during the review)
 | B-10 | P2 | `frontend/streamlit_app.py` (main, page_connect) | Found in the same rehearsal: after a save on Connect Airflow, and when switching pages, faded copies of the previous cards stayed on screen until the slow page finished loading (Streamlit keeps stale elements at reused positions; the save message shifted every card down one slot) | The save message has a fixed slot; on a page switch the page area is first replaced by an empty slot, so the old page is dropped at once. Same-page reruns keep their elements (no flicker) | **fixed** (display only; UI startup tests pass; not yet confirmed by eye in a browser) |
 | B-11 | P2 | `frontend/streamlit_app.py` (old page_evidence) | Found while redesigning the Evidence Explorer: the old page put the first 80 characters of each untrusted evidence description into an expander title, which Streamlit renders as Markdown, so a log line could shape the page (a `javascript:` link, emphasis, prompt-injection text shown as if part of the UI). Shown by `test_evidence_explorer_renders_hostile_evidence_inertly`, which fails against the old page | The redesigned page shows evidence text and values only in tables, plain text and the JSON viewer; titles, captions and labels carry only code-written words and identifiers | **fixed** (`tests/integration/test_servers_start.py`, `tests/integration/test_evidence_explorer.py`) |
 
-## 8. Postgres not run per commit for 5549771, 2549ba8, bb17e53, 4836787, 6fe5e0d; passed at c994287, 88d94ef, a7550a5, 41f556a, b575cc2, 3f58145 and 45f0fb4
+## 8. Postgres not run per commit for 5549771, 2549ba8, bb17e53, 4836787, 6fe5e0d; passed at c994287, 88d94ef, a7550a5, 41f556a, b575cc2, 3f58145, 45f0fb4 and 72b56a2
 
 The last full PostgreSQL runs (throwaway `postgres:16` on 127.0.0.1) were `4df5d6d` (2026-10-21, 2,166 passed) and
 `855726e` (2026-10-22, 2,189 passed). The run for `5549771` broke off part-way: from about 12:21 local time on
@@ -323,3 +323,21 @@ PostgreSQL took 43 min 42 s on a throwaway `postgres:16` at 127.0.0.1:56432 with
 Memory and SQLite ran in the main tree at `45f0fb4`, one after the other. Three existing cycle-limit tests now block
 their plan with the admin halt instead of turning healing on (which is now a setup change), so they still test the
 cap without a setup change. No bisect.
+
+**Second new-user walkthrough, run at `72b56a2` (2026-11-02).** A broader walkthrough (the manual-fix path, every
+read page as each role, account care, deleting a connection) found that an incident of a deleted connection could not
+be closed and its Solution card returned 404, that the "If you accept" box stayed after a fix was reported, and that
+HALT was shown to every role. Commits: `c20e9aa` (SPEC Part X: closing stays available after a delete; Part M: the
+shared sign-in budget without a proxy), `72b56a2` (the fixes; README and Limits page note the shared budget).
+
+| Store | Collected | Passed | Skipped | Failed |
+|---|---|---|---|---|
+| Memory | 2,687 | 2,679 | 7 | 1 |
+| SQLite | 2,687 | 2,680 | 7 | 0 |
+| PostgreSQL | 2,687 | 2,687 | 0 | 0 |
+
+The memory failure was `test_a_wall_clock_change_never_produces_the_note`: its child process timed out after a
+negative interval, because the machine's clock jumped in standby during the run; its file passes alone (6 of 6). No
+test was changed. Memory ran in the main tree with the same changes uncommitted; SQLite ran in a clean worktree of
+`72b56a2` (removed afterwards); PostgreSQL took 53 min 40 s on a throwaway `postgres:16` at 127.0.0.1:56432 with the
+same guards, and the container was removed (`docker ps -a` empty afterwards). No bisect.
