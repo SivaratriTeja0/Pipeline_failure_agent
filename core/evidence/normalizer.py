@@ -126,7 +126,9 @@ _PATTERNS: tuple[tuple[NormalizedSignal, re.Pattern[str]], ...] = (
         re.compile(
             r"table\s+(?:\S+\s+){0,3}not\s+found|object\s+(?:\S+\s+){0,2}does\s+not\s+exist"
             r"|(?:table|relation|schema|database)\s+\S+\s+does(?:\s+not|n'?t)\s+exist|no\s+such\s+table"
-            r"|\bNoSuch(?:Key|Bucket)\b|\bTABLE_OR_VIEW_NOT_FOUND\b|invalid\s+object\s+name",
+            r"|\bNoSuch(?:Key|Bucket)\b|\bTABLE_OR_VIEW_NOT_FOUND\b|invalid\s+object\s+name"
+            # Databricks: a missing notebook or workspace object
+            r"|\bnotebook\s+not\s+found\b|\bRESOURCE_DOES_NOT_EXIST\b",
             re.IGNORECASE,
         ),
     ),

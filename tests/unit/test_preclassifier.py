@@ -113,6 +113,10 @@ def test_multiple_signals_in_one_text():
         ("botocore.errorfactory.NoSuchKey: The specified key does not exist.", N.MISSING_OBJECT),
         ("[TABLE_OR_VIEW_NOT_FOUND] The table or view `raw`.`orders` cannot be found", N.MISSING_OBJECT),
         ("Invalid object name 'dbo.orders'.", N.MISSING_OBJECT),
+        # Databricks, seen on the owner's own pipeline (Stage 1, 2026-11-09)
+        ("Unexpected failure while fetching notebook at /Workspace/Users/a/retail/04_tables: Notebook not found: "
+         "Workspace/Users/a/retail/04_tables", N.MISSING_OBJECT),
+        ('{"error_code":"RESOURCE_DOES_NOT_EXIST","message":"Path (/Workspace/x) does not exist."}', N.MISSING_OBJECT),
         ("HTTP 429 Too Many Requests", N.QUOTA_EXCEEDED),
         ("google.api_core.exceptions.ResourceExhausted: 429 RESOURCE_EXHAUSTED", N.QUOTA_EXCEEDED),
         ("botocore.exceptions.ClientError: An error occurred (ThrottlingException)", N.QUOTA_EXCEEDED),
@@ -131,6 +135,8 @@ def test_real_world_spellings(text, signal):
     "INFO - Task exited with return code 0",
     "Marking task as SUCCESS. dag_id=sales_etl, task_id=load",
     "Starting attempt 1 of 3",
+    "Notebook found at /Workspace/Users/a/retail/04_tables",
+    "Imported notebook 04_tables; 0 resources removed",
 ])
 def test_benign_lines_stay_unrecognized(text):
     assert [r.normalized_signal for r in preclassify(text)] == [N.UNRECOGNIZED]
