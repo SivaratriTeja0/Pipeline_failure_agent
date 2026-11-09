@@ -19,7 +19,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from core.evidence.conventions import FIX_ATTESTATION, LATER_TASK_RUNS
+from core.evidence.conventions import CAUSE_CLEARED_CANDIDATE, FIX_ATTESTATION, LATER_TASK_RUNS
+from core.models.enums import TemporalLabel
 from core.models.evidence import EvidenceItem
 from core.models.remediation import PlanCondition
 from core.remediation.classification import check_cause_cleared
@@ -121,6 +122,8 @@ def assess_fix(*, category: FailureCategory, task_id: str | None, original_signa
                        f"after the failed run's, {len(failures)} failed ({item.evidence_id}).")
         not_counted += [str(n.get("reason")) for n in info.get("not_counted") or []]
         confirming = confirming or info.get("confirming_run")
+        if item.metadata.get(CAUSE_CLEARED_CANDIDATE) is True:
+            continue  # SPEC L10: the newest later run succeeded, so an older repeat of the error refutes nothing
         for failure in failures:
             if original_signals and set(failure.get("signals") or []) & original_signals:
                 repeated.append(f"run {failure.get('dag_run_id')} (try {failure.get('try_number')})")
@@ -161,11 +164,21 @@ def assess_fix(*, category: FailureCategory, task_id: str | None, original_signa
                                  f"({', '.join(cleared.accepted_ids)}). That confirms the fix, not the original "
                                  "interval. The original failed run can now be considered for a rerun, which needs "
                                  "your approval."))
-    if successes and not cleared.cleared:
+    stale = [e for e in later if e.temporal_label is TemporalLabel.STALE and e.metadata.get(LATER_TASK_RUNS, {})
+             .get("successes")]
+    if successes and stale:
+        newest = max((e.timestamp for e in stale if e.timestamp), default=None)
+        when = f" (the newest on {newest.date().isoformat()})" if newest else ""
+        unknown.append(f"{task} succeeded in later run(s){when}, but they are too old to show that the cause is "
+                       f"cleared now. A fresh run of {task} is needed: trigger a test run in Airflow (this agent "
+                       "cannot trigger runs) or wait for the next scheduled run, then click Re-check.")
+    elif successes and not cleared.cleared:
         unknown.append("A later run succeeded but is not usable as proof (for example it is older than the "
                        "failure, or a newer run failed again).")
-    unknown.append(f"No run of {task} has succeeded since the failure. Trigger a test run of this task in Airflow "
-                   "(this agent cannot trigger runs), or wait for the next scheduled run, then click Re-check.")
+    if not (successes and stale):
+        unknown.append(f"No run of {task} has succeeded since the failure that can be counted. Trigger a test run "
+                       "of this task in Airflow (this agent cannot trigger runs), or wait for the next scheduled run, "
+                       "then click Re-check.")
     return FixCheck(verdict=FixVerdict.UNCONFIRMED, looked_for=looked_for, found=found, checked=checked,
                     still_unknown=unknown, evidence_ids=[e.evidence_id for e in later],
                     summary=(f"Not confirmed yet: {found} Nothing was changed and nothing will be re-run until a "
