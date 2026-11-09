@@ -1356,6 +1356,9 @@ def page_connect(api: TriageApi) -> None:
         if choose_version:  # shown only after the API could not tell Airflow 2 from Airflow 3
             st.warning(st.session_state.get("connect_version_note") or "Choose Airflow 2 or Airflow 3.",
                        icon=":material/help:")
+        # outside the form: a form redraws only on submit, so inside it the Token field never appeared
+        mode = st.radio("Read access with", ["Username and password", "Token"], horizontal=True,
+                        key="connect-read-mode", help="Airflow 3 accepts only a token (a JWT from its /auth/token).")
         with st.form("connect-airflow", border=False, clear_on_submit=True):
             name = st.text_input("Name", placeholder="Ravi's production Airflow")
             version_label = (st.radio("Airflow version", list(AIRFLOW_VERSIONS), horizontal=True,
@@ -1368,7 +1371,6 @@ def page_connect(api: TriageApi) -> None:
                                     help="Only if people open Airflow in a browser at a different address (e.g. "
                                          "behind a proxy). Used only for links on Solution cards; never fetched.")
             environment = st.selectbox("Environment", ["production", "staging", "development"])
-            mode = st.radio("Read access with", ["Username and password", "Token"], horizontal=True)
             username = password = token = ""
             if mode == "Token":
                 token = st.text_input("Token", type="password")

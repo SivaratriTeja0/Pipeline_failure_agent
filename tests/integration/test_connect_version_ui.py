@@ -104,3 +104,23 @@ def test_the_import_card_pages_the_dag_list_and_refresh_reads_airflow_again(serv
     next(b for b in at.button if b.label == "Refresh").click()
     at.run()
     assert any("refresh=true" in q for q in seen)
+
+
+def test_choosing_token_shows_the_token_field_before_connect(server, bodies):
+    """Stage 1 on the owner's Airflow 3 (2026-11-09): "Read access with: Token" sat inside the form, which redraws
+    only on submit, so the Token field never appeared and an Airflow 3 (token only) could not be connected."""
+    at = app_for(server, "Connect Airflow")
+    access = next(r for r in at.radio if r.label == "Read access with")
+    assert access.form_id == "", "the switch must be outside the form so the fields change as soon as it is chosen"
+    access.set_value("Token").run()
+    labels = [ti.label for ti in at.text_input]
+    assert "Token" in labels and "Username" not in labels and "Password" not in labels
+    fields = {ti.label: ti for ti in at.text_input}
+    fields["Name"].set_value("By token")
+    fields["Airflow URL"].set_value("http://fake-airflow")
+    fields["Token"].set_value("a-token-typed-in-the-ui")
+    next(b for b in at.button if b.label == "Connect").click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert bodies[-1]["token"] == "a-token-typed-in-the-ui"
+    assert bodies[-1]["username"] is None and bodies[-1]["password"] is None
