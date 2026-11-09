@@ -1,8 +1,8 @@
 {
   "airflow_version": "2.10.5",
   "api_version": "v1",
-  "started_at": "2026-10-27T06:30:32+00:00",
-  "finished_at": "2026-10-27T06:36:37+00:00",
+  "started_at": "2026-11-09T08:59:41+00:00",
+  "finished_at": "2026-11-09T09:05:30+00:00",
   "passed": true,
   "checks": [
     {
@@ -12,24 +12,24 @@
         "extract": {
           "state": "success",
           "try_number": 1,
-          "start_date": "2026-10-27T06:32:38.085479+00:00",
-          "end_date": "2026-10-27T06:32:38.316156+00:00",
+          "start_date": "2026-11-09T09:01:28.596968+00:00",
+          "end_date": "2026-11-09T09:01:28.836242+00:00",
           "map_index": -1,
-          "duration": 0.230677
+          "duration": 0.239274
         },
         "load": {
           "state": "failed",
           "try_number": 1,
-          "start_date": "2026-10-27T06:32:47.449754+00:00",
-          "end_date": "2026-10-27T06:32:47.660033+00:00",
+          "start_date": "2026-11-09T09:01:34.842208+00:00",
+          "end_date": "2026-11-09T09:01:34.966949+00:00",
           "map_index": -1,
-          "duration": 0.210279
+          "duration": 0.124741
         },
         "publish": {
           "state": "upstream_failed",
           "try_number": 0,
-          "start_date": "2026-10-27T06:32:47.764446+00:00",
-          "end_date": "2026-10-27T06:32:47.764446+00:00",
+          "start_date": "2026-11-09T09:01:35.004319+00:00",
+          "end_date": "2026-11-09T09:01:35.004319+00:00",
           "map_index": -1,
           "duration": 0.0
         }
@@ -39,8 +39,8 @@
       "check": "probe task started after load failed (valid cause-cleared evidence)",
       "ok": true,
       "detail": {
-        "load_failed_at": "2026-10-27T06:32:47.660033+00:00",
-        "probe_started_at": "2026-10-27T06:32:57.394395+00:00"
+        "load_failed_at": "2026-11-09T09:01:34.966949+00:00",
+        "probe_started_at": "2026-11-09T09:01:42.945025+00:00"
       }
     },
     {
@@ -117,40 +117,40 @@
       "check": "LIVE: every cleared task instance ran again and succeeded",
       "ok": true,
       "detail": {
+        "triage_live_test/scheduled__2026-01-01T00:00:00+00:00/load": [
+          {
+            "state": "failed",
+            "try_number": 1,
+            "start_date": "2026-11-09T09:01:34.842208+00:00",
+            "end_date": "2026-11-09T09:01:34.966949+00:00",
+            "map_index": -1,
+            "duration": 0.124741
+          },
+          {
+            "state": "success",
+            "try_number": 2,
+            "start_date": "2026-11-09T09:05:16.779554+00:00",
+            "end_date": "2026-11-09T09:05:16.929702+00:00",
+            "map_index": -1,
+            "duration": 0.150148
+          }
+        ],
         "triage_live_test/scheduled__2026-01-01T00:00:00+00:00/publish": [
           {
             "state": "upstream_failed",
             "try_number": 0,
-            "start_date": "2026-10-27T06:32:47.764446+00:00",
-            "end_date": "2026-10-27T06:32:47.764446+00:00",
+            "start_date": "2026-11-09T09:01:35.004319+00:00",
+            "end_date": "2026-11-09T09:01:35.004319+00:00",
             "map_index": -1,
             "duration": 0.0
           },
           {
             "state": "success",
             "try_number": 1,
-            "start_date": "2026-10-27T06:36:28.678848+00:00",
-            "end_date": "2026-10-27T06:36:28.866520+00:00",
+            "start_date": "2026-11-09T09:05:20.135896+00:00",
+            "end_date": "2026-11-09T09:05:20.259010+00:00",
             "map_index": -1,
-            "duration": 0.187672
-          }
-        ],
-        "triage_live_test/scheduled__2026-01-01T00:00:00+00:00/load": [
-          {
-            "state": "failed",
-            "try_number": 1,
-            "start_date": "2026-10-27T06:32:47.449754+00:00",
-            "end_date": "2026-10-27T06:32:47.660033+00:00",
-            "map_index": -1,
-            "duration": 0.210279
-          },
-          {
-            "state": "success",
-            "try_number": 2,
-            "start_date": "2026-10-27T06:36:23.992205+00:00",
-            "end_date": "2026-10-27T06:36:24.214937+00:00",
-            "map_index": -1,
-            "duration": 0.222732
+            "duration": 0.123114
           }
         ]
       }
@@ -244,69 +244,73 @@
   ],
   "steps": [
     {
-      "at": "2026-10-27T06:30:37+00:00",
+      "at": "2026-11-09T08:59:48+00:00",
+      "step": "agent image built from this checkout"
+    },
+    {
+      "at": "2026-11-09T08:59:48+00:00",
       "step": "airflow started",
       "image": "apache/airflow:2.10.5"
     },
     {
-      "at": "2026-10-27T06:31:48+00:00",
+      "at": "2026-11-09T09:00:53+00:00",
       "step": "least-privilege users created",
       "reader": "triage_reader",
       "writer": "triage_writer"
     },
     {
-      "at": "2026-10-27T06:32:52+00:00",
+      "at": "2026-11-09T09:01:39+00:00",
       "step": "hero run failed",
       "run_id": "scheduled__2026-01-01T00:00:00+00:00",
       "task_instances": {
         "extract": {
           "state": "success",
           "try_number": 1,
-          "start_date": "2026-10-27T06:32:38.085479+00:00",
-          "end_date": "2026-10-27T06:32:38.316156+00:00",
+          "start_date": "2026-11-09T09:01:28.596968+00:00",
+          "end_date": "2026-11-09T09:01:28.836242+00:00",
           "map_index": -1,
-          "duration": 0.230677
+          "duration": 0.239274
         },
         "load": {
           "state": "failed",
           "try_number": 1,
-          "start_date": "2026-10-27T06:32:47.449754+00:00",
-          "end_date": "2026-10-27T06:32:47.660033+00:00",
+          "start_date": "2026-11-09T09:01:34.842208+00:00",
+          "end_date": "2026-11-09T09:01:34.966949+00:00",
           "map_index": -1,
-          "duration": 0.210279
+          "duration": 0.124741
         },
         "publish": {
           "state": "upstream_failed",
           "try_number": 0,
-          "start_date": "2026-10-27T06:32:47.764446+00:00",
-          "end_date": "2026-10-27T06:32:47.764446+00:00",
+          "start_date": "2026-11-09T09:01:35.004319+00:00",
+          "end_date": "2026-11-09T09:01:35.004319+00:00",
           "map_index": -1,
           "duration": 0.0
         }
       }
     },
     {
-      "at": "2026-10-27T06:35:17+00:00",
+      "at": "2026-11-09T09:04:25+00:00",
       "step": "every live-test DAG finished its run before the agent started",
       "task_instances": 11
     },
     {
-      "at": "2026-10-27T06:35:18+00:00",
+      "at": "2026-11-09T09:04:29+00:00",
       "step": "recording proxy started (the agent's only allowed Airflow host)"
     },
     {
-      "at": "2026-10-27T06:35:23+00:00",
+      "at": "2026-11-09T09:04:33+00:00",
       "step": "DRY_RUN: agent API started",
       "container": "triage-live-api-dry_run"
     },
     {
-      "at": "2026-10-27T06:35:31+00:00",
+      "at": "2026-11-09T09:04:38+00:00",
       "step": "DRY_RUN: principals created; live-admin and live-approver signed in with a password"
     },
     {
-      "at": "2026-10-27T06:35:31+00:00",
+      "at": "2026-11-09T09:04:39+00:00",
       "step": "DRY_RUN: Connect Airflow",
-      "connection": "conn-b3901666b570",
+      "connection": "conn-b6caf452fd30",
       "test": {
         "ok": true,
         "status": "verified",
@@ -320,11 +324,11 @@
       }
     },
     {
-      "at": "2026-10-27T06:35:34+00:00",
+      "at": "2026-11-09T09:04:41+00:00",
       "step": "DRY_RUN: pipeline imported via Connect Airflow; admin granted write access and enabled healing"
     },
     {
-      "at": "2026-10-27T06:35:38+00:00",
+      "at": "2026-11-09T09:04:44+00:00",
       "step": "DRY_RUN: diagnosed",
       "incident": "inc-1669a532a98f",
       "failure_category": "NETWORK_CONNECTIVITY",
@@ -336,7 +340,7 @@
       "llm_mode": "MOCK"
     },
     {
-      "at": "2026-10-27T06:35:38+00:00",
+      "at": "2026-11-09T09:04:44+00:00",
       "step": "DRY_RUN: plan",
       "action": "RETRY_FAILED_TASK",
       "scope": "FAILED_TASK",
@@ -355,12 +359,12 @@
       "mode": "DRY_RUN"
     },
     {
-      "at": "2026-10-27T06:35:40+00:00",
+      "at": "2026-11-09T09:04:46+00:00",
       "step": "DRY_RUN: approved by live-approver (password session)",
       "decided_by": "live-approver"
     },
     {
-      "at": "2026-10-27T06:35:50+00:00",
+      "at": "2026-11-09T09:04:56+00:00",
       "step": "DRY_RUN: outcome",
       "state": "ESCALATED",
       "title": "Dry run complete: nothing was changed",
@@ -370,18 +374,18 @@
       "executed": false
     },
     {
-      "at": "2026-10-27T06:35:58+00:00",
+      "at": "2026-11-09T09:05:01+00:00",
       "step": "LIVE: agent API started",
       "container": "triage-live-api-live"
     },
     {
-      "at": "2026-10-27T06:36:06+00:00",
+      "at": "2026-11-09T09:05:06+00:00",
       "step": "LIVE: principals created; live-admin and live-approver signed in with a password"
     },
     {
-      "at": "2026-10-27T06:36:07+00:00",
+      "at": "2026-11-09T09:05:06+00:00",
       "step": "LIVE: Connect Airflow",
-      "connection": "conn-ea745f04160a",
+      "connection": "conn-7ffc51764b95",
       "test": {
         "ok": true,
         "status": "verified",
@@ -395,11 +399,11 @@
       }
     },
     {
-      "at": "2026-10-27T06:36:10+00:00",
+      "at": "2026-11-09T09:05:08+00:00",
       "step": "LIVE: pipeline imported via Connect Airflow; admin granted write access and enabled healing"
     },
     {
-      "at": "2026-10-27T06:36:14+00:00",
+      "at": "2026-11-09T09:05:11+00:00",
       "step": "LIVE: diagnosed",
       "incident": "inc-1669a532a98f",
       "failure_category": "NETWORK_CONNECTIVITY",
@@ -411,7 +415,7 @@
       "llm_mode": "MOCK"
     },
     {
-      "at": "2026-10-27T06:36:14+00:00",
+      "at": "2026-11-09T09:05:11+00:00",
       "step": "LIVE: plan",
       "action": "RETRY_FAILED_TASK",
       "scope": "FAILED_TASK",
@@ -430,12 +434,12 @@
       "mode": "LIVE"
     },
     {
-      "at": "2026-10-27T06:36:17+00:00",
+      "at": "2026-11-09T09:05:12+00:00",
       "step": "LIVE: approved by live-approver (password session)",
       "decided_by": "live-approver"
     },
     {
-      "at": "2026-10-27T06:36:32+00:00",
+      "at": "2026-11-09T09:05:27+00:00",
       "step": "LIVE: outcome",
       "state": "RESOLVED",
       "title": "Healthy",
