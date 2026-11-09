@@ -1301,6 +1301,37 @@ def _connect_or_ask_version(api: TriageApi, body: dict[str, Any]) -> dict[str, A
         return None
 
 
+def _replace_read_card(api: TriageApi, conns: list[dict[str, Any]]) -> None:
+    """SPEC B4: ENGINEER or ADMIN replace a connection's read credentials (an expired Airflow 3 token, a rotated
+    password). The connection, its pipelines and incidents stay; the API checks the new credentials like Connect,
+    refuses a 401 without changing anything, and BLOCKS the connection's unexecuted plans."""
+    with ui.card("conn-read-replace"):
+        ui.section("Replace read credentials", "key", "same connection; pipelines and incidents stay")
+        conn = _connection_picker(conns, "read-conn")
+        if not conn:
+            return
+        st.caption("Use this when the token has expired (Airflow 3 tokens last 24 hours by default) or the read "
+                   "account's password changed. The Airflow URL and version stay the same: another Airflow is a new "
+                   "connection. Any plan of this connection's pipelines that has not run yet is stopped.")
+        mode = st.radio("New read access with", ["Username and password", "Token"], horizontal=True,
+                        key="replace-read-mode", help="Airflow 3 accepts only a token (a JWT from its /auth/token).")
+        with st.form("replace-read", border=False, clear_on_submit=True):
+            username = password = token = ""
+            if mode == "Token":
+                token = st.text_input("New token", type="password", key="replace-read-token")
+            else:
+                username = st.text_input("New username", key="replace-read-username")
+                password = st.text_input("New password", type="password", key="replace-read-password")
+            st.caption(READ_ROLE)
+            if st.form_submit_button("Replace read credentials", icon=":material/key:"):
+                saved = call(api.put, f"/airflow-connections/{conn['connection_id']}/read-credentials",
+                             {"username": username or None, "password": password or None, "token": token or None})
+                if saved:
+                    check = saved.get("read_check") or {}
+                    _saved_then_redraw(f"Replaced the read credentials of {saved['name']} "
+                                       f"({saved['connection_id']}): {check.get('detail') or 'saved'}.")
+
+
 def _import_card(api: TriageApi, conns: list[dict[str, Any]]) -> None:
     """Import pipelines. Its own function so that a DAG list that cannot be read (for example a stored token
     that can no longer be decrypted) ends only this card, never the admin cards below it on the page."""
@@ -1470,6 +1501,7 @@ def page_connect(api: TriageApi) -> None:
     if not conns:
         return
     _import_card(api, conns)
+    _replace_read_card(api, conns)
 
     if not is_human_admin(api):
         st.caption("A HUMAN ADMIN sets write access, AI use and the web address for links on this page.")
