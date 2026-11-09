@@ -1271,7 +1271,7 @@ def _connection_picker(conns: list[dict[str, Any]], key: str) -> dict[str, Any] 
         return None
     by_id = {c["connection_id"]: c for c in conns}
     choice = st.selectbox("Connection", list(by_id), key=key,
-                          format_func=lambda i: f"{by_id[i]['name']} · {by_id[i]['base_url']}"
+                          format_func=lambda i: f"{by_id[i]['name']} · {i} · {by_id[i]['base_url']}"
                                                 f"{' · FAKE AIRFLOW (DEMO)' if by_id[i].get('demo') else ''}")
     return by_id[choice]
 
@@ -1299,6 +1299,70 @@ def _connect_or_ask_version(api: TriageApi, body: dict[str, Any]) -> dict[str, A
         st.session_state["connect_choose_version"] = True
         st.session_state["connect_version_note"] = exc.detail
         return None
+
+
+def _import_card(api: TriageApi, conns: list[dict[str, Any]]) -> None:
+    """Import pipelines. Its own function so that a DAG list that cannot be read (for example a stored token
+    that can no longer be decrypted) ends only this card, never the admin cards below it on the page."""
+    with ui.card("conn-import"):
+        ui.section("Import pipelines", "playlist_add", "only what the agent cannot read from Airflow is asked")
+        conn = _connection_picker(conns, "import-conn")
+        if not conn:
+            return
+        offset_key, refresh_key = f"dag-offset-{conn['connection_id']}", f"dag-refresh-{conn['connection_id']}"
+        offset = st.session_state.get(offset_key, 0)
+        refresh = st.session_state.pop(refresh_key, False)
+        data = call(lambda: api.get(f"/airflow-connections/{conn['connection_id']}/dags", limit=DAG_PAGE,
+                                    offset=offset, **({"refresh": "true"} if refresh else {})))
+        if not data:
+            return
+        total, shown = data.get("total", 0), len(data.get("dags", []))
+        nav = st.columns([3, 1, 1, 1], vertical_alignment="center")
+        nav[0].caption(f"DAGs {offset + 1}–{offset + shown} of {total}" if shown else f"No DAGs on this page "
+                       f"({total} in all)")
+        nav[1].button("Previous", key=f"dag-prev-{conn['connection_id']}", disabled=offset == 0,
+                      on_click=lambda: st.session_state.update({offset_key: max(0, offset - DAG_PAGE)}))
+        nav[2].button("Next", key=f"dag-next-{conn['connection_id']}", disabled=offset + DAG_PAGE >= total,
+                      on_click=lambda: st.session_state.update({offset_key: offset + DAG_PAGE}))
+        nav[3].button("Refresh", key=f"dag-refresh-btn-{conn['connection_id']}", icon=":material/refresh:",
+                      help="The list is reused for a minute; this reads Airflow again.",
+                      on_click=lambda: st.session_state.update({refresh_key: True}))
+        if data.get("skipped"):
+            st.caption(f"{data['skipped']} DAG id(s) are not shown: they contain characters the agent does not "
+                       "accept in an id.")
+        if data.get("truncated"):
+            st.warning(f"Only the first {total} DAGs are listed. Import the ones you need from these, or ask the "
+                       "person who runs this agent.", icon=":material/warning:")
+        help_text = data.get("questions", {})
+        if data.get("marker_tip"):
+            with st.expander("Make tasks eligible for automatic reruns (for DAG authors)", icon=":material/edit_note:"):
+                st.info(data["marker_tip"], icon=":material/edit_note:")
+        for dag in data["dags"]:
+            status = ("registered" if dag["registered"] else
+                      "registered with another connection" if dag["registered_elsewhere"] else "not registered")
+            with st.expander(f"{dag['pipeline_id']} · {len(dag['task_ids'])} task(s) · {status}",
+                             icon=":material/account_tree:"):
+                st.caption("Answer per task. 'Don't know' is always fine: the agent then refuses to re-run that "
+                           "task automatically. Healing stays off until an admin turns it on.")
+                with st.form(f"onboard-{dag['pipeline_id']}", border=False):
+                    answers: dict[str, dict[str, str]] = {}
+                    for task in dag["task_ids"]:
+                        st.markdown(f"**{task}**")
+                        cols = st.columns(4)
+                        answers[task] = {
+                            q: cols[i].selectbox(label, list(ANSWER_LABELS[q]), index=len(ANSWER_LABELS[q]) - 1,
+                                                 format_func=ANSWER_LABELS[q].get, help=help_text.get(q),
+                                                 key=f"q-{dag['pipeline_id']}-{task}-{q}")
+                            for i, (q, label) in enumerate(QUESTIONS.items())}
+                    if st.form_submit_button("Register this pipeline", type="primary"):
+                        done = call(api.post, f"/airflow-connections/{conn['connection_id']}/pipelines",
+                                    {"pipeline_id": dag["pipeline_id"], "answers": answers})
+                        if done:
+                            _saved_then_redraw(f"Registered {dag['pipeline_id']} (healing off). Its failures now "
+                                               "show on Failed Runs. The agent can diagnose and guide; to let it "
+                                               "fix failures after approval, a HUMAN ADMIN must turn healing on in "
+                                               "Register Pipeline, and approvers and allowed actions must also be "
+                                               "set there.", setup_pipeline=dag["pipeline_id"])
 
 
 def page_connect(api: TriageApi) -> None:
@@ -1405,65 +1469,7 @@ def page_connect(api: TriageApi) -> None:
 
     if not conns:
         return
-    with ui.card("conn-import"):
-        ui.section("Import pipelines", "playlist_add", "only what the agent cannot read from Airflow is asked")
-        conn = _connection_picker(conns, "import-conn")
-        if not conn:
-            return
-        offset_key, refresh_key = f"dag-offset-{conn['connection_id']}", f"dag-refresh-{conn['connection_id']}"
-        offset = st.session_state.get(offset_key, 0)
-        refresh = st.session_state.pop(refresh_key, False)
-        data = call(lambda: api.get(f"/airflow-connections/{conn['connection_id']}/dags", limit=DAG_PAGE,
-                                    offset=offset, **({"refresh": "true"} if refresh else {})))
-        if not data:
-            return
-        total, shown = data.get("total", 0), len(data.get("dags", []))
-        nav = st.columns([3, 1, 1, 1], vertical_alignment="center")
-        nav[0].caption(f"DAGs {offset + 1}–{offset + shown} of {total}" if shown else f"No DAGs on this page "
-                       f"({total} in all)")
-        nav[1].button("Previous", key=f"dag-prev-{conn['connection_id']}", disabled=offset == 0,
-                      on_click=lambda: st.session_state.update({offset_key: max(0, offset - DAG_PAGE)}))
-        nav[2].button("Next", key=f"dag-next-{conn['connection_id']}", disabled=offset + DAG_PAGE >= total,
-                      on_click=lambda: st.session_state.update({offset_key: offset + DAG_PAGE}))
-        nav[3].button("Refresh", key=f"dag-refresh-btn-{conn['connection_id']}", icon=":material/refresh:",
-                      help="The list is reused for a minute; this reads Airflow again.",
-                      on_click=lambda: st.session_state.update({refresh_key: True}))
-        if data.get("skipped"):
-            st.caption(f"{data['skipped']} DAG id(s) are not shown: they contain characters the agent does not "
-                       "accept in an id.")
-        if data.get("truncated"):
-            st.warning(f"Only the first {total} DAGs are listed. Import the ones you need from these, or ask the "
-                       "person who runs this agent.", icon=":material/warning:")
-        help_text = data.get("questions", {})
-        if data.get("marker_tip"):
-            with st.expander("Make tasks eligible for automatic reruns (for DAG authors)", icon=":material/edit_note:"):
-                st.info(data["marker_tip"], icon=":material/edit_note:")
-        for dag in data["dags"]:
-            status = ("registered" if dag["registered"] else
-                      "registered with another connection" if dag["registered_elsewhere"] else "not registered")
-            with st.expander(f"{dag['pipeline_id']} · {len(dag['task_ids'])} task(s) · {status}",
-                             icon=":material/account_tree:"):
-                st.caption("Answer per task. 'Don't know' is always fine: the agent then refuses to re-run that "
-                           "task automatically. Healing stays off until an admin turns it on.")
-                with st.form(f"onboard-{dag['pipeline_id']}", border=False):
-                    answers: dict[str, dict[str, str]] = {}
-                    for task in dag["task_ids"]:
-                        st.markdown(f"**{task}**")
-                        cols = st.columns(4)
-                        answers[task] = {
-                            q: cols[i].selectbox(label, list(ANSWER_LABELS[q]), index=len(ANSWER_LABELS[q]) - 1,
-                                                 format_func=ANSWER_LABELS[q].get, help=help_text.get(q),
-                                                 key=f"q-{dag['pipeline_id']}-{task}-{q}")
-                            for i, (q, label) in enumerate(QUESTIONS.items())}
-                    if st.form_submit_button("Register this pipeline", type="primary"):
-                        done = call(api.post, f"/airflow-connections/{conn['connection_id']}/pipelines",
-                                    {"pipeline_id": dag["pipeline_id"], "answers": answers})
-                        if done:
-                            _saved_then_redraw(f"Registered {dag['pipeline_id']} (healing off). Its failures now "
-                                               "show on Failed Runs. The agent can diagnose and guide; to let it "
-                                               "fix failures after approval, a HUMAN ADMIN must turn healing on in "
-                                               "Register Pipeline, and approvers and allowed actions must also be "
-                                               "set there.", setup_pipeline=dag["pipeline_id"])
+    _import_card(api, conns)
 
     if not is_human_admin(api):
         st.caption("A HUMAN ADMIN sets write access, AI use and the web address for links on this page.")
