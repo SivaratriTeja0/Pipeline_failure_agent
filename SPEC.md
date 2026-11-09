@@ -457,6 +457,9 @@ The conn_id `x` isn't defined	UNDEFINED_CONNECTION	CONFIGURATION (missing_object
 Variable x does not exist	MISSING_VARIABLE	CONFIGURATION (missing_object)
 worker lost, WorkerLostError, pod evicted, The node was low on resource	WORKER_LOST	INFRASTRUCTURE (node_loss), RESOURCE_QUOTA
 detected as zombie, killed externally	ZOMBIE_TASK	ORCHESTRATION_STATE (scheduler_issue), INFRASTRUCTURE
+the error code INVALID_PARAMETER_VALUE returned by a platform API the task called (e.g. Databricks)	INVALID_PARAMETER_VALUE	CONFIGURATION (wrong_parameter), CODE_LOGIC_BUG
+
+INVALID_PARAMETER_VALUE (added 2026-11-09, from a real Databricks failure: "One of job_cluster_key, new_cluster, or existing_cluster_id must be specified") matches only that error code. An HTTP 400, "Bad Request", "must be specified" or any other wording alone never matches it (named test: test_a_bare_http_400_is_not_an_invalid_parameter_value). Like every row, it only proposes candidates; both are manual-fix categories, so it can never lead to an executable plan.
 
 Each pattern also covers common real-world spellings of the same signal. A pattern only proposes candidates (the first is the default reading, with the subcategory in brackets); it never decides a category, a rerun or a plan.
 
