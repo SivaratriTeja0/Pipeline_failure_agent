@@ -66,7 +66,9 @@ _PATTERNS: tuple[tuple[NormalizedSignal, re.Pattern[str]], ...] = (
     ),
     (
         NormalizedSignal.MISSING_VARIABLE,
-        re.compile(r"\bVariable\s+[`'\"]?[\w.-]+[`'\"]?\s+does\s+not\s+exist", re.IGNORECASE),
+        # Airflow 2: "Variable x does not exist"; Airflow 3: "VARIABLE_NOT_FOUND: ... Variable x not found"
+        re.compile(r"\bVARIABLE_NOT_FOUND\b"
+                   r"|\bVariable\s+[`'\"]?[\w.-]+[`'\"]?\s+(?:does\s+not\s+exist|not\s+found)", re.IGNORECASE),
     ),
     (
         NormalizedSignal.WORKER_LOST,

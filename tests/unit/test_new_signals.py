@@ -29,7 +29,11 @@ EXAMPLES = {
                          "psycopg2.errors.LockNotAvailable: canceling statement due to lock timeout"],
     NS.UNDEFINED_CONNECTION: ["airflow.exceptions.AirflowNotFoundException: The conn_id `warehouse_prod` isn't "
                               "defined"],
-    NS.MISSING_VARIABLE: ["KeyError: 'Variable sales_threshold does not exist'"],
+    NS.MISSING_VARIABLE: ["KeyError: 'Variable sales_threshold does not exist'",
+                          # Airflow 3.3.2, seen on the owner's own Airflow (Stage 1, 2026-11-09)
+                          "AirflowRuntimeError: VARIABLE_NOT_FOUND: {'message': 'Variable retail_dashboard_job_id "
+                          "not found'}",
+                          "Variable `sales_threshold` not found"],
     NS.WORKER_LOST: ["billiard.exceptions.WorkerLostError: Worker exited prematurely: signal 15",
                      "Pod etl-load-7f9c was evicted", "The node was low on resource: memory.",
                      "celery worker lost while running task"],
@@ -70,7 +74,8 @@ def test_each_new_signal_is_read_first_with_its_candidates_and_raw_line(signal, 
 
 @pytest.mark.parametrize("text", [
     "Uploaded the TLS certificate to the vault", "Acquired advisory lock in 2ms", "Import of 3 files completed",
-    "Killed 3 idle sessions", "Variable sales_threshold = 5", "Disk usage at 40%", "conn_id warehouse_prod resolved",
+    "Killed 3 idle sessions", "Variable sales_threshold = 5", "Variable sales_threshold found",
+    "Variable not found in cache, using the default", "Disk usage at 40%", "conn_id warehouse_prod resolved",
     "worker started", "Evicted 3 keys from the cache", "No zombie processes found",
 ])
 def test_harmless_text_never_fires_a_new_signal(text):
