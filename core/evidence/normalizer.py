@@ -26,6 +26,7 @@ class NormalizedSignal(str, Enum):
     MISSING_VARIABLE = "MISSING_VARIABLE"
     WORKER_LOST = "WORKER_LOST"
     ZOMBIE_TASK = "ZOMBIE_TASK"
+    INVALID_PARAMETER_VALUE = "INVALID_PARAMETER_VALUE"  # Part E, added 2026-11-09
     UNRECOGNIZED = "UNRECOGNIZED"
 
 
@@ -74,6 +75,12 @@ _PATTERNS: tuple[tuple[NormalizedSignal, re.Pattern[str]], ...] = (
         NormalizedSignal.WORKER_LOST,
         re.compile(r"\bWorkerLostError\b|\bworker\s+(?:was\s+)?lost\b|\bpod\s+\S+\s+(?:was\s+)?evicted\b"
                    r"|\bpod\s+evicted\b|the\s+node\s+was\s+low\s+on\s+resource", re.IGNORECASE),
+    ),
+    (
+        # Part E (2026-11-09): only the error code a platform API returns (e.g. Databricks). Case-sensitive on purpose:
+        # an HTTP 400, "Bad Request" or "must be specified" alone never matches.
+        NormalizedSignal.INVALID_PARAMETER_VALUE,
+        re.compile(r"\bINVALID_PARAMETER_VALUE\b"),
     ),
     (
         NormalizedSignal.ZOMBIE_TASK,

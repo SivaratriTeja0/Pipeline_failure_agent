@@ -226,6 +226,13 @@ SIGNAL_GUIDANCE: dict[NS, Guide] = {
                               "follows a worker restart or a missed heartbeat.",
                               "If it keeps happening, give task {task} more resources or look at the worker's "
                               "health.")),
+    NS.INVALID_PARAMETER_VALUE: Guide(reading="A request the platform refused", explanation="A platform the task "
+                                      "called (for example Databricks) refused the request because a parameter was "
+                                      "missing or invalid.", steps=(
+                                          "Read the platform's message in the log line: it names the parameter it "
+                                          "refused.",
+                                          "Correct that setting in the task's configuration in the DAG code of {dag} "
+                                          "(for a Databricks task: its cluster, notebook or job settings).")),
 }
 
 _LOG_CATEGORIES = frozenset({EvidenceCategory.LOG, EvidenceCategory.STACK_TRACE, EvidenceCategory.ERROR})

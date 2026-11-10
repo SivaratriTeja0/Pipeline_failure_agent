@@ -33,6 +33,7 @@ SIGNAL_SUBCATEGORY = {
     "MISSING_VARIABLE": "missing_object",
     "WORKER_LOST": "node_loss",
     "ZOMBIE_TASK": "scheduler_issue",
+    "INVALID_PARAMETER_VALUE": "wrong_parameter",
 }
 
 

@@ -40,6 +40,10 @@ EXAMPLES = {
     NS.ZOMBIE_TASK: ["Detected zombie job: {'dag_id': 'sales_etl', 'task_id': 'load'}",
                      "TaskInstance sales_etl.load was detected as zombie",
                      "Task instance was killed externally"],
+    # Part E (2026-11-09), the owner's real Databricks failure: only the error code counts
+    NS.INVALID_PARAMETER_VALUE: [
+        'DatabricksApiError: Response: {"error_code":"INVALID_PARAMETER_VALUE","message":"One of job_cluster_key, '
+        'new_cluster, or existing_cluster_id must be specified."}, Status Code: 400'],
 }
 
 CANDIDATES = {
@@ -52,15 +56,17 @@ CANDIDATES = {
     NS.MISSING_VARIABLE: [FC.CONFIGURATION],
     NS.WORKER_LOST: [FC.INFRASTRUCTURE, FC.RESOURCE_QUOTA],
     NS.ZOMBIE_TASK: [FC.ORCHESTRATION_STATE, FC.INFRASTRUCTURE],
+    NS.INVALID_PARAMETER_VALUE: [FC.CONFIGURATION, FC.CODE_LOGIC_BUG],
 }
 
 SUBCATEGORY = {NS.IMPORT_FAILURE: None, NS.PROCESS_KILLED: "memory", NS.DISK_FULL: "disk_full",
                NS.TLS_FAILURE: "bad_connection_config", NS.LOCK_CONTENTION: "lock_contention",
                NS.UNDEFINED_CONNECTION: "missing_object", NS.MISSING_VARIABLE: "missing_object",
-               NS.WORKER_LOST: "node_loss", NS.ZOMBIE_TASK: "scheduler_issue"}
+               NS.WORKER_LOST: "node_loss", NS.ZOMBIE_TASK: "scheduler_issue",
+               NS.INVALID_PARAMETER_VALUE: "wrong_parameter"}
 
 MANUAL_ONLY = {NS.IMPORT_FAILURE, NS.PROCESS_KILLED, NS.DISK_FULL, NS.TLS_FAILURE, NS.UNDEFINED_CONNECTION,
-               NS.MISSING_VARIABLE}
+               NS.MISSING_VARIABLE, NS.INVALID_PARAMETER_VALUE}
 
 
 @pytest.mark.parametrize("signal, text", [(s, t) for s, texts in EXAMPLES.items() for t in texts])
@@ -80,6 +86,17 @@ def test_each_new_signal_is_read_first_with_its_candidates_and_raw_line(signal, 
 ])
 def test_harmless_text_never_fires_a_new_signal(text):
     assert not {s.normalized_signal for s in preclassify(text)} & set(EXAMPLES)
+
+
+@pytest.mark.parametrize("text", [
+    "requests.exceptions.HTTPError: 400 Client Error: Bad Request for url: https://example.cloud.databricks.com/api/2.2"
+    "/jobs/runs/submit",
+    "Status Code: 400", "HTTP 400 Bad Request", "One of job_cluster_key, new_cluster, or existing_cluster_id must be "
+    "specified.", "invalid parameter value for cluster_id", "invalid_parameter_value",
+])
+def test_a_bare_http_400_is_not_an_invalid_parameter_value(text):
+    """SPEC Part E: only the error code INVALID_PARAMETER_VALUE matches; no other wording, and not lower case."""
+    assert NS.INVALID_PARAMETER_VALUE not in {s.normalized_signal for s in preclassify(text)}
 
 
 def test_the_mock_reading_of_each_new_signal_is_a_valid_subcategory_of_its_first_candidate():
