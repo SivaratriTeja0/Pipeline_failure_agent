@@ -14,6 +14,7 @@ primary action. LLM text is untrusted output:
 The card carries no executable field. Nothing on it is ever applied by the agent.
 """
 
+import re
 from datetime import datetime, timezone
 
 from pydantic import BaseModel
@@ -43,7 +44,8 @@ from core.models.remediation import RemediationPlan
 from core.models.report import UniversalTriageReport
 from core.evidence.conventions import BASIS_INFERRED, TRIAGE_MARKERS, cause_cleared_basis
 from core.evidence.dag_code import DAG_CODE, DagCodeInfo
-from core.remediation.guidance import RETRY_WATCH, fill, guidance_for, primary_signal
+from core.remediation.guidance import (NAMED_IN_THE_LOG, RETRY_WATCH, SignalLine, fill, guidance_for,
+                                       primary_signal)
 from core.remediation.progress import STATE_ONLY_CAVEAT
 from core.taxonomy.categories import FailureCategory
 from security.change_screening import asks_for_secret, screen_suggested_change
@@ -196,6 +198,23 @@ def clean_text(text: str, limit: int = 1000) -> str:
     return printable.strip()[:limit]
 
 
+# The Variable's name in Airflow 2's and Airflow 3's wording; Airflow keys use only these characters.
+_VARIABLE_NAME = re.compile(r"\bVariable\s+[`'\"]?([A-Za-z0-9_.-]{1,250})[`'\"]?\s+(?:does\s+not\s+exist|not\s+found)",
+                            re.IGNORECASE)
+
+
+def variable_named(signal: SignalLine | None) -> str:
+    """The missing Variable's name for the card, inert: a code span of a strictly patterned name, only when the
+    scrubbers leave it unchanged (a name that looks like a secret or PII is not shown). Otherwise the generic words."""
+    if signal is None or signal.signal != "MISSING_VARIABLE":
+        return NAMED_IN_THE_LOG
+    match = _VARIABLE_NAME.search(signal.line)
+    if match is None:
+        return NAMED_IN_THE_LOG
+    name = match.group(1)
+    return f"`{name}`" if clean_text(name, 250) == name else NAMED_IN_THE_LOG
+
+
 def fix_type_for(report: UniversalTriageReport) -> FixType:
     rc = report.remediation_class
     if rc is RemediationClass.NO_ACTION_REQUIRED:
@@ -256,11 +275,20 @@ def primary_action_for(fix_type: FixType, state: IncidentState, incident_id: str
     return None
 
 
-def test_run_step(next_run_at: datetime | None) -> str:
-    """The closing step of every manual-fix card, with the next scheduled run as an alternative when known."""
+PAUSED_NOTE = "The DAG is paused in Airflow, so no scheduled run will come until someone unpauses it."
+
+
+def test_run_step(next_run_at: datetime | None, *, now: datetime | None = None, paused: bool = False) -> str:
+    """The closing step of every manual-fix card, with the next scheduled run as an alternative when known. A paused
+    DAG says so; a time already past is never shown as upcoming (Stage 1, 2026-11-09: the scheduler was stopped)."""
+    if paused:
+        return f"{TEST_RUN_STEP} {PAUSED_NOTE}"
     if next_run_at is None:
         return TEST_RUN_STEP
     when = next_run_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    if now is not None and next_run_at <= now:
+        return (f"{TEST_RUN_STEP} The next scheduled run was due at {when} and has not started: check that the "
+                "Airflow scheduler is running.")
     return f"{TEST_RUN_STEP} Or wait until the next scheduled run at {when}, then click Re-check."
 
 
@@ -288,7 +316,7 @@ def _cited(draft: DraftClaim, known: set[str]) -> list[str]:
 
 def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan | None, draft: SolutionDraft | None,
                         injection_suspected: bool, execution_mode: ExecutionMode, now: datetime,
-                        next_run_at: datetime | None = None) -> CardBuild:
+                        next_run_at: datetime | None = None, paused: bool = False) -> CardBuild:
     fix_type = fix_type_for(report)
     known = {e.evidence_id for e in report.evidence}
     root_ids = [i for i in report.root_cause.evidence_ids if i in known]
@@ -303,7 +331,7 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
     signal = primary_signal(report)
     guide = guidance_for(report, signal)
     names = {"task": report.task_id or "(unknown task)", "run": report.platform_run_id or report.execution_id,
-             "dag": report.pipeline_id}
+             "dag": report.pipeline_id, "variable": variable_named(signal)}
 
     def named(text: str) -> str:
         return fill(text, **names)
@@ -392,7 +420,8 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
     steps = fixed + steps
     if fix_type is FixType.GUIDED_MANUAL and not not_set_up:
         steps = [s for s in steps[:MAX_STEPS - 1]]
-        steps.append(Claim(claim_id="c-step-test-run", text=test_run_step(next_run_at), kind=ClaimKind.RECOMMENDATION,
+        steps.append(Claim(claim_id="c-step-test-run", text=test_run_step(next_run_at, now=now, paused=paused),
+                           kind=ClaimKind.RECOMMENDATION,
                            evidence_ids=anchor_ids))
     steps = steps[:MAX_STEPS]
 

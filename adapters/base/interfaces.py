@@ -58,6 +58,11 @@ class PipelineAdapter(ABC):
         test run; never used for any decision."""
         return None
 
+    def is_paused(self, pipeline_id: str) -> bool | None:
+        """Whether the platform has the pipeline paused, if it says (read-only). None = unreadable or not supported.
+        Shown on manual-fix cards; never used for any decision."""
+        return None
+
     def recent_failures(self, pipeline_id: str, limit: int = 5) -> list[dict[str, Any]]:
         """Failure payloads (as accepted by ``normalize_failure``) for recently failed executions,
         used by the optional poller. Default: polling not supported."""

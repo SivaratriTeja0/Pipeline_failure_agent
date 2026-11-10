@@ -87,7 +87,8 @@ def test_no_guidance_asks_for_a_secret_or_suggests_a_destructive_command():
         for text in [guide.reading, guide.explanation, *guide.steps]:
             assert text and not asks_for_secret(text), text
             assert screen_suggested_change(text).ok, text
-            assert "{" not in text.replace("{task}", "").replace("{run}", "").replace("{dag}", ""), text
+            assert "{" not in text.replace("{task}", "").replace("{run}", "").replace("{dag}", "").replace(
+                    "{variable}", ""), text
 
 
 def _report_from(api, incident_id) -> UniversalTriageReport:

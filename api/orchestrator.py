@@ -213,12 +213,13 @@ class HealingOrchestrator:
         """LLM prose (untrusted) + deterministic facts -> Solution card. Audited; never executes anything."""
         report, plan = result.report, result.plan
         draft = write_solution(self._provider, report, plan, send_code_excerpt=self.settings.send_code_excerpt_to_llm)
-        next_run = (self._adapter.next_scheduled_run(report.pipeline_id)
-                    if fix_type_for(report) is FixType.GUIDED_MANUAL else None)
+        manual = fix_type_for(report) is FixType.GUIDED_MANUAL
+        next_run = self._adapter.next_scheduled_run(report.pipeline_id) if manual else None
+        paused = manual and self._adapter.is_paused(report.pipeline_id) is True
         build = build_solution_card(report=report, plan=plan, draft=draft.draft,
                                     injection_suspected=bool(result.sanitize.injection_evidence_ids),
                                     execution_mode=self.settings.healing_execution_mode, now=self._clock(),
-                                    next_run_at=next_run)
+                                    next_run_at=next_run, paused=paused)
         card = build.card
         if build.suppressed_reason is not None:
             self.audit.record(incident_id=report.incident_id, actor="SYSTEM",

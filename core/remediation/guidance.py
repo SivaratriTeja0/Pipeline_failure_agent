@@ -8,7 +8,9 @@ The signal's guidance is used only when the diagnosed category is one of that si
 otherwise the category's guidance is used, so the card never contradicts the diagnosis. The log line is untrusted
 text: it is scrubbed of secrets and PII by the card builder and shown as plain text only.
 
-Placeholders: {task}, {run} and {dag} are replaced by the incident's own identifiers; nothing else is substituted.
+Placeholders: {task}, {run} and {dag} are replaced by the incident's own identifiers. {variable} is the missing
+Airflow Variable's name, inert (a code span), only when it matches a strict pattern and passes the scrubbers unchanged;
+otherwise "named in the log line". Nothing else is substituted.
 """
 
 import re
@@ -212,7 +214,7 @@ SIGNAL_GUIDANCE: dict[NS, Guide] = {
                                        "the DAG code of {dag}.")),
     NS.MISSING_VARIABLE: Guide(reading="A missing Airflow Variable", explanation="The task reads an Airflow Variable "
                                "that does not exist.", steps=(
-                                   "In Airflow, open Admin > Variables and look for the Variable named in the log line.",
+                                   "In Airflow, open Admin > Variables and look for the Variable {variable}.",
                                    "Add it there with your own account, or correct its name in the DAG code of {dag}.")),
     NS.WORKER_LOST: Guide(reading="A lost worker", explanation="The worker running the task crashed, was evicted or "
                           "restarted while the task ran.", steps=(
@@ -276,5 +278,9 @@ def guidance_for(report: UniversalTriageReport, signal: SignalLine | None = None
     return CATEGORY_GUIDANCE[report.failure_category]
 
 
-def fill(text: str, *, task: str, run: str, dag: str) -> str:
-    return text.replace("{task}", task).replace("{run}", run).replace("{dag}", dag)
+NAMED_IN_THE_LOG = "named in the log line"
+
+
+def fill(text: str, *, task: str, run: str, dag: str, variable: str = NAMED_IN_THE_LOG) -> str:
+    return (text.replace("{task}", task).replace("{run}", run).replace("{dag}", dag)
+            .replace("{variable}", variable))

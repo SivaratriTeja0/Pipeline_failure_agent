@@ -263,6 +263,12 @@ class AirflowAdapter(PipelineAdapter):
             return None  # a paused DAG will not run on its own
         return dag.next_dagrun_run_after or dag.next_dagrun_create_after
 
+    def is_paused(self, pipeline_id: str) -> bool | None:
+        try:
+            return bool(self._client.get_dag(pipeline_id).is_paused)
+        except (AdapterError, ValueError):
+            return None
+
     def recent_failures(self, pipeline_id: str, limit: int = 5) -> list[dict[str, Any]]:
         """Failed task instances of recently failed DAG runs (GET only). Raises AdapterError."""
         payloads: list[dict[str, Any]] = []
