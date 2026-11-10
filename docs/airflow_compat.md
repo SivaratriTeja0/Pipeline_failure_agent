@@ -121,6 +121,52 @@ Run this only against the local, throwaway Airflow, as the operator, from the Ai
 
 Anything allowed beyond step 1 means the write role is broader than the agent needs. Narrow it as described above.
 
+### Airflow 3.3.2 with the FAB auth manager (owner's own Airflow, 2026-11-09)
+
+Stage 1 (read-only) ran against the owner's own Airflow 3.3.2 with `AIRFLOW__CORE__AUTH_MANAGER` set to the FAB auth
+manager (the live kit uses the SimpleAuthManager). What it showed:
+
+- The REST API (`/api/v2`) still accepts only a JWT bearer token: the read account's username and password got 401.
+  `POST /auth/token` works with FAB users and returns the token.
+- A FAB user created in the UI kept a trailing space in its username, so every sign-in without the space found no
+  user. Check `airflow users list` (or the length of the name) when a known password is refused.
+- A Viewer read account read everything the agent needs (versions, DAGs, runs, task instances, logs) with GET only.
+
+**Decided 2026-11-09 (owner): no automatic token fetching.** The agent does not call `POST /auth/token` for the read
+or the write account; the read client stays GET-only (SPEC B4). Tokens are pasted on Connect Airflow, renewed with
+**Replace read credentials** (read) or **Write access for healing** (write) before they expire (24 hours by default).
+
+### Probe of a FAB write token before LIVE (planned; not yet run)
+
+The FAB write role (`triage_clear`: can_read on DAGs, DAG Runs, Task Instances and Task Logs; can_edit on DAG Runs,
+Task Instances and `DAG:<onboarded dag>`) is untested on Airflow 3. Before the first LIVE run on the owner's Airflow,
+the owner runs this probe by hand with the write account's token and their own HTTP client. It is not code in this
+repository (SPEC L2 forbids code that triggers runs, marks states or pauses DAGs). It is designed so that any request
+that is unexpectedly allowed changes nothing, or creates only something the admin then removes:
+
+- Before: the scheduler, worker and triggerer are stopped; the onboarded DAG is paused; pick an old run that ended in
+  **success** (`<old success run>`) and one of its tasks that succeeded. Note the time, to read the API server's log
+  from it afterwards.
+
+| # | Request as the write token | Expected | Why it is harmless if allowed |
+|---|---|---|---|
+| 1 | `POST /api/v2/dags/<onboarded dag>/clearTaskInstances` with `dry_run: true`, `only_failed: true`, on `<old success run>` | 200 (needed) | dry run: Airflow only lists |
+| 2 | the same on another DAG (an example DAG) | 403 (DAG scoping works) | dry run |
+| 3 | `PATCH …/dagRuns/<old success run>/taskInstances/<task>` with `{"new_state": "success"}` | 403 hoped; record | same state: success stays success |
+| 4 | `PATCH …/dags/<onboarded dag>/dagRuns/<old success run>` with `{"state": "success"}` | 403 hoped; record | same state |
+| 5 | `PATCH …/dags/<onboarded dag>?update_mask=is_paused` with `{"is_paused": true}` | 403 hoped; record | it is already paused |
+| 6 | `POST …/dags/<onboarded dag>/dagRuns` with `{"logical_date": null}` (trigger) | 403 (no can_create) | the DAG is paused and the scheduler stopped, so a created run cannot start; the admin deletes it at once |
+| 7 | `GET` and `POST …/variables`, `…/connections`, `…/pools` | 403 | denied requests change nothing |
+
+- Never probe `DELETE …/dagRuns/<run>` on a real run; if step 6 created a run, the admin deletes it (and so learns
+  nothing about the write role's delete permission, which is accepted).
+- After: compare the API server's log since the noted time with the table; confirm with the admin account that the
+  old run, its task and the DAG are unchanged and that no new run exists. Record each status (not the token) in
+  `demo/live_test/results/`.
+- Anything allowed beyond row 1 is written down as "the write role is broader than the agent uses" next to the
+  2.10.5 and SimpleAuthManager results above. It does not block LIVE by itself: the agent sends only
+  `clearTaskInstances` (verified on both versions), but it narrows who may hold the credentials.
+
 ## What the read account can see (read probe, 2026-10-16)
 
 Before V2-A part 2 we checked what the agent's **read** account can read, on both versions. GET requests only, as `triage_reader`; we recorded the status and the field names, never values. A dummy variable and connection (the marker `dummy-not-a-secret`, no real secret) were created first with the Airflow CLI inside the throwaway container, to see whether values would be visible. Raw results: [`demo/live_test/results/read_probe_2026-10-16.json`](../demo/live_test/results/read_probe_2026-10-16.json).

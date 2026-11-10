@@ -613,6 +613,15 @@ A real (billed) LLM is never used by accident:
 
 > **The write role is broader than the agent uses, on both Airflow lines** (live permission probe, [docs/airflow_compat.md](docs/airflow_compat.md#permission-names-and-the-permission-probe)): with the write credentials Airflow 2.10.5 also allows pausing DAGs and marking task or run states; Airflow 3.3.2's `user` role also allows triggering runs and deleting DAG runs. Variables, Connections and Pools are denied on both. The agent's action client refuses everything except `POST …/clearTaskInstances` (verified live: it was the write user's only request), but anyone holding the credentials could do more. Narrow it with DAG-level permissions for the onboarded DAGs only, and keep the credentials in the agent's secret store.
 
+**Per-task limits come from the agent's plan, not from Airflow's role.** Airflow's permissions stop at the DAG: a
+role that may clear task instances of a DAG may clear any of its tasks, in any run. Which task instances are cleared
+is decided only by the agent: the deterministic selector enumerates them (`task_instances_to_clear`), the approver
+approves that exact list (it is part of the plan hash), live re-validation checks it against Airflow, and the action
+client sends only that list, with `only_failed: true`. V1 has no per-task allowlist setting: a rule such as "only
+`gold_dimensional_model` and `refresh_dashboard` may be cleared" is enforced by the approver reading the enumerated list
+on the plan panel and rejecting any plan that lists another task (a cascade can add downstream tasks to the list).
+Anyone holding the write credentials, outside the agent, could clear any task of every DAG the role may edit.
+
 **What Connect Airflow shows** next to the credential fields (SPEC Part P), word for word:
 - Read account: give it the Airflow role Viewer, which is read-only.
 - Write account on Airflow 2: a dedicated clear role (for example TriageClear) with can_edit on DAGs, DAG Runs and Task Instances, and can_read on DAGs, DAG Runs, Task Instances and Task Logs. Never Admin.
