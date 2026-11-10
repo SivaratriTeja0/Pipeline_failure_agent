@@ -402,7 +402,8 @@ class ConnectionManager:
         try:
             return run_read_check(http, base_url, api_version, request_timeout=s.connect_check_request_timeout_seconds,
                                   deadline=s.connect_check_deadline_seconds, monotonic=self._monotonic,
-                                  set_timeouts=not shared, detect=detect)
+                                  set_timeouts=not shared, detect=detect,
+                                  password_auth=not creds.get("token") and bool(creds.get("username")))
         finally:
             if not shared:
                 http.close()

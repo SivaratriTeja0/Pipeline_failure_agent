@@ -25,6 +25,8 @@ from tests.integration.test_guided_fix import GUIDED_READER, guided_api
 NEW_READER = {"username": "ravi-reader-2", "password": GUIDED_READER["password"] + "-rotated"}  # fake test data
 REASON_TEXT = {
     "rejected": "Airflow did not accept these credentials (401): check the username and password, or the token",
+    "rejected_v2_password": ("Airflow 3 accepts only a token on its REST API, so a username and password get 401: get "
+                             "a token from Airflow's /auth/token with this account and connect with Token"),
     "forbidden_dags_v1": ('the account may not read DAGs (403): on Airflow 2 it needs the "can read on DAGs" '
                           "permission, which the Viewer role has"),
     "forbidden_dags": "the account may not read DAGs (403)",
@@ -129,7 +131,8 @@ def test_connect_checks_the_credentials_with_one_authenticated_get_and_says_so()
     assert GUIDED_READER["password"] not in created.text
 
 
-@pytest.mark.parametrize("code, reason, api_version", [(401, "rejected", "v1"), (401, "rejected", "v2"),
+# a username and password on Airflow 3 (v2): 401 means a token is needed (Stage 1, 2026-11-09)
+@pytest.mark.parametrize("code, reason, api_version", [(401, "rejected", "v1"), (401, "rejected_v2_password", "v2"),
                                                        (403, "forbidden_dags_v1", "v1"),
                                                        (403, "forbidden_dags", "v2")])
 def test_refused_credentials_are_not_saved_with_a_fixed_reason(code, reason, api_version):

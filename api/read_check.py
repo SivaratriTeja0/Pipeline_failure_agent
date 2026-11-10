@@ -30,6 +30,9 @@ REASONS: dict[str, str] = {
     "verified": "Airflow answered and the read account can read DAGs",
     "no_dags": "Airflow accepted the credentials, but the account sees no DAGs: check its DAG access in Airflow",
     "rejected": "Airflow did not accept these credentials (401): check the username and password, or the token",
+    # Airflow 3's REST API accepts only a token: a correct username and password still get 401 (Stage 1, 2026-11-09)
+    "rejected_v2_password": ("Airflow 3 accepts only a token on its REST API, so a username and password get 401: get "
+                             "a token from Airflow's /auth/token with this account and connect with Token"),
     # Airflow 2's DAG listing needs read access to DAGs (FAB permission "can read on DAGs"). On Airflow 3 the
     # permission depends on the configured auth manager, so it is not named there.
     "forbidden_dags_v1": ('the account may not read DAGs (403): on Airflow 2 it needs the "can read on DAGs" '
@@ -49,7 +52,7 @@ REASONS: dict[str, str] = {
     "version_mismatch": ("this Airflow answered as Airflow {major}, not the version chosen: leave the version to be "
                          "detected"),
 }
-REFUSED = {"rejected", "forbidden_dags_v1", "forbidden_dags", "forbidden", "version_unknown", "version_mismatch"}
+REFUSED = {"rejected", "rejected_v2_password", "forbidden_dags_v1", "forbidden_dags", "forbidden", "version_unknown", "version_mismatch"}
 API_MAJOR = {"v2": 3, "v1": 2}  # REST API v2 is Airflow 3; v1 is Airflow 2
 LIMIT_TEXT = {
     "rate_limited_principal": "too many connection checks from you; try again in a few minutes",
@@ -136,11 +139,12 @@ def plain_read_failure(exc: Exception, step: str, api_version: str) -> str:
 
 def run_read_check(http: httpx.Client, base_url: str, api_version: str | None, *, request_timeout: float,
                    deadline: float, monotonic: Callable[[], float], set_timeouts: bool = True,
-                   detect: bool = False) -> dict[str, Any]:
+                   detect: bool = False, password_auth: bool = False) -> dict[str, Any]:
     """With ``detect`` (Connect), Airflow 2 or 3 is detected first (_detect); a chosen ``api_version`` is used only
     when detection fails, and refused when it contradicts it. Then the version (unless detection already read it),
     the health and one DAG listed, each within its timeout and all within the deadline. Never raises for Airflow's
-    answers."""
+    answers. ``password_auth`` says only whether the credentials are a username and password (never their values):
+    on Airflow 3 a 401 then means a token is needed."""
     start = monotonic()
 
     def left() -> float:
@@ -175,7 +179,10 @@ def run_read_check(http: httpx.Client, base_url: str, api_version: str | None, *
         try:
             answers[step] = call()
         except Exception as exc:  # noqa: BLE001 - every failure becomes one fixed reason; nothing is re-raised
-            return result(_reason(exc, step, api_version), **found)
+            reason = _reason(exc, step, api_version)
+            if reason == "rejected" and api_version == "v2" and password_auth:
+                reason = "rejected_v2_password"
+            return result(reason, **found)
     health = answers["health"]
     scheduler = health.scheduler.status if health.scheduler else None
     version = known if known is not None else answers["version"].version
