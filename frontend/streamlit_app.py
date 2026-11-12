@@ -1276,6 +1276,23 @@ def _connection_picker(conns: list[dict[str, Any]], key: str) -> dict[str, Any] 
     return by_id[choice]
 
 
+def _remove_write_access(api: TriageApi, conn: dict[str, Any]) -> None:
+    """SPEC B4: a HUMAN ADMIN removes a connection's write access (the API checks the role, gives a new credential
+    version, BLOCKS every unexecuted plan of its pipelines and audits it). The viewer shows no confirm dialog, so a
+    box must be ticked first."""
+    cid = conn["connection_id"]
+    name = conn.get("name") or cid
+    confirm = st.checkbox(f"Remove the write access of {name}: every plan of its pipelines that has not run yet is "
+                          "blocked, and healing stops until write access is saved again",
+                          key=f"remove-write-confirm-{cid}")
+    if st.button("Remove write access", key="remove-write", icon=":material/delete:"):
+        if not confirm:
+            st.warning("Tick the box above first: removing write access blocks the plans of this connection.")
+        elif call(api.delete, f"/airflow-connections/{cid}/write-credentials") is not None:
+            _saved_then_redraw(f"Removed the write access of {name}. Its read access, pipelines and incidents are "
+                               "unchanged; plans that had not run are blocked.")
+
+
 def _saved_then_redraw(message: str, write_check: dict[str, Any] | None = None,
                        setup_pipeline: str | None = None) -> None:
     """After a save, redraw the whole page so every card shows the new state (the connection list is drawn before
@@ -1526,6 +1543,8 @@ def page_connect(api: TriageApi) -> None:
                     _saved_then_redraw(saved.get("note", "Saved."), saved.get("write_check"))
         if conn and st.button("Test write access", key="test-write", icon=":material/verified_user:"):
             _show_write_check(call(api.post, f"/airflow-connections/{conn['connection_id']}/test-write", {}))
+        if conn and conn.get("write_configured"):
+            _remove_write_access(api, conn)
 
     with ui.card("conn-ai"):
         ui.section("AI use for this connection", "smart_toy", "HUMAN ADMIN only; off by default")
