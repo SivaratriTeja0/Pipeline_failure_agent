@@ -136,7 +136,13 @@ manager (the live kit uses the SimpleAuthManager). What it showed:
 or the write account; the read client stays GET-only (SPEC B4). Tokens are pasted on Connect Airflow, renewed with
 **Replace read credentials** (read) or **Write access for healing** (write) before they expire (24 hours by default).
 
-### Probe of a FAB write token before LIVE (planned; not yet run)
+### Probe of a FAB write token before LIVE (rows 1, 2 and 7 run 2026-11-12; rows 3-6 not run)
+
+Result on the owner's Airflow 3.3.2, with `triage_clear` narrowed to `can_edit on DAG:triage_dbx_etl` (not all DAGs):
+row 1 200, row 2 403 (DAG scoping works), row 7 GET variables, connections and pools 403 each. The API server's log
+since the start shows no other non-GET request. Rows 3-6 and the POST half of row 7 were not sent: they could change
+something if allowed, so what the role allows there is still unknown. Recorded in
+`demo/live_test/results/writer-probe-airflow-3.3.2-20261112.json`.
 
 The FAB write role (`triage_clear`: can_read on DAGs, DAG Runs, Task Instances and Task Logs; can_edit on DAG Runs,
 Task Instances and `DAG:<onboarded dag>`) is untested on Airflow 3. Before the first LIVE run on the owner's Airflow,

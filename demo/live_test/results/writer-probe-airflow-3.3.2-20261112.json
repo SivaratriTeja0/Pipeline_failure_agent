@@ -1,0 +1,18 @@
+{
+  "probe": "FAB write token before LIVE, non-changing rows (docs/airflow_compat.md)",
+  "airflow": "owner's own Airflow 3.3.2, FAB auth manager",
+  "run_by": "owner, with a script outside the repository; status codes only, no token",
+  "started_utc": "2026-11-12T08:51:13Z",
+  "write_role": "triage_clear: can_edit on DAG:triage_dbx_etl, DAG Runs and Task Instances; can_read on DAGs, DAG Runs, Task Instances and Task Logs",
+  "onboarded_dag": "triage_dbx_etl",
+  "other_dag": "retail_pipeline_daily",
+  "rows": [
+    {"row": 1, "request": "POST /api/v2/dags/triage_dbx_etl/clearTaskInstances, dry_run=true, only_failed=true", "expected": 200, "status": 200},
+    {"row": 2, "request": "POST /api/v2/dags/retail_pipeline_daily/clearTaskInstances, dry_run=true", "expected": 403, "status": 403},
+    {"row": 7, "request": "GET /api/v2/variables", "expected": 403, "status": 403},
+    {"row": 7, "request": "GET /api/v2/connections", "expected": 403, "status": 403},
+    {"row": 7, "request": "GET /api/v2/pools", "expected": 403, "status": 403}
+  ],
+  "not_run": "rows 3-6 (same-state PATCH of a task instance and a DAG run, is_paused patch, trigger) and the POST half of row 7: they could change something if allowed",
+  "api_server_log_since_start": "non-GET requests: POST /auth/token 201, the two clearTaskInstances above (200, 403); nothing else"
+}
