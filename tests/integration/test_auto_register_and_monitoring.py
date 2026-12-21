@@ -17,7 +17,7 @@ from core.config import Settings
 from core.models.enums import AuditEventType
 from core.onboarding import SQL_CHECK_OPERATORS, UNKNOWN_ANSWERS, answer_defaults, suggest_answers
 from core.models.guided import TaskAnswers
-from tests.api_helpers import IMPORT_ANSWER, build_api as _build_api
+from tests.api_helpers import IMPORT_ANSWER, LIVE_READER, build_api as _build_api
 from tests.integration.test_guided_fix import KEY
 
 CROSS_DAG = "/api/v1/dags/~/dagRuns/~/taskInstances"
@@ -30,8 +30,7 @@ def build_api(env: dict | None = None):
 
 def connect(api, name: str = "Demo Airflow") -> str:
     created = api.post("/airflow-connections", who="human-engineer", json={
-        "name": name, "base_url": "http://fake-airflow", "environment": "development",
-        "username": "reader", "password": "reader-password-example"})  # check-no-secrets: allow (fake test data)
+        "name": name, "base_url": "http://fake-airflow", "environment": "development", **LIVE_READER})
     assert created.status_code == 201, created.text
     return created.json()["connection_id"]
 

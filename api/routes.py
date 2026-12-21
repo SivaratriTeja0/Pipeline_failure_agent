@@ -1453,10 +1453,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                                             answers=body.answers, pipeline_name=body.pipeline_name)
         except (OnboardingError, ValidationError) as exc:
             raise HTTPException(422, str(exc)) from exc
-        try:  # SPEC Z11.3: which saved answers had been suggested, computed here (never taken from the body)
-            operators = c.connections.runtime(connection_id).adapter.task_operators(body.pipeline_id)
-        except AdapterError:
-            operators = {}
+        operators = dag.get("task_operators") or {}  # SPEC Z11.3: from the same read; never from the body
         with c.lock:  # the automatic registration saves under the same lock (SPEC Z11.1)
             return _save_onboarding(connection_id, body, reg, operators, principal)
 

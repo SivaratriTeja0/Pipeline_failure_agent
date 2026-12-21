@@ -122,6 +122,17 @@ def failures_after(failures: list[AirflowTaskInstance], successes: list[AirflowT
     return newest_fail is not None and (newest_ok is None or newest_fail > newest_ok)
 
 
+def _operators(tasks: list[AirflowTask]) -> dict[str, str | None]:
+    """Task id -> operator class name, for tasks whose id passes the pattern. A missing or odd name is None."""
+    out: dict[str, str | None] = {}
+    for task in tasks:
+        if not TASK_ID_RE.match(task.task_id):
+            continue
+        name = (task.class_ref or {}).get("class_name")
+        out[task.task_id] = name if isinstance(name, str) and name.isidentifier() and len(name) <= 200 else None
+    return out
+
+
 class AirflowAdapter(PipelineAdapter):
     platform = "airflow"
 
@@ -326,13 +337,7 @@ class AirflowAdapter(PipelineAdapter):
     def task_operators(self, pipeline_id: str) -> dict[str, str | None]:
         """Each task's operator class name (class_ref.class_name) from one GET of the DAG's tasks, for suggested
         onboarding answers only (SPEC Z11.3). A missing or odd name is None. Raises AdapterError."""
-        out: dict[str, str | None] = {}
-        for task in self._client.get_tasks(pipeline_id):
-            if not TASK_ID_RE.match(task.task_id):
-                continue
-            name = (task.class_ref or {}).get("class_name")
-            out[task.task_id] = name if isinstance(name, str) and name.isidentifier() and len(name) <= 200 else None
-        return out
+        return _operators(self._client.get_tasks(pipeline_id))
 
     def failed_tasks_since(self, since: datetime) -> list[dict[str, Any]] | None:
         """SPEC Z11.2: one paginated GET of failed task instances across all DAGs (the documented ~ wildcard)."""
@@ -366,8 +371,10 @@ class AirflowAdapter(PipelineAdapter):
             dag = self._client.get_dag(dag_id)
         except AirflowNotFoundError:
             return None
+        operators = _operators(self._client.get_tasks(dag.dag_id))  # one GET: task ids and operator names
         return {"pipeline_id": dag.dag_id, "is_paused": dag.is_paused, "owners": dag.owners,
-                "has_import_errors": dag.has_import_errors, "task_ids": self.dag_task_ids(dag.dag_id)}
+                "has_import_errors": dag.has_import_errors, "task_ids": list(operators),
+                "task_operators": operators}
 
     def _later_runs_of_task(self, req: ReadRequest, failed_ti: AirflowTaskInstance
                             ) -> tuple[EvidenceItem | None, dict[str, Any] | None]:

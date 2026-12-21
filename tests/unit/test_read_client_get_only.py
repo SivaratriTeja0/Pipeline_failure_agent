@@ -101,6 +101,7 @@ def _call_every_public_method(client: AirflowReadClient) -> None:
     client.get_task_log("d", "r", "t", 1)
     client.list_dags(limit=5)
     client.list_task_runs_since("d", "t", since)
+    client.list_failed_task_instances_since(since)  # SPEC Z11.2: the poller's one cross-DAG read
     client.get_dag_source("d", file_token="Ii9vcHQvYWlyZmxvdy9kYWdzL2QucHki.sig")  # SPEC Part H
 
 
@@ -110,9 +111,10 @@ def test_every_public_method_issues_only_get():
     public = {n for n, _ in inspect.getmembers(AirflowReadClient, inspect.isfunction) if not n.startswith("_")}
     assert public == {"health", "version", "get_dag", "get_dag_details", "get_tasks", "get_dag_run", "list_dag_runs",
                       "list_task_instances", "get_task_instance", "list_mapped_task_instances",
+                      "list_failed_task_instances_since",
                       "list_pool_task_instances", "get_task_log", "list_dags", "list_task_runs_since",
                       "get_dag_source", "close"}
-    assert len(seen) == 16
+    assert len(seen) == 17
     assert {r.method for r in seen} == {"GET"}
 
 
