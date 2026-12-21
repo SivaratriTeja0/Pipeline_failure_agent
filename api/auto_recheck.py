@@ -83,3 +83,50 @@ class AutoRechecker:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=5)
+
+
+class WaitRechecker:
+    """SPEC Z4.1: every WAIT_RECHECK_MINUTES, the read-only re-check of each incident waiting for its cause to clear
+    (actor SYSTEM). It only reads the platform. A cleared cause leads to re-investigation, whose plan still needs a
+    person's approval; the end of the WAIT_RECHECK_FOR_HOURS window hands the incident to a person. It never approves,
+    executes or clears anything."""
+
+    def __init__(self, container: AppContainer, interval_minutes: float) -> None:
+        self._c = container
+        self._interval = interval_minutes * 60
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def sweep_once(self) -> list[dict[str, str]]:
+        outcomes: list[dict[str, str]] = []
+        for incident in self._c.store.list_incidents():
+            if incident.state is not IncidentState.AWAITING_CAUSE_CLEARED:
+                continue
+            try:
+                with self._c.lock:
+                    outcome = self._c.orchestrator_for_incident(incident.incident_id).auto_cause_recheck(
+                        incident.incident_id)
+            except Exception as exc:  # one unreadable incident must not stop the sweep
+                _log.warning("wait_recheck_failed", extra={"incident_id": incident.incident_id,
+                                                           "error": type(exc).__name__})
+                outcomes.append({"incident_id": incident.incident_id, "error": type(exc).__name__})
+                continue
+            outcomes.append({"incident_id": incident.incident_id, "verdict": outcome.check.verdict.value,
+                             "incident_state": outcome.incident_state.value})
+        return outcomes
+
+    def _run(self) -> None:
+        while not self._stop.wait(self._interval):
+            try:
+                self.sweep_once()
+            except Exception as exc:  # the sweeper must never take the API down
+                _log.error("wait_recheck_sweep_failed", extra={"error": type(exc).__name__})
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, name="wait-recheck", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5)

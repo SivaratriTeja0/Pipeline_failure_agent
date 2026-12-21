@@ -149,6 +149,8 @@ class AppContainer:
         self.env = e
         self.clock = clock
         self.lock = threading.RLock()  # serializes state-changing operations within this process
+        self.poller: Any = None  # SPEC Z11: set by the API lifespan when the background sweepers run
+        self.auto_registrar: Any = None
         customer = deployment_customer(settings)  # SPEC A8: checked before the database is opened or created
         self.db = Database(settings.database_url)
         self._check_deployment(customer)  # SPEC B6 and A8: nothing is written before both checks pass
@@ -232,7 +234,8 @@ class AppContainer:
         return HealingOrchestrator(
             adapter=adapter, provider=self.gated_provider, settings=self.settings, audit=self.audit, store=self.store,
             auth=self.auth, backend=backend, clock=self.clock, sleep=self._sleep, notifier=self.notifier,
-            report_sink=self.repo.save_report, card_sink=self.cards.save, ui_base_url=self.ui_base_url,
+            report_sink=self.repo.save_report, card_sink=self.cards.save, card_source=self.cards.latest,
+            ui_base_url=self.ui_base_url,
             write_access=write_access, llm_consent=self.llm_consent_refusal)
 
     def llm_consent_refusal(self, registration: PipelineRegistration) -> str | None:

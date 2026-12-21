@@ -29,7 +29,8 @@ TRANSITIONS: MappingProxyType[IncidentState, frozenset[IncidentState]] = Mapping
         S.DETECTED: frozenset({S.INVESTIGATING}),
         S.INVESTIGATING: frozenset({S.DIAGNOSED, S.ESCALATED}),
         S.DIAGNOSED: frozenset(
-            {S.PLAN_PROPOSED, S.NO_ACTION_REQUIRED, S.MANUAL_FIX_REQUIRED, S.BLOCKED, S.ESCALATED}
+            {S.PLAN_PROPOSED, S.NO_ACTION_REQUIRED, S.MANUAL_FIX_REQUIRED, S.BLOCKED, S.ESCALATED,
+             S.AWAITING_CAUSE_CLEARED}
         ),
         S.PLAN_PROPOSED: frozenset({S.AWAITING_APPROVAL, S.BLOCKED, S.CANCELLED}),
         # Back to PLAN_PROPOSED = the plan was edited; prior approvals are void.
@@ -57,6 +58,11 @@ TRANSITIONS: MappingProxyType[IncidentState, frozenset[IncidentState]] = Mapping
         S.NO_ACTION_REQUIRED: frozenset({S.RESOLVED, S.SUPERSEDED}),
         S.MANUAL_FIX_REQUIRED: frozenset({S.AWAITING_FIX_CONFIRMATION, S.RESOLVED, S.ESCALATED, S.SUPERSEDED}),
         S.AWAITING_FIX_CONFIRMATION: frozenset(
+            {S.RE_INVESTIGATING, S.MANUAL_FIX_REQUIRED, S.RESOLVED, S.ESCALATED, S.SUPERSEDED}
+        ),
+        # SPEC Z4.1: waiting never reaches approval or execution directly. Cause cleared -> a new investigation
+        # cycle (which may propose a plan that needs its own approval); the window ended -> a person decides.
+        S.AWAITING_CAUSE_CLEARED: frozenset(
             {S.RE_INVESTIGATING, S.MANUAL_FIX_REQUIRED, S.RESOLVED, S.ESCALATED, S.SUPERSEDED}
         ),
         S.RESOLVED: frozenset(),

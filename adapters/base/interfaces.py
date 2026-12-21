@@ -68,6 +68,23 @@ class PipelineAdapter(ABC):
         used by the optional poller. Default: polling not supported."""
         return []
 
+    def failed_tasks_since(self, since: datetime) -> list[dict[str, Any]] | None:
+        """SPEC Z11.2: failed task instances across every pipeline the read credentials can see that started at or
+        after ``since``, in one read: [{pipeline_id, execution_id, task_id, try_number, map_index}]. None = not
+        supported (the poller then reads per pipeline). Raises AdapterError."""
+        return None
+
+    def run_failure_payloads(self, pipeline_id: str, execution_id: str,
+                             tasks: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+        """SPEC Z11.2: one read of the run; ``normalize_failure`` payloads for ``tasks`` (from
+        ``failed_tasks_since``) when the run itself has failed, None while it has not. Raises AdapterError."""
+        return None
+
+    def task_operators(self, pipeline_id: str) -> dict[str, str | None]:
+        """SPEC Z11.3: each task's operator class name as the platform reports it (read-only), for suggested
+        onboarding answers only. Default: none known."""
+        return {}
+
     def failure_payload(self, pipeline_id: str, execution_id: str, task_id: str) -> dict[str, Any]:
         """A ``normalize_failure`` payload built from the platform's own records for one failed task
         (the Diagnose button; no pasted JSON). Default: not supported."""

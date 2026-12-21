@@ -200,6 +200,25 @@ def _triage_only(w: World) -> None:
     w.trigger()
 
 
+OVERLAPPING_RUN = "manual__2026-10-09T00:01:00+00:00"
+
+
+def _wait_until_overlap_finishes(w: World) -> None:
+    """SPEC Z4.1: the overlapping run is still active, so the incident waits; a re-check while it runs changes
+    nothing; once it has finished, a re-check finds the cause cleared, the run is diagnosed again and the rerun plan
+    is approved like any other."""
+    w.trigger()
+    w.clock.sleep(600)
+    w.orch.recheck(w.incident_id, w.principals["erin"])  # still running: still waiting, nothing runs
+    for run in w.state.dag_runs:
+        if run["dag_run_id"] == OVERLAPPING_RUN:
+            run.update(state="success", end_date=w.clock().isoformat())
+    w.clock.sleep(60)
+    w.orch.recheck(w.incident_id, w.principals["erin"])
+    if w.state_value() == "AWAITING_APPROVAL":
+        w.approve("alice")
+
+
 def _guided_fix_confirmed(w: World) -> None:
     """Phase 7: the engineer fixes the code, a test run succeeds, Re-check confirms, the rerun is approved."""
     w.trigger(payload={"exception": _TYPE_ERROR})
@@ -319,9 +338,13 @@ SCENARIOS: list[Scenario] = [
              world={"registration": APPEND_ONLY, "mutate": _replace_log(
                  "target_write=none_confirmed failure_stage=pre_write",
                  "target_write=partial_confirmed failure_stage=mid_write")}),
-    Scenario("S12a", "12", "Concurrent execution still active -> BLOCKED",
-             Expected("CONCURRENCY", "BLOCKED", "BLOCKED", 0), _triage_only,
+    Scenario("S12a", "12", "Concurrent execution still active -> BLOCKED, waiting for it to finish (nothing runs)",
+             Expected("CONCURRENCY", "BLOCKED", "AWAITING_CAUSE_CLEARED", 0), _triage_only,
              world={"mutate": _overlapping_run(finished=False)},
+             mock_script=_concluded("CONCURRENCY", "overlapping_run")),
+    Scenario("S12c", "Z4.1", "Overlapping run still active -> waits -> it finishes -> re-check -> approved -> RESOLVED",
+             Expected("CONCURRENCY", "BLOCKED", "RESOLVED", 1),
+             _wait_until_overlap_finishes, world={"mutate": _overlapping_run(finished=False)},
              mock_script=_concluded("CONCURRENCY", "overlapping_run")),
     Scenario("S12b", "12", "Concurrent execution finished -> AUTOMATABLE -> RESOLVED",
              Expected("CONCURRENCY", "AUTOMATABLE", "RESOLVED", 1, "SAFE"), _hero_resolve,

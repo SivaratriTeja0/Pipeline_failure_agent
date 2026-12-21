@@ -557,6 +557,11 @@ After a LIVE dispatch the verifier polls with the read client every `VERIFY_POLL
 - **VERIFIED** → RESOLVED.
 - **RECOVERY_FAILED** → a new investigation cycle with its own 5-call budget. The new failed attempt becomes the event. The failed remediation is context, not evidence of cause, and earlier evidence is labeled HISTORICAL. After `MAX_HEALING_CYCLES` (default 2) the incident is **ESCALATED** with the full trail. If no new evidence shows the cause cleared again, the identical action is not proposed again.
 - **Manual-fix loop.** For MANUAL_FIX_REQUIRED, the engineer fixes the cause and calls `POST /incidents/{id}/fix-applied` with a note. This is recorded as user-provided evidence of MEDIUM reliability: an attestation, not proof. The agent re-collects fresh evidence and may propose a rerun plan, at MEDIUM remediation confidence at most, which then goes through the full approval path.
+- **Waiting for the cause to clear (SPEC Z4.1).** A rerun held back only by a cause that may still clear waits in `AWAITING_CAUSE_CLEARED` instead of going straight to a person: an overlapping run still active, an upstream task not yet succeeded, or a temporary network, infrastructure or throttling failure with no evidence yet that it cleared. Its remediation class is unchanged and no plan exists while it waits.
+  - **Re-checks are read-only:** the same run-history, run-state and upstream reads as the diagnosis, every `WAIT_RECHECK_MINUTES` (default 10; `0` = only when an ENGINEER or ADMIN clicks Re-check). Each is audited as `CAUSE_RECHECK_COMPLETED`.
+  - **Cause cleared:** the run is diagnosed again (a new investigation cycle). Any rerun it proposes needs its own approval, exactly as at a first diagnosis. Waiting never approves or runs anything.
+  - **Not cleared within `WAIT_RECHECK_FOR_HOURS`** (default 24, counted from when it first started waiting, never extended), **or the run changed outside the agent:** the incident becomes MANUAL_FIX_REQUIRED, its Solution card is rewritten by code to say so, and a notice is sent. An unreadable run concludes nothing.
+  - Scenarios S12a (still waiting, nothing runs) and S12c (waits, the overlapping run finishes, re-check, approved, RESOLVED) show it against FAKE AIRFLOW (DEMO).
 
 ## Kill switches and modes
 
@@ -1118,7 +1123,7 @@ Every demo runs in **DEMO MODE**: FAKE AIRFLOW (DEMO) in-process, the MOCK LLM, 
 | `python -m demo.scenarios.run_triage [hero_transient_network\|cascade_upstream_failed\|transient_recovered\|schema_drift]` | A triage report with its evidence trail and audit trail |
 | `python -m demo.scenarios.run_healing` | The hero in **DRY_RUN**: approved, "would have cleared 2 task instance(s)", **zero** mutating requests to Airflow |
 | `python -m demo.scenarios.run_healing --live` | The hero in **LIVE mode against the in-process fake only**: dry-run listing, one clear, verification, RESOLVED |
-| `python -m demo.scenarios.run_all [S01 …]` | All 29 scenarios (Part R + guided fix) with what happened in each |
+| `python -m demo.scenarios.run_all [S01 …]` | All 30 scenarios (Part R + guided fix) with what happened in each |
 | `python -m demo.scenarios.run_guided_fix [--live]` | The five guided-fix scenarios through the HTTP API (see [Guided fix for Ravi](#guided-fix-for-ravi)) |
 | `docker compose up --build` | API and UI in DEMO MODE on 127.0.0.1:8000 and 127.0.0.1:8501 (MOCK LLM, DRY_RUN; `.env` is not read) |
 
@@ -1198,7 +1203,7 @@ python -m api.cli export-labelled --out labelled.jsonl   # one JSON line per rev
 
 Each line holds the agent's prediction (category, confidence, root cause, class, rerun safety), the engineer's label and actual root cause, and an evidence summary (category, signal, description, reliability; no raw log values).
 
-Latest MOCK run: 29/29 scenarios as expected, all four "must be 0" counts at 0, and remediation-class accuracy 1.0. Root-cause accuracy is 0.97 and recovery rate 0.73: three dispatches are designed to fail (S06 twice, S07b). Solution-card scenarios also check the card's fix type, that every step cites evidence, that no text asks for a secret, and whether a suggested change is shown or withheld.
+Latest MOCK run: 30/30 scenarios as expected, all four "must be 0" counts at 0, and remediation-class accuracy 1.0. Root-cause accuracy is 0.97 and recovery rate 0.75: three dispatches are designed to fail (S06 twice, S07b). Solution-card scenarios also check the card's fix type, that every step cites evidence, that no text asks for a secret, and whether a suggested change is shown or withheld.
 
 ## Installation
 
@@ -1301,8 +1306,11 @@ All variables are listed in `.env.example` with safe defaults.
 | `NOTIFY_SLACK_WEBHOOK_URL`, `NOTIFY_SMTP_*`, `NOTIFY_EMAIL_FROM/TO` | (empty) | Extra notification channels; console is always on |
 | `UI_BASE_URL`, `TRIAGE_API_URL` | `http://localhost:8501`, `http://localhost:8000` | Notification links and the UI's API location |
 | `FAKE_AIRFLOW_SCENARIO` | `hero_transient_network` | DEMO MODE fake Airflow scenario |
-| `POLLER_ENABLED`, `POLL_INTERVAL_SECONDS` | `false`, `60` | Optional read-only failure poller |
+| `POLLER_ENABLED`, `POLL_INTERVAL_SECONDS` | `true`, `60` | Read-only failure poller (SPEC Z11.2) |
+| `POLL_LOOKBACK_HOURS`, `POLL_MAX_NEW_RUNS` | `24`, `20` | Failed tasks looked at, and failed runs read per connection per check |
+| `AUTO_REGISTER_PIPELINES`, `AUTO_REGISTER_MINUTES` | `true`, `60` | Register every DAG a connection can see, every answer "Don't know", healing off (SPEC Z11.1); `0` minutes = only when a connection is saved |
 | `RECHECK_AUTO_MINUTES`, `RECHECK_AUTO_FOR_MINUTES` | off, `1440` | Optional read-only automatic Re-check of attested fixes, every N minutes for at most this long after the attestation; never executes anything |
+| `WAIT_RECHECK_MINUTES`, `WAIT_RECHECK_FOR_HOURS` | `10`, `24` | Waiting for the cause to clear (SPEC Z4.1): a rerun held back only by an overlapping run, an upstream task or a temporary problem waits in `AWAITING_CAUSE_CLEARED`, re-checked read-only every N minutes (`0` = only when someone clicks Re-check) for at most this many hours from when it first started waiting. Cleared: diagnosed again, and any plan needs its own approval. Not cleared in time: back to a person. Never executes anything |
 
 ## Running locally
 
@@ -1332,6 +1340,11 @@ The plain URL `http://fake-airflow` (no port) is the API's built-in in-process f
 **DEMO CLOCK.** With the in-process fake Airflow, the API runs on a labeled DEMO CLOCK so the fixture timestamps line up. It starts at the demo scenario's "now" and advances in real time.
 
 **Airflow failure callback.** `demo/airflow_callback/on_failure_callback.py` is a documented `on_failure_callback` that sends signed webhooks. Add it to your DAGs yourself; it is never installed automatically.
+
+**Automatic registration and continuous monitoring (SPEC Z11).** Both are on by default and only read Airflow.
+- *Registration.* Right after a connection is saved, and every `AUTO_REGISTER_MINUTES`, every DAG its read account can see that is not registered yet is registered: every task answer "Don't know", healing off, no allowed actions, no approvers. Such a pipeline is diagnosed and guided, never healed, until someone answers the four questions on Connect Airflow and an admin sets healing up. An existing registration is never changed, a DAG registered from another connection is skipped, and nothing is unregistered. Each registration is audited as SYSTEM; no notice is sent.
+- *Monitoring.* Every `POLL_INTERVAL_SECONDS`, per connection, one GET lists failed task instances across all DAGs started in the last `POLL_LOOKBACK_HOURS`; each new failed run of a registered pipeline is read once (at most `POLL_MAX_NEW_RUNS` per check) and, when the run has failed, diagnosed exactly as a webhook would. A run still running is read again at the next check. Incident deduplication makes a repeated sighting a no-op. Overview and `GET /monitoring` show the last check per connection.
+- *Suggested answers.* Connect Airflow pre-fills "Writes nothing", "Safe to run twice: yes" and "Remembers nothing" for sensors, SQL check operators and `EmptyOperator`, with the reason. Nothing else is suggested, "Two runs at once?" never is, and a saved answer is always shown instead. A suggestion counts only when a person saves the answers; the audit records which saved answers had been suggested.
 
 ### Using PostgreSQL instead of SQLite
 

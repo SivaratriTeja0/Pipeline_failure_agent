@@ -16,7 +16,8 @@ Role checks happen here and again inside the healing services (defence in depth)
   POST /airflow-connections, /test, onboarding  ENGINEER or ADMIN; write credentials: HUMAN ADMIN only
   PUT /airflow-connections/{id}/read-credentials  ENGINEER or ADMIN (new credential version; blocks open plans)
   PUT / DELETE /airflow-connections/{id}/write-credentials  HUMAN ADMIN (new credential version; blocks open plans)
-  POST /incidents/{id}/recheck           HUMAN ENGINEER or ADMIN (read-only re-check of an attested fix)
+  POST /incidents/{id}/recheck           HUMAN ENGINEER or ADMIN (read-only re-check of an attested fix, or of a
+                                        cause an incident is waiting on, SPEC Z4.1)
   POST /remediation/{id}/request-approval  any HUMAN (notifies approvers; changes nothing)
   POST /pipelines/{id}/healing-setup-request  HUMAN ENGINEER or ADMIN (one notice, rate-limited; changes nothing)
   /principals (list, create, roles, disable, enable, reset-password)  HUMAN ADMIN (SPEC Part O; nothing deletes)
@@ -43,7 +44,7 @@ from adapters.base.interfaces import AdapterError
 from adapters.generic.adapter import GenericAdapter, ManualEvidence
 from adapters.airflow.ui_links import airflow_ui_links
 from api.auto_recheck import auto_recheck_settings
-from api.connections import ConnectionRequestError, RateLimiter
+from api.connections import ConnectionRequestError, RateLimiter, task_defaults
 from api.container import FAKE_AIRFLOW_LABEL, AppContainer
 from api.metrics import CONTENT_TYPE, render_metrics
 from api.webhooks import SIGNATURE_HEADER, verify_webhook
@@ -248,11 +249,19 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
             for orchestrator in container.all_orchestrators():
                 orchestrator.startup()  # reconcile QUEUED / RUNNING / UNCERTAIN plans; never re-dispatch
         poller = None
-        if start_background and container.env.get("POLLER_ENABLED", "").lower() == "true":
+        if start_background and container.settings.poller_enabled:  # SPEC Z11.2: on by default, read-only
             from api.poller import FailurePoller
 
-            poller = FailurePoller(container, interval=float(container.env.get("POLL_INTERVAL_SECONDS") or 60))
+            poller = FailurePoller(container, interval=float(container.settings.poll_interval_seconds))
+            container.poller = poller
             poller.start()
+        registrar = None
+        if start_background and container.settings.auto_register_pipelines:  # SPEC Z11.1: healing stays off
+            from api.auto_register import AutoRegistrar
+
+            registrar = AutoRegistrar(container, container.settings.auto_register_minutes)
+            container.auto_registrar = registrar
+            registrar.start()
         rechecker = None
         auto = auto_recheck_settings(container.env) if start_background else None
         if auto is not None:  # optional, default off: read-only re-checks of attested fixes
@@ -260,9 +269,21 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
 
             rechecker = AutoRechecker(container, *auto)
             rechecker.start()
+        waiter = None
+        if start_background and container.settings.wait_recheck_minutes > 0:  # SPEC Z4.1: read-only re-checks
+            from api.auto_recheck import WaitRechecker
+
+            waiter = WaitRechecker(container, container.settings.wait_recheck_minutes)
+            waiter.start()
         yield
+        if waiter is not None:
+            waiter.stop()
         if poller is not None:
             poller.stop()
+            container.poller = None
+        if registrar is not None:
+            registrar.stop()
+            container.auto_registrar = None
         if rechecker is not None:
             rechecker.stop()
 
@@ -1316,7 +1337,22 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
             view, check = c.connections.create(name=body.name, base_url=body.base_url, api_version=body.api_version,
                                                environment=body.environment, credentials=creds, principal=principal,
                                                web_url=body.web_url)
+        if c.auto_registrar is not None:  # SPEC Z11.1: register its DAGs (answers unknown, healing off), in the background
+            c.auto_registrar.request(view.connection_id)
         return {**view.model_dump(mode="json"), "read_check": check}
+
+    @app.get("/monitoring")
+    def monitoring(principal: Principal = reader) -> dict[str, Any]:
+        """SPEC Z11.2: whether the read-only poller and automatic registration run, and each connection's last sweep
+        (counts and a fixed-text reason only). Changes nothing."""
+        s = c.settings
+        poller = c.poller
+        return {"poller": {"enabled": s.poller_enabled, "running": poller is not None,
+                           "interval_seconds": s.poll_interval_seconds, "lookback_hours": s.poll_lookback_hours,
+                           "max_new_runs": s.poll_max_new_runs,
+                           "connections": dict(poller.status) if poller is not None else {}},
+                "auto_register": {"enabled": s.auto_register_pipelines, "running": c.auto_registrar is not None,
+                                  "interval_minutes": s.auto_register_minutes}}
 
     @app.put("/airflow-connections/{connection_id}/web-url")
     def set_web_url(connection_id: str, body: WebUrlRequest, principal: Principal = human_admin) -> dict[str, Any]:
@@ -1417,7 +1453,23 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                                             answers=body.answers, pipeline_name=body.pipeline_name)
         except (OnboardingError, ValidationError) as exc:
             raise HTTPException(422, str(exc)) from exc
+        try:  # SPEC Z11.3: which saved answers had been suggested, computed here (never taken from the body)
+            operators = c.connections.runtime(connection_id).adapter.task_operators(body.pipeline_id)
+        except AdapterError:
+            operators = {}
+        with c.lock:  # the automatic registration saves under the same lock (SPEC Z11.1)
+            return _save_onboarding(connection_id, body, reg, operators, principal)
+
+    def _save_onboarding(connection_id: str, body: OnboardRequest, reg: Any, operators: dict[str, str | None],
+                         principal: Principal) -> dict[str, Any]:
         existing = c.repo.get_pipeline(body.pipeline_id)
+        suggested_saved = {}
+        for task in task_defaults(existing if existing is not None and existing.connection_id == connection_id
+                                  else None, {t: operators.get(t) for t in body.answers}):
+            chosen = body.answers[task["task_id"]].model_dump()
+            fields = [f for f in task["suggested"] if chosen[f] == task["answers"][f]]
+            if fields:
+                suggested_saved[task["task_id"]] = fields
         if existing is not None and existing.connection_id and existing.connection_id != connection_id:
             # SPEC A8: a pipeline belongs to the connection it was imported from; another Airflow with the same
             # DAG id (staging and production often share them) never takes it over
@@ -1435,7 +1487,8 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                        event_type=AuditEventType.PIPELINE_REGISTERED,
                        payload={"healing_enabled": False, "connection_id": connection_id, "onboarding": True,
                                 "unknown_answers": sorted(t for t, a in body.answers.items()
-                                                          if "dont_know" in a.model_dump().values())})
+                                                          if "dont_know" in a.model_dump().values()),
+                                "answers_matching_suggestion": suggested_saved})
         return {"pipeline_id": reg.pipeline_id, "healing_enabled": False, "connection_id": connection_id,
                 "registration": reg.model_dump(mode="json")}
 

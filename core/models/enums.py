@@ -323,6 +323,8 @@ class IncidentState(str, Enum):
     NO_ACTION_REQUIRED = "NO_ACTION_REQUIRED"
     MANUAL_FIX_REQUIRED = "MANUAL_FIX_REQUIRED"
     AWAITING_FIX_CONFIRMATION = "AWAITING_FIX_CONFIRMATION"
+    # SPEC Z4.1: a rerun is waiting for evidence that its cause cleared (read-only re-checks; nothing runs)
+    AWAITING_CAUSE_CLEARED = "AWAITING_CAUSE_CLEARED"
     SUPERSEDED = "SUPERSEDED"  # replaced by a newer incident for the same failed run (Part N); terminal
 
 
@@ -419,3 +421,4 @@ class AuditEventType(str, Enum):
     SOLUTION_CARD_SUPPRESSED_CODE = "SOLUTION_CARD_SUPPRESSED_CODE"
     FIX_APPLIED_ATTESTED = "FIX_APPLIED_ATTESTED"
     RECHECK_COMPLETED = "RECHECK_COMPLETED"
+    CAUSE_RECHECK_COMPLETED = "CAUSE_RECHECK_COMPLETED"  # SPEC Z4.1: a read-only re-check while waiting

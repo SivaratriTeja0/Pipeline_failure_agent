@@ -66,6 +66,7 @@ from core.remediation.plan_builder import build_plan
 from core.remediation.selector import RunSnapshot, SelectionResult, select_action
 from core.remediation.solution_card import HEALING_NOT_SET_UP
 from core.remediation.state_machine import IncidentStateMachine
+from core.remediation.waiting import waiting_for
 from core.safety.check_declaration import CheckTaskDeclaration, check_check_declaration, declared_check_line
 from core.safety.declaration import IdempotencyDeclaration, check_declaration
 from core.safety.facts import extract_safety_facts
@@ -626,8 +627,19 @@ class TriageAgent:
             RemediationClass.MANUAL_FIX_REQUIRED: IncidentState.MANUAL_FIX_REQUIRED,
             RemediationClass.BLOCKED: IncidentState.BLOCKED,
         }[classification.remediation_class]
-        sm.transition(final_state, reason=classification.reason,
-                      remediation_id=plan.remediation_id if plan else None)
+        # SPEC Z4.1: a rerun held back only by a cause that may still clear waits (read-only re-checks) instead of
+        # going straight to a person. The class is unchanged; no plan exists while waiting, and nothing runs.
+        waiting = None if plan is not None else waiting_for(
+            category=category, subcategory=subcategory, rule=classification.rule, fix_attested=fix_attested,
+            plan_possible=bool(self._actions) and selection is not None and selection.selected
+            and _ACTION_CAPABILITY[selection.action_type] in self._actions)
+        reason = classification.reason
+        if waiting is not None:
+            final_state = IncidentState.AWAITING_CAUSE_CLEARED
+            reason = f"{classification.reason}; waiting for {waiting}"
+            limitations.append(f"waiting: no plan yet; read-only re-checks wait for {waiting} (nothing runs while "
+                               "waiting, and any plan needs approval)")
+        sm.transition(final_state, reason=reason, remediation_id=plan.remediation_id if plan else None)
 
         # ---------------------------------------------------------- report
         if pipeline.report.injection_evidence_ids:

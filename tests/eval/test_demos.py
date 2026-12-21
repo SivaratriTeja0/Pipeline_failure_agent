@@ -37,7 +37,7 @@ def test_hero_healing_demo_runs_in_dry_run_and_live_against_the_fake():
 
 def test_all_scenarios_demo_runs():
     out = run("demo.scenarios.run_all")
-    assert "29/29 scenarios behaved as expected." in out and "MOCK CAVEAT" in out
+    assert "30/30 scenarios behaved as expected." in out and "MOCK CAVEAT" in out
 
 
 def test_evaluator_cli_runs_in_mock_mode():

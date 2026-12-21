@@ -117,6 +117,17 @@ class Settings(BaseModel):
     idempotency_declaration_days: int = Field(default=90, ge=1)  # SPEC F1: owner declarations expire after this
     check_declaration_days: int = Field(default=90, ge=1)  # SPEC L9a: declared check tasks expire after this
     retention_days: int = Field(default=180, ge=0)  # SPEC Part X: closed incidents' text kept this long; 0 = never
+    # SPEC Z4.1: read-only re-checks while a rerun waits for its cause to clear (0 = no automatic sweep), and how long
+    # an incident may wait before a person is asked to decide
+    wait_recheck_minutes: int = Field(default=10, ge=0)
+    wait_recheck_for_hours: int = Field(default=24, ge=1)
+    # SPEC Z11: automatic registration (every answer unknown, healing off) and the read-only failure poller
+    auto_register_pipelines: bool = True
+    auto_register_minutes: int = Field(default=60, ge=0)
+    poller_enabled: bool = True
+    poll_interval_seconds: int = Field(default=60, ge=1)
+    poll_lookback_hours: int = Field(default=24, ge=1)
+    poll_max_new_runs: int = Field(default=20, ge=1)
     send_code_excerpt_to_llm: bool = False  # SPEC Part H: the DAG-file excerpt reaches the model only when true
     session_ttl_minutes: int = Field(default=480, ge=1)  # password sign-in sessions
     high_risk_approvals: int = Field(default=2, ge=2)
@@ -195,6 +206,14 @@ class Settings(BaseModel):
                                               "IDEMPOTENCY_DECLARATION_DAYS"),
             check_declaration_days=_int(e.get("CHECK_DECLARATION_DAYS"), 90, "CHECK_DECLARATION_DAYS"),
             retention_days=_non_negative_int(e.get("RETENTION_DAYS"), 180, "RETENTION_DAYS"),
+            wait_recheck_minutes=_non_negative_int(e.get("WAIT_RECHECK_MINUTES"), 10, "WAIT_RECHECK_MINUTES"),
+            wait_recheck_for_hours=_positive_int(e.get("WAIT_RECHECK_FOR_HOURS"), "WAIT_RECHECK_FOR_HOURS") or 24,
+            auto_register_pipelines=_bool(e.get("AUTO_REGISTER_PIPELINES"), True),
+            auto_register_minutes=_non_negative_int(e.get("AUTO_REGISTER_MINUTES"), 60, "AUTO_REGISTER_MINUTES"),
+            poller_enabled=_bool(e.get("POLLER_ENABLED"), True),
+            poll_interval_seconds=_positive_int(e.get("POLL_INTERVAL_SECONDS"), "POLL_INTERVAL_SECONDS") or 60,
+            poll_lookback_hours=_positive_int(e.get("POLL_LOOKBACK_HOURS"), "POLL_LOOKBACK_HOURS") or 24,
+            poll_max_new_runs=_positive_int(e.get("POLL_MAX_NEW_RUNS"), "POLL_MAX_NEW_RUNS") or 20,
             send_code_excerpt_to_llm=_bool(e.get("SEND_CODE_EXCERPT_TO_LLM"), False),
             session_ttl_minutes=_int(e.get("SESSION_TTL_MINUTES"), 480, "SESSION_TTL_MINUTES"),
             high_risk_approvals=_int(e.get("HIGH_RISK_APPROVALS"), 2, "HIGH_RISK_APPROVALS"),

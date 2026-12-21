@@ -91,6 +91,22 @@ def limits_view(s: Settings, env: dict[str, str], login: PasswordLogin | None) -
              f"{s.max_evidence_bytes} bytes per evidence item, {s.max_llm_input_tokens} input tokens",
              "what is read and what an AI model may receive", "cut to the error region; the original stays in Airflow",
              "each investigation"),
+        _row("waiting_for_cause", "Waiting for a cause to clear",
+             (f"re-checked every {s.wait_recheck_minutes} minutes" if s.wait_recheck_minutes
+              else "re-checked only when someone clicks Re-check") + f", for up to {s.wait_recheck_for_hours} hours",
+             "how long a rerun held back by an overlapping run, an upstream task or a temporary problem waits "
+             "(read-only re-checks; nothing runs)", "the incident comes back to a person (MANUAL_FIX_REQUIRED)",
+             DATABASE),
+        _row("failure_poller", "Watching for failures",
+             (f"every {s.poll_interval_seconds} s, failed tasks of the last {s.poll_lookback_hours} hours, at most "
+              f"{s.poll_max_new_runs} new failed runs read per connection per check") if s.poller_enabled else "off",
+             "how often the agent reads Airflow for failed runs (one read per connection, then one per new failed "
+             "run; read-only)", "further failed runs are read at the next check", MEMORY),
+        _row("auto_register", "Registering new DAGs",
+             (f"every {s.auto_register_minutes} minutes and when a connection is saved" if s.auto_register_minutes
+              else "only when a connection is saved") if s.auto_register_pipelines else "off",
+             "how often DAGs a connection can see are registered (every answer unknown, healing off)",
+             "a DAG appears at the next check", DATABASE),
     ]
     if login is not None:
         rows.insert(8, _row("password_lockout", "Wrong passwords before a lock", f"{login.max_failures} in a row, "

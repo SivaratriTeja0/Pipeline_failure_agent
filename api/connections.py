@@ -52,6 +52,7 @@ from core.logging_setup import get_logger
 from core.models.auth import Principal
 from core.models.enums import ApprovalStatus, AuditEventType, ExecutionMode, ExecutionStatus, IncidentState
 from core.models.guided import AirflowConnectionView
+from core.onboarding import answer_defaults, answers_from_policy
 from core.remediation.outcome import ended_by_dry_run_only
 from database.repository import ConnectionRepository, StoredConnection
 from security.credential_refs import CredentialPurpose
@@ -69,6 +70,24 @@ FAKE_BASE_URL = "http://fake-airflow"
 DAG_LIST_CAP = 1000
 DAG_CACHE_TTL = timedelta(seconds=60)
 SUPPORTED_VERSIONS = ("v1", "v2")  # v1: Airflow 2.x (basic auth or token); v2: Airflow 3.x (token only)
+
+
+def task_defaults(reg: Any, operators: dict[str, str | None]) -> list[dict[str, Any]]:
+    """SPEC Z11.3: what the import form shows per task. A saved answer always wins; a suggestion from the fixed
+    operator table fills only a field whose saved answer is "Don't know". A task whose saved policy the four
+    questions cannot express (set on Register Pipeline) gets no suggestion and is marked custom."""
+    out = []
+    for task_id, operator in operators.items():
+        policy = reg.task_policies.get(task_id) if reg is not None else None
+        saved = answers_from_policy(policy) if policy is not None else None
+        if policy is not None and saved is None:
+            out.append({"task_id": task_id, "operator": operator, "answers": None, "suggested": [], "reason": None,
+                        "custom_policy": True})
+            continue
+        answers, fields, reason = answer_defaults(saved, operator)
+        out.append({"task_id": task_id, "operator": operator, "answers": answers, "suggested": fields,
+                    "reason": reason, "custom_policy": False})
+    return out
 
 
 class ConnectionRequestError(ValueError):
@@ -752,12 +771,13 @@ class ConnectionManager:
             with self._dag_cache_lock:
                 tasks = self._dag_cache.get(key + (dag["pipeline_id"],))
             if tasks is None or now - tasks[0] >= DAG_CACHE_TTL:
-                tasks = (now, adapter.dag_task_ids(dag["pipeline_id"]))
+                tasks = (now, adapter.task_operators(dag["pipeline_id"]))  # one GET: task ids and operator names
                 with self._dag_cache_lock:
                     self._dag_cache[key + (dag["pipeline_id"],)] = tasks
             reg = registered.get(dag["pipeline_id"])
-            out.append({**dag, "task_ids": tasks[1],
-                        "registered": reg is not None and reg.connection_id == connection_id,
+            mine = reg is not None and reg.connection_id == connection_id
+            out.append({**dag, "task_ids": list(tasks[1]), "tasks": task_defaults(reg if mine else None, tasks[1]),
+                        "registered": mine,
                         "registered_elsewhere": reg is not None and reg.connection_id != connection_id})
         return {"dags": out, "total": len(summaries), "skipped": skipped, "truncated": truncated,
                 "limit": limit, "offset": offset}
