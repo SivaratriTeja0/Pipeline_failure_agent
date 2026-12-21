@@ -1,5 +1,5 @@
 """A-01: an older API process (e.g. Phase 6 code still running) is recognised and explained, instead of the
-bare "API refused (404): Not Found" that Connect Airflow and Failed Runs used to show."""
+bare "API refused (404): Not Found" that Connect a platform and Failed Runs used to show."""
 
 import sys
 from pathlib import Path

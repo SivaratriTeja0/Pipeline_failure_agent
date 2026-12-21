@@ -1,4 +1,4 @@
-"""Connect Airflow: replace a connection's read credentials (SPEC B4, PUT /airflow-connections/{id}/read-credentials).
+"""Connect a platform: replace a connection's read credentials (SPEC B4, PUT /airflow-connections/{id}/read-credentials).
 
 From Stage 1 on the owner's own Airflow 3.3.2 (2026-11-09): the API allowed it but the page had no form, so a token
 that expired (Airflow 3 tokens last 24 hours) or could no longer be decrypted meant deleting the connection, which
@@ -52,7 +52,7 @@ def test_an_engineer_replaces_read_credentials_and_keeps_the_connection(server, 
     url, conn_id = server
     before = httpx.get(f"{url}/airflow-connections", headers=ENGINEER).json()
     version = next(c for c in before if c["connection_id"] == conn_id)["credential_version"]
-    at = app_for(url, "Connect Airflow")  # an ENGINEER, not an admin
+    at = app_for(url, "Connect a platform")  # an ENGINEER, not an admin
     assert at.selectbox(key="read-conn").value == conn_id
     fields = {ti.label: ti for ti in at.text_input if (ti.key or "").startswith("replace-read-")}
     fields["New username"].set_value("env:UI_TEST_AIRFLOW_USERNAME")
@@ -71,7 +71,7 @@ def test_an_engineer_replaces_read_credentials_and_keeps_the_connection(server, 
 
 def test_choosing_token_shows_only_the_token_field(server, puts):
     url, conn_id = server
-    at = app_for(url, "Connect Airflow")
+    at = app_for(url, "Connect a platform")
     access = at.radio(key="replace-read-mode")
     assert access.form_id == ""  # outside the form, so the fields change at once
     access.set_value("Token").run()

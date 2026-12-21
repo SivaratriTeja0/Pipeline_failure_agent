@@ -1,4 +1,4 @@
-"""Connect Airflow, from Stage 1 on the owner's own Airflow 3.3.2 (2026-11-09).
+"""Connect a platform, from Stage 1 on the owner's own Airflow 3.3.2 (2026-11-09).
 
 1. A connection whose DAG list fails (its stored token could no longer be decrypted, so the API answered 503) stopped
    the whole page at the Import card: an admin no longer saw write access, AI use, the web address or Delete, the card
@@ -56,7 +56,7 @@ def _text(at) -> str:
 
 def test_a_failing_dag_list_ends_only_the_import_card(server, first_dag_list_fails):
     url, ids = server
-    at = app_for(url, "Connect Airflow", principal="demo-admin")
+    at = app_for(url, "Connect a platform", principal="demo-admin")
     assert at.selectbox(key="import-conn").value == ids[0]  # the failing one is picked by default
     assert any("503" in e.value for e in at.error)
     page = _text(at)
@@ -67,7 +67,7 @@ def test_a_failing_dag_list_ends_only_the_import_card(server, first_dag_list_fai
 
 def test_every_connection_picker_shows_the_connection_id(server):
     url, ids = server
-    at = app_for(url, "Connect Airflow", principal="demo-admin")
+    at = app_for(url, "Connect a platform", principal="demo-admin")
     for key in ("import-conn", "write-conn", "ai-conn", "delete-conn-pick"):
         options = at.selectbox(key=key).options
         assert len(set(options)) == len(options) == 2, (key, options)  # never two identical labels

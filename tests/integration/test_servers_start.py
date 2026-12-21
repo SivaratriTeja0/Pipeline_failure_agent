@@ -54,9 +54,9 @@ def demo_env(tmp: Path, **extra: str) -> dict[str, str]:
     return env
 
 
-# Placeholder credentials for Connect Airflow against the built-in FAKE AIRFLOW (DEMO); not secrets.
+# Placeholder credentials for Connect a platform against the built-in FAKE AIRFLOW (DEMO); not secrets.
 UI_AIRFLOW_ENV = {"UI_TEST_AIRFLOW_USERNAME": "ui-reader", "UI_TEST_AIRFLOW_PASSWORD": "ui-only-not-a-secret",
-                  # SPEC B4: the two names Connect Airflow references, listed for read
+                  # SPEC B4: the two names Connect a platform references, listed for read
                   "CREDENTIAL_ENV_READ_NAMES": "UI_TEST_AIRFLOW_USERNAME,UI_TEST_AIRFLOW_PASSWORD"}
 
 
@@ -201,7 +201,7 @@ def test_incident_details_shows_trio_class_and_remediation_panel(api_server):
 
 def test_connect_airflow_and_failed_runs_pages_render(api_server):
     url, _ = api_server
-    at = app_for(url, "Connect Airflow")
+    at = app_for(url, "Connect a platform")
     assert not at.exception
     assert any(b.label == "Connect" for b in at.button) and "Add a connection" in " ".join(m.value for m in at.markdown)
     labels = [ti.label for ti in at.text_input]
@@ -215,7 +215,7 @@ def test_a_new_connection_is_listed_right_after_connect(api_server):
     form handles its submit). Now a successful Connect redraws the page and keeps the success message."""
     url, _ = api_server
     count = len(httpx.get(f"{url}/airflow-connections", headers={"X-Demo-Principal": "demo-engineer"}).json())
-    at = app_for(url, "Connect Airflow")
+    at = app_for(url, "Connect a platform")
     fields = {ti.label: ti for ti in at.text_input}
     fields["Name"].set_value("UI list test")
     fields["Airflow URL"].set_value("http://fake-airflow")

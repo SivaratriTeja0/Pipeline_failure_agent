@@ -1,4 +1,4 @@
-"""Connect Airflow in the UI: the Airflow version is detected by the API and asked for only when detection failed.
+"""Connect a platform in the UI: the Airflow version is detected by the API and asked for only when detection failed.
 
 DEMO MODE / FAKE AIRFLOW (DEMO) / DRY_RUN / MOCK. The FAKE AIRFLOW serves REST API v1 only, so it is detected as
 Airflow 2. After a ``version_unknown`` refusal (simulated here through the page's own session flag, since the FAKE
@@ -49,7 +49,7 @@ def fill(at, name):
 
 
 def test_the_version_is_not_asked_for_and_is_detected(server, bodies):
-    at = app_for(server, "Connect Airflow")
+    at = app_for(server, "Connect a platform")
     assert not [r for r in at.radio if r.label == "Airflow version"]
     fill(at, "Detected")
     next(b for b in at.button if b.label == "Connect").click()
@@ -62,7 +62,7 @@ def test_the_version_is_not_asked_for_and_is_detected(server, bodies):
 
 
 def test_after_detection_failed_the_form_asks_and_sends_the_choice(server, bodies):
-    at = app_for(server, "Connect Airflow")
+    at = app_for(server, "Connect a platform")
     at.session_state["connect_choose_version"] = True
     at.session_state["connect_version_note"] = "could not tell whether this is Airflow 2 or Airflow 3: choose one"
     at.run()
@@ -94,7 +94,7 @@ def test_the_import_card_pages_the_dag_list_and_refresh_reads_airflow_again(serv
             "name": "Pager", "base_url": "http://fake-airflow", "environment": "development",
             "username": "env:UI_TEST_AIRFLOW_USERNAME", "password": "env:UI_TEST_AIRFLOW_PASSWORD"}).status_code == 201
     monkeypatch.setattr(httpx.Client, "send", record)
-    at = app_for(server, "Connect Airflow")
+    at = app_for(server, "Connect a platform")
     assert not at.exception, [e.value for e in at.exception]
     assert any(c.value.startswith("DAGs 1–") for c in at.caption)
     assert next(b for b in at.button if b.label == "Next").disabled is True  # the fake has fewer than 20 DAGs
@@ -109,7 +109,7 @@ def test_the_import_card_pages_the_dag_list_and_refresh_reads_airflow_again(serv
 def test_choosing_token_shows_the_token_field_before_connect(server, bodies):
     """Stage 1 on the owner's Airflow 3 (2026-11-09): "Read access with: Token" sat inside the form, which redraws
     only on submit, so the Token field never appeared and an Airflow 3 (token only) could not be connected."""
-    at = app_for(server, "Connect Airflow")
+    at = app_for(server, "Connect a platform")
     access = next(r for r in at.radio if r.label == "Read access with")
     assert access.form_id == "", "the switch must be outside the form so the fields change as soon as it is chosen"
     access.set_value("Token").run()

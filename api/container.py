@@ -294,7 +294,7 @@ class AppContainer:
         return self.orchestrators.get(platform)
 
     def orchestrator_for_registration(self, registration: PipelineRegistration) -> HealingOrchestrator | None:
-        """The pipeline's own connection (Connect Airflow) if it has one, else the platform default."""
+        """The pipeline's own connection (Connect a platform) if it has one, else the platform default."""
         if registration.connection_id:
             return self.connections.runtime(registration.connection_id).orchestrator
         return self.orchestrators.get(registration.platform)

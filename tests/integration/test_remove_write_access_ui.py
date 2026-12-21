@@ -1,4 +1,4 @@
-"""Connect Airflow: remove a connection's write access (SPEC B4, DELETE /airflow-connections/{id}/write-credentials).
+"""Connect a platform: remove a connection's write access (SPEC B4, DELETE /airflow-connections/{id}/write-credentials).
 
 From Stage 2 on the owner's own Airflow 3.3.2 (2026-11-12): a write token saved on the wrong connection could not be
 removed from the page, although the API allows it. The card now offers "Remove write access" to a HUMAN ADMIN, only
@@ -82,7 +82,7 @@ def _remove_button(at):
 def test_an_admin_removes_write_access_only_after_ticking_the_box(server, deletes):
     cid = connection(server, "Wrong one", write=True)
     version = view(server, cid)["credential_version"]
-    at = app_for(server, "Connect Airflow", principal="demo-admin")
+    at = app_for(server, "Connect a platform", principal="demo-admin")
     at.selectbox(key="write-conn").set_value(cid).run()
 
     _remove_button(at)[0].click().run()  # not confirmed: nothing is sent
@@ -105,12 +105,12 @@ def test_an_admin_removes_write_access_only_after_ticking_the_box(server, delete
 
 def test_no_remove_button_without_saved_write_access(server):
     cid = connection(server, "Read only", write=False)
-    at = app_for(server, "Connect Airflow", principal="demo-admin")
+    at = app_for(server, "Connect a platform", principal="demo-admin")
     at.selectbox(key="write-conn").set_value(cid).run()
     assert _remove_button(at) == []
 
 
 def test_an_engineer_never_sees_the_remove_button(server):
     connection(server, "Has write", write=True)
-    at = app_for(server, "Connect Airflow")  # demo-engineer
+    at = app_for(server, "Connect a platform")  # demo-engineer
     assert _remove_button(at) == []

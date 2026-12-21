@@ -14,8 +14,8 @@ from sqlalchemy import inspect, select, text
 from core.models.base import utcnow
 from database.models import SchemaVersionRow
 
-SCHEMA_VERSION = 4  # 1: schema_version (B6); 2: airflow_connection_credentials (B4, B5); 3: principal_grants (L5);
-#                    4: password_must_change (Part O, one-time passwords)
+SCHEMA_VERSION = 5  # 1: schema_version (B6); 2: airflow_connection_credentials (B4, B5); 3: principal_grants (L5);
+#                    4: password_must_change (Part O, one-time passwords); 5: airflow_connections.platform (Z3.2)
 SCHEMA_TABLE = SchemaVersionRow.__tablename__
 README_SECTION = "Database schema versions"
 

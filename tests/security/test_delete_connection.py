@@ -21,7 +21,7 @@ DECLARATION = {"same_final_state": True, "no_external_side_effects": True}
 
 def live_with_pending_plan():
     api = build_api(live=True)
-    incident_id, view = api.hero_plan()  # imported through Connect Airflow, write access verified, plan pending
+    incident_id, view = api.hero_plan()  # imported through Connect a platform, write access verified, plan pending
     cid = api.connection_id
     assert api.client.put(f"/airflow-connections/{cid}/llm-consent", headers=api.h("human-admin"),
                           json={"llm_consent": True}).status_code == 200

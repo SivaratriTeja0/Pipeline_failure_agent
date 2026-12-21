@@ -28,11 +28,9 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from actions.airflow_actions import AirflowActionConfig, WriteAccessResult, build_airflow_executor, check_write_access
-from adapters.airflow.adapter import AirflowAdapter
-from adapters.airflow.client import AirflowReadClient, AirflowReadConfig
+from actions.airflow_actions import WriteAccessResult
 from adapters.airflow.safe_http import build_guarded_client, client_auth
-from adapters.base.interfaces import AdapterError, RemediationExecutor
+from adapters.base.interfaces import AdapterError, PipelineAdapter, RemediationExecutor
 from actions.lifecycle import Lifecycle
 from actions.store import StoreError, revalidated
 from actions.write_access import (
@@ -45,8 +43,8 @@ from actions.write_access import (
 )
 from api.orchestrator import HealingOrchestrator
 from api.plain_errors import operator_hint, url_refusal
-from api.read_check import (LIMIT_TEXT, CheckLimiter, host_key, plain_read_failure, result as check_result,
-                            run_read_check)
+from api.platforms import DRIVERS, PlatformDriver, UnknownPlatformError, driver_for
+from api.read_check import LIMIT_TEXT, CheckLimiter, host_key, plain_read_failure, result as check_result
 from core.evidence.integrity import IntegrityStatus, check_integrity, recorded_digests
 from core.logging_setup import get_logger
 from core.models.auth import Principal
@@ -65,11 +63,11 @@ if TYPE_CHECKING:
 _log = get_logger(__name__)
 READ, WRITE = CredentialPurpose.READ, CredentialPurpose.WRITE
 FAKE_BASE_URL = "http://fake-airflow"
-# Connect Airflow's DAG list: at most this many DAGs are listed, and the list and each DAG's tasks are reused for
+# Connect a platform's DAG list: at most this many DAGs are listed, and the list and each DAG's tasks are reused for
 # this long (per connection and credential version, on the server clock) before Airflow is read again
 DAG_LIST_CAP = 1000
 DAG_CACHE_TTL = timedelta(seconds=60)
-SUPPORTED_VERSIONS = ("v1", "v2")  # v1: Airflow 2.x (basic auth or token); v2: Airflow 3.x (token only)
+SUPPORTED_VERSIONS = DRIVERS["airflow"].api_versions  # v1: Airflow 2.x (basic auth or token); v2: Airflow 3.x
 
 
 def task_defaults(reg: Any, operators: dict[str, str | None]) -> list[dict[str, Any]]:
@@ -193,7 +191,7 @@ class ConnectionWriteAccess:
 
 
 class ConnectionRuntime:
-    def __init__(self, view: AirflowConnectionView, adapter: AirflowAdapter, backend: RemediationExecutor | None,
+    def __init__(self, view: AirflowConnectionView, adapter: PipelineAdapter, backend: RemediationExecutor | None,
                  orchestrator: HealingOrchestrator) -> None:
         self.view, self.adapter, self.backend, self.orchestrator = view, adapter, backend, orchestrator
 
@@ -225,18 +223,27 @@ class ConnectionManager:
 
     # ------------------------------------------------------------------ helpers
 
-    def _is_fake(self, base_url: str) -> bool:
-        return (base_url.rstrip("/") == FAKE_BASE_URL and self._c.settings.demo_mode
+    def _is_fake(self, base_url: str, platform: str = "airflow") -> bool:
+        """FAKE AIRFLOW (DEMO): only for an Airflow connection, only in DEMO_MODE."""
+        return (platform == "airflow" and base_url.rstrip("/") == FAKE_BASE_URL and self._c.settings.demo_mode
                 and self._c.fake_read_http is not None)
 
-    def _validate_url(self, base_url: str) -> None:
-        if self._is_fake(base_url):
+    def _validate_url(self, base_url: str, platform: str = "airflow") -> None:
+        if self._is_fake(base_url, platform):
             return
         try:
             check_base_url(base_url, self.policy, self._resolver)
         except UnsafeUrlError as exc:
             text, reason = url_refusal(exc)  # plain, and never the host that was typed
             raise ConnectionRequestError(text, reason=reason) from exc
+
+    def _platform_http(self, base_url: str, creds: dict[str, str | None], *, write: bool,
+                       platform: str) -> httpx.Client:
+        """SPEC Z3.2: FAKE AIRFLOW (DEMO) serves Airflow connections only; any other platform at the demo address is
+        refused rather than mapped to it. Everything else is _http's."""
+        if platform != "airflow" and base_url.rstrip("/") == FAKE_BASE_URL:
+            raise ConnectionRequestError("FAKE AIRFLOW (DEMO) serves Airflow connections only")
+        return self._http(base_url, creds, write=write)
 
     def _http(self, base_url: str, creds: dict[str, str | None], *, write: bool) -> httpx.Client:
         if self._is_fake(base_url):
@@ -248,9 +255,9 @@ class ConnectionManager:
         return build_guarded_client(target, self.policy, auth=auth, headers=headers, resolver=self._resolver,
                                     inner=self._transport)
 
-    def _write_http(self, connection_id: str, base_url: str) -> httpx.Client:
+    def _write_http(self, connection_id: str, base_url: str, platform: str = "airflow") -> httpx.Client:
         """The write client: credentials resolved from the store at each request, never cached in the client."""
-        if self._is_fake(base_url):
+        if self._is_fake(base_url, platform):
             assert self._c.fake_write_http is not None
             return self._c.fake_write_http
         target = check_base_url(base_url, self.policy, self._resolver)
@@ -281,17 +288,21 @@ class ConnectionManager:
             raise ConnectionRequestError(f"web address refused: {exc}") from exc
 
     def create(self, *, name: str, base_url: str, api_version: str | None, environment: str,
-               credentials: dict[str, str | None],
-               principal: Principal, web_url: str | None = None) -> tuple[AirflowConnectionView, dict[str, Any]]:
+               credentials: dict[str, str | None], principal: Principal, web_url: str | None = None,
+               platform: str = "airflow") -> tuple[AirflowConnectionView, dict[str, Any]]:
         """Saved only after the read credentials are checked (read_check): refused by Airflow (401/403) means
         nothing is saved; an Airflow that cannot be reached is saved, with the reason. Every attempt is audited
         (CONNECTION_CHECKED) and counted against the check limits."""
         try:
-            if api_version is not None and api_version not in SUPPORTED_VERSIONS:
+            try:
+                driver = driver_for(platform)  # SPEC Z3.2
+            except UnknownPlatformError as exc:
+                raise ConnectionRequestError(str(exc)) from exc
+            if api_version is not None and api_version not in driver.api_versions:
                 raise ConnectionRequestError(f"API version {api_version!r} is not supported (supported: "
-                                             f"{SUPPORTED_VERSIONS})")
+                                             f"{driver.api_versions})")
             base_url = base_url.strip().rstrip("/")
-            self._validate_url(base_url)
+            self._validate_url(base_url, platform)
             web_url = self._web_url(web_url)
             if not (credentials.get("token") or (credentials.get("username") and credentials.get("password"))):
                 raise ConnectionRequestError("read credentials are required: username and password, or a token")
@@ -306,7 +317,7 @@ class ConnectionManager:
             self._audit_read_check(principal, "connect", None, "refused", "credentials_unusable")
             raise ConnectionRequestError(operator_hint(exc)) from exc  # SPEC B4: names the variable, never its value
         # Airflow 2 or 3 is detected by the check; a chosen version is used only when detection fails
-        check = self.read_check(base_url, api_version, resolved, detect=True)
+        check = self.read_check(base_url, api_version, resolved, detect=True, platform=platform)
         if check["status"] == "refused":
             self._audit_read_check(principal, "connect", None, "refused", check["reason"])
             reason = check["reason"] if check["reason"] in ("version_unknown", "version_mismatch") else None
@@ -314,15 +325,17 @@ class ConnectionManager:
         api_version = check["api_version"]
         kind = SecretStore.describe(sealed)
         view = AirflowConnectionView(
-            connection_id="conn-" + _secrets.token_hex(6), name=name.strip()[:128], base_url=base_url,
+            connection_id="conn-" + _secrets.token_hex(6), platform=platform, name=name.strip()[:128],
+            base_url=base_url,
             api_version=api_version, environment=environment.strip()[:64],
             read_auth="env_reference" if kind == "env_reference" else SecretStore.auth_kind(credentials),
-            created_by=principal.principal_id, created_at=self._c.clock(), demo=self._is_fake(base_url),
+            created_by=principal.principal_id, created_at=self._c.clock(), demo=self._is_fake(base_url, platform),
             web_url=web_url)
         self.repo.save(view, sealed)
         self._c.audit.record(incident_id=f"connection:{view.connection_id}", actor=principal.audit_actor,
                              event_type=AuditEventType.AIRFLOW_CONNECTED,
-                             payload={"name": view.name, "base_url": view.base_url, "environment": view.environment,
+                             payload={"name": view.name, "platform": view.platform, "base_url": view.base_url,
+                                      "environment": view.environment,
                                       "read_auth": view.read_auth, "demo": view.demo, "web_url": view.web_url,
                                       "read_check": {"status": check["status"], "reason": check["reason"]}})
         self._audit_read_check(principal, "connect", view.connection_id, check["status"], check["reason"])
@@ -369,7 +382,7 @@ class ConnectionManager:
 
     def _shown(self, stored: StoredConnection) -> AirflowConnectionView:
         state = self.repo.credential_state(stored.view.connection_id)
-        update: dict[str, Any] = {"demo": self._is_fake(stored.view.base_url),
+        update: dict[str, Any] = {"demo": self._is_fake(stored.view.base_url, stored.view.platform),
                                   "credential_version": state.credential_version,
                                   "llm_consent": self._c.store.llm_consent(stored.view.connection_id)}
         if stored.write_secret:
@@ -391,7 +404,7 @@ class ConnectionManager:
         """Read-only check of the saved read credentials (the same check as when they are saved). Audited and
         rate-limited like every check, with a per-connection limit for Test."""
         stored = self._stored(connection_id)
-        demo = self._is_fake(stored.view.base_url)
+        demo = self._is_fake(stored.view.base_url, stored.view.platform)
         self._limit(principal, "test", connection_id, stored.view.base_url)
         try:
             creds = self.secrets.unseal(stored.read_secret, READ)
@@ -401,16 +414,17 @@ class ConnectionManager:
             return {"ok": False, "status": "not_checked", "reason": "credentials_unusable", "airflow_version": None,
                     "scheduler": None, "detail": f"the saved read credentials cannot be used: {operator_hint(exc)}",
                     "demo": demo}
-        check = self.read_check(stored.view.base_url, stored.view.api_version, creds)
+        check = self.read_check(stored.view.base_url, stored.view.api_version, creds, platform=stored.view.platform)
         self._audit_read_check(principal, "test", connection_id, check["status"], check["reason"])
         return {**check, "demo": demo}
 
     def read_check(self, base_url: str, api_version: str | None, creds: dict[str, str | None], *,
-                   detect: bool = False) -> dict[str, Any]:
+                   detect: bool = False, platform: str = "airflow") -> dict[str, Any]:
         """GET only, through the guarded read client (SPEC B4, I9), within the configured timeout and deadline
         (api/read_check.py). The result carries a fixed reason only: never a credential, the input or Airflow's text."""
+        driver = driver_for(platform)
         try:
-            http = self._http(base_url, creds, write=False)
+            http = self._platform_http(base_url, creds, write=False, platform=platform)
         except (ConnectionRequestError, UnsafeUrlError, ValueError) as exc:
             if detect and api_version is None:  # nothing was asked, so nothing was detected
                 return check_result("version_unknown")
@@ -419,10 +433,11 @@ class ConnectionManager:
         shared = http is self._c.fake_read_http  # the in-process FAKE AIRFLOW client: shared, never closed or retimed
         s = self._c.settings
         try:
-            return run_read_check(http, base_url, api_version, request_timeout=s.connect_check_request_timeout_seconds,
-                                  deadline=s.connect_check_deadline_seconds, monotonic=self._monotonic,
-                                  set_timeouts=not shared, detect=detect,
-                                  password_auth=not creds.get("token") and bool(creds.get("username")))
+            return driver.read_check(http, base_url, api_version,
+                                     request_timeout=s.connect_check_request_timeout_seconds,
+                                     deadline=s.connect_check_deadline_seconds, monotonic=self._monotonic,
+                                     set_timeouts=not shared, detect=detect,
+                                     password_auth=not creds.get("token") and bool(creds.get("username")))
         finally:
             if not shared:
                 http.close()
@@ -679,21 +694,21 @@ class ConnectionManager:
             return WriteAccessResult(status="not_verified", detail="no pipeline is imported from this connection yet; "
                                                                    "use Test write access after importing one")
         pipeline = pipelines[0]
+        view = self._stored(connection_id).view
         try:
-            runs = self.runtime(connection_id).adapter.read_client.list_dag_runs(pipeline.pipeline_id, limit=1)
+            adapter = self.runtime(connection_id).adapter
+            http = self._platform_http(view.base_url, write, write=True, platform=view.platform)
         except (AdapterError, ConnectionRequestError, SecretStoreError, UnsafeUrlError, ValueError) as exc:
             return WriteAccessResult(status="not_verified", dag_id=pipeline.pipeline_id,
-                                     detail=f"could not read the DAG runs to preview: {type(exc).__name__}")
-        if not runs:
+                                     detail=f"could not prepare the check: {type(exc).__name__}")
+        try:  # SPEC Z3.2: the platform's own check that changes nothing
+            return driver_for(view.platform).write_check(view, adapter, http, pipeline.pipeline_id,
+                                                         list(pipeline.task_policies))
+        except (AdapterError, UnknownPlatformError, ValueError) as exc:
             return WriteAccessResult(status="not_verified", dag_id=pipeline.pipeline_id,
-                                     detail=f"{pipeline.pipeline_id} has no DAG run to preview yet")
-        view = self._stored(connection_id).view
-        http = self._http(view.base_url, write, write=True)
-        try:
-            return check_write_access(AirflowActionConfig(base_url=view.base_url, api_version=view.api_version), http,
-                                      pipeline.pipeline_id, runs[0].dag_run_id, list(pipeline.task_policies))
+                                     detail=f"could not read the runs to preview: {type(exc).__name__}")
         finally:
-            if not self._is_fake(view.base_url):
+            if not self._is_fake(view.base_url, view.platform):
                 http.close()
 
     def _same_account(self, read_sealed: str, write: dict[str, str | None]) -> bool:
@@ -719,17 +734,15 @@ class ConnectionManager:
             return self._runtimes[connection_id]
         stored = self._stored(connection_id)
         view = stored.view
+        driver: PlatformDriver = driver_for(view.platform)  # SPEC Z3.2; an unknown platform raises ValueError
         creds = self.secrets.unseal(stored.read_secret, READ)
-        read_http = self._http(view.base_url, creds, write=False)
-        fake = self._is_fake(view.base_url)
-        read_config = AirflowReadConfig(base_url=view.base_url, api_version=view.api_version,
-                                        max_log_bytes=self._c.settings.max_log_bytes)
-        adapter = AirflowAdapter(AirflowReadClient(read_config, http=read_http), demo=fake,
-                                 max_log_bytes=self._c.settings.max_evidence_bytes, clock=self._c.clock)
+        read_http = self._platform_http(view.base_url, creds, write=False, platform=view.platform)
+        adapter = driver.build_adapter(view, read_http, demo=self._is_fake(view.base_url, view.platform),
+                                       max_log_bytes=self._c.settings.max_log_bytes,
+                                       max_evidence_bytes=self._c.settings.max_evidence_bytes, clock=self._c.clock)
         backend: RemediationExecutor | None = None
         if stored.write_secret:  # credentials resolved per request (and checked before dispatch, SPEC B5)
-            backend = build_airflow_executor(AirflowActionConfig(base_url=view.base_url, api_version=view.api_version),
-                                             http=self._write_http(connection_id, view.base_url))
+            backend = driver.build_executor(view, self._write_http(connection_id, view.base_url, view.platform))
         orchestrator = self._c.build_orchestrator(adapter, backend, ConnectionWriteAccess(self, connection_id))
         runtime = ConnectionRuntime(view, adapter, backend, orchestrator)
         self._runtimes[connection_id] = runtime

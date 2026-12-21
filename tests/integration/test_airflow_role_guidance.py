@@ -1,4 +1,4 @@
-"""SPEC Part P: Connect Airflow shows which Airflow role each account needs, for the connection's Airflow version,
+"""SPEC Part P: Connect a platform shows which Airflow role each account needs, for the connection's Airflow version,
 and always shows, beside the write fields, the warning that the write role allows more than clearing. The texts are
 fixed in code and appear word for word in the README's "Airflow least-privilege roles"."""
 
@@ -43,7 +43,7 @@ def test_connect_airflow_shows_the_roles_and_always_the_warning(api_server):
                                "username": "env:UI_TEST_AIRFLOW_USERNAME",
                                "password": "env:UI_TEST_AIRFLOW_PASSWORD"})
     assert created.status_code == 201, created.text  # the write fields appear once a connection exists
-    at = app_for(url, "Connect Airflow", principal="demo-admin")
+    at = app_for(url, "Connect a platform", principal="demo-admin")
     captions = [c.value for c in at.caption]
     assert READ_ROLE in captions
     assert any(c in (WRITE_ROLE["v1"], WRITE_ROLE["v2"], write_role(None)) for c in captions), captions

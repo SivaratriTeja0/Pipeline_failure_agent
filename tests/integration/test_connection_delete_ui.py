@@ -1,4 +1,4 @@
-"""Connect Airflow's Delete card (SPEC Part X): shown only to a HUMAN ADMIN; the button stays disabled until the
+"""Connect a platform's Delete card (SPEC Part X): shown only to a HUMAN ADMIN; the button stays disabled until the
 connection's exact name is typed; nothing is sent until it is pressed; then the connection is gone."""
 
 import httpx
@@ -28,7 +28,7 @@ def shown(at) -> str:
 def test_delete_card_is_shown_only_to_a_human_admin(api_server):
     url, _ = api_server
     cid = create(url)
-    engineer = app_for(url, "Connect Airflow", principal="demo-engineer")
+    engineer = app_for(url, "Connect a platform", principal="demo-engineer")
     assert "Delete a connection" not in shown(engineer)
     assert not [b for b in engineer.button if b.label == "Delete connection"]
     assert cid in [c["connection_id"] for c in connections(url)]
@@ -37,7 +37,7 @@ def test_delete_card_is_shown_only_to_a_human_admin(api_server):
 def test_delete_needs_the_exact_name_and_sends_nothing_until_pressed(api_server):
     url, _ = api_server
     cid = create(url)
-    at = app_for(url, "Connect Airflow", principal="demo-admin")
+    at = app_for(url, "Connect a platform", principal="demo-admin")
     assert "Delete a connection" in shown(at)
     at.selectbox(key="delete-conn-pick").set_value(cid).run()
     warnings = " ".join(w.value for w in at.warning)

@@ -35,6 +35,7 @@ from typing import Any
 from fastapi import BackgroundTasks, Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from actions.approval.service import ApprovalError
@@ -45,6 +46,7 @@ from adapters.generic.adapter import GenericAdapter, ManualEvidence
 from adapters.airflow.ui_links import airflow_ui_links
 from api.auto_recheck import auto_recheck_settings
 from api.connections import ConnectionRequestError, RateLimiter, task_defaults
+from api.platforms import platforms
 from api.container import FAKE_AIRFLOW_LABEL, AppContainer
 from api.metrics import CONTENT_TYPE, render_metrics
 from api.webhooks import SIGNATURE_HEADER, verify_webhook
@@ -130,6 +132,7 @@ class Credentials(BaseModel):
 
 
 class ConnectionRequest(Credentials):
+    platform: str = Field(default="airflow", max_length=32)  # SPEC Z3.2: GET /platforms lists the supported ones
     name: str = Field(min_length=1, max_length=128)
     base_url: str = Field(min_length=1, max_length=2048)
     api_version: str | None = Field(default=None, max_length=8)  # None: detected by Connect's check
@@ -322,7 +325,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
-        # Never echo request input back: a body may hold credentials (e.g. Connect Airflow).
+        # Never echo request input back: a body may hold credentials (e.g. Connect a platform).
         errors = [{"loc": list(e.get("loc", ())), "msg": e.get("msg", ""), "type": e.get("type", "")}
                   for e in exc.errors()]
         return JSONResponse({"detail": errors}, status_code=422)
@@ -749,7 +752,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
             raise HTTPException(422, "turning healing on needs at least one approver in approver_ids; with none, "
                                      "no plan could be approved")
         existing = c.repo.get_pipeline(body.pipeline_id)
-        # The Airflow connection a pipeline was imported from is set only by Connect Airflow's import. A re-register
+        # The Airflow connection a pipeline was imported from is set only by Connect a platform's import. A re-register
         # that omits it keeps it (otherwise the pipeline would silently be investigated against another Airflow);
         # pointing it at a different connection is refused.
         if existing is not None and existing.connection_id:
@@ -759,7 +762,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                 raise HTTPException(409, f"pipeline {body.pipeline_id} belongs to connection {existing.connection_id}; "
                                          "import it from the other connection instead")
         elif body.connection_id is not None:
-            raise HTTPException(409, "connection_id is set only by importing the pipeline from Connect Airflow")
+            raise HTTPException(409, "connection_id is set only by importing the pipeline from Connect a platform")
         changes_healing = body.healing_enabled and not (existing and existing.healing_enabled)
         changes_approvers = existing is not None and set(existing.approver_ids) != set(body.approver_ids)
         if (changes_healing or changes_approvers) and not (
@@ -1330,16 +1333,29 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
 
     # ------------------------------------------------------------------ connect Airflow (Phase 7)
 
-    @app.post("/airflow-connections", status_code=201)
+    @app.get("/platforms")
+    def list_platforms(principal: Principal = reader) -> list[dict[str, Any]]:
+        """SPEC Z3.2: the platforms this build can connect to (read-only)."""
+        return platforms()
+
+    @app.post("/platform-connections", status_code=201)
     def create_connection(body: ConnectionRequest, principal: Principal = engineer) -> dict[str, Any]:
         creds = body.model_dump(include={"username", "password", "token"})
         with c.lock:
             view, check = c.connections.create(name=body.name, base_url=body.base_url, api_version=body.api_version,
                                                environment=body.environment, credentials=creds, principal=principal,
-                                               web_url=body.web_url)
+                                               web_url=body.web_url, platform=body.platform)
         if c.auto_registrar is not None:  # SPEC Z11.1: register its DAGs (answers unknown, healing off), in the background
             c.auto_registrar.request(view.connection_id)
         return {**view.model_dump(mode="json"), "read_check": check}
+
+    @app.post("/airflow-connections", status_code=201)
+    def create_airflow_connection(body: ConnectionRequest, principal: Principal = engineer) -> dict[str, Any]:
+        """Kept for one release (SPEC Z3.2): POST /platform-connections with platform airflow."""
+        if body.platform != "airflow":
+            raise HTTPException(422, "/airflow-connections creates Airflow connections only: use "
+                                     "POST /platform-connections")
+        return create_connection(body, principal)
 
     @app.get("/monitoring")
     def monitoring(principal: Principal = reader) -> dict[str, Any]:
@@ -1381,9 +1397,15 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
                 "the provider; reports already made are not changed.")
         return {**view.model_dump(mode="json"), "note": note}
 
+    @app.get("/platform-connections")
+    def list_connections(platform: str | None = Query(None, max_length=32),
+                         principal: Principal = reader) -> list[dict[str, Any]]:
+        return [v.model_dump(mode="json") for v in c.connections.views() if platform in (None, v.platform)]
+
     @app.get("/airflow-connections")
-    def list_connections(principal: Principal = reader) -> list[dict[str, Any]]:
-        return [v.model_dump(mode="json") for v in c.connections.views()]
+    def list_airflow_connections(principal: Principal = reader) -> list[dict[str, Any]]:
+        """Kept for one release (SPEC Z3.2): GET /platform-connections?platform=airflow."""
+        return list_connections("airflow", principal)
 
     @app.post("/airflow-connections/{connection_id}/test")
     def test_connection(connection_id: str, principal: Principal = engineer) -> dict[str, Any]:
@@ -1447,7 +1469,7 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
         if dag is None:
             raise HTTPException(404, f"DAG {body.pipeline_id} is not visible through this connection")
         try:
-            reg = registration_from_answers(pipeline_id=body.pipeline_id, platform="airflow",
+            reg = registration_from_answers(pipeline_id=body.pipeline_id, platform=view.platform,
                                             environment=body.environment or view.environment,
                                             connection_id=connection_id, task_ids=dag["task_ids"],
                                             answers=body.answers, pipeline_name=body.pipeline_name)
@@ -1524,4 +1546,10 @@ def create_app(container: AppContainer, *, start_background: bool = True) -> Fas
             blocked = next(iter(c.orchestrators.values())).halt(principal, body.reason)
         return {"halted": True, "blocked_plans": sorted(blocked)}
 
+    # SPEC Z3.2: every per-connection endpoint is served under /platform-connections/{id}/...;
+    # /airflow-connections/{id}/... stays for one release. Same handler, same roles, same checks.
+    for route in [r for r in app.routes if isinstance(r, APIRoute) and r.path.startswith("/airflow-connections/")]:
+        app.add_api_route("/platform-connections" + route.path.removeprefix("/airflow-connections"), route.endpoint,
+                          methods=sorted(route.methods), status_code=route.status_code,
+                          response_class=route.response_class, name=f"{route.name}_connections")
     return app

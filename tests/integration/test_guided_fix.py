@@ -62,7 +62,7 @@ def set_error(api, error_line: str) -> None:
 
 def guided_api(*, live: bool = True, provider=None, scenario: str = "hero_transient_network",
                env: dict[str, str] | None = None):
-    """An API whose pipeline is onboarded through Connect Airflow. LIVE runs reach FAKE AIRFLOW through the
+    """An API whose pipeline is onboarded through Connect a platform. LIVE runs reach FAKE AIRFLOW through the
     SSRF-guarded transport under a public-looking name; DRY_RUN runs use the DEMO MODE fake URL."""
     api = build_api(live=live, scenario=scenario, env={"SECRETS_ENCRYPTION_KEY": KEY, **(env or {})},
                     provider=provider, url_resolver=public)

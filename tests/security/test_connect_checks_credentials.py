@@ -1,4 +1,4 @@
-"""Connect Airflow checks the read credentials when they are saved (new-user improvements, Stage 2).
+"""Connect a platform checks the read credentials when they are saved (new-user improvements, Stage 2).
 
 Airflow 2 serves /health and /version without authentication, so the check also lists one DAG, which needs the read
 account. GET only, through the guarded read client (SPEC B4, I9): URL-safety rules, no redirects, a 5 s timeout per

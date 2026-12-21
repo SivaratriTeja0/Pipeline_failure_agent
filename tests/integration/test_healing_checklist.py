@@ -30,7 +30,7 @@ def test_each_item_is_done_or_missing_with_who_does_it():
     assert items["server_live"]["state"] == "missing" and items["server_live"]["who"] == "operator"
     assert items["healing_enabled"]["state"] == "done" and items["healing_enabled"]["who"] == "operator"
     assert items["not_halted"]["state"] == "done" and items["not_halted"]["who"] == "HUMAN ADMIN"
-    assert items["imported"]["state"] == "missing" and "Connect Airflow" in items["imported"]["who"]
+    assert items["imported"]["state"] == "missing" and "Connect a platform" in items["imported"]["who"]
     assert items["write_access"]["state"] == "waiting" and "imported" in items["write_access"]["detail"]
     assert items["pipeline_switch"]["state"] == "missing" and items["pipeline_switch"]["who"] == "HUMAN ADMIN"
     assert items["allowed_actions"]["state"] == "done" and items["approvers"]["state"] == "done"

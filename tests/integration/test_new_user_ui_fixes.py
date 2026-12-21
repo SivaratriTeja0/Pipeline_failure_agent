@@ -1,4 +1,4 @@
-"""Fixes from the new-user walkthrough (2026-10-30), first use and Connect Airflow: what a new admin and a new
+"""Fixes from the new-user walkthrough (2026-10-30), first use and Connect a platform: what a new admin and a new
 engineer see. Presentation only; the API enforces every role regardless."""
 
 import subprocess
@@ -46,7 +46,7 @@ def test_sign_in_page_does_not_say_welcome_back(fresh_deployment):
 def test_a_new_admin_is_pointed_to_adding_the_team_first(fresh_deployment):
     at = sign_in(login_app(fresh_deployment), "acme-admin", ADMIN_PASSWORD)
     labels = [b.label for b in at.button]
-    assert "Add your team" in labels and labels.index("Add your team") < labels.index("Connect Airflow")
+    assert "Add your team" in labels and labels.index("Add your team") < labels.index("Connect a platform")
 
 
 def test_the_users_list_shows_a_new_person_straight_after_create(fresh_deployment):
@@ -69,20 +69,20 @@ def test_engineers_do_not_see_admin_only_connection_cards(api_server):
                                "username": "env:UI_TEST_AIRFLOW_USERNAME",
                                "password": "env:UI_TEST_AIRFLOW_PASSWORD"})
     assert created.status_code == 201, created.text
-    engineer = app_for(url, "Connect Airflow", principal="demo-engineer")
+    engineer = app_for(url, "Connect a platform", principal="demo-engineer")
     seen = text(engineer)
     for card in ("Write access for healing", "AI use for this connection", "Web address for links"):
         assert card not in seen, card
     assert not [b for b in engineer.button if b.label in ("Save write access", "Allow AI use", "Save web address")]
     assert "A HUMAN ADMIN sets write access, AI use and the web address" in seen
-    admin = app_for(url, "Connect Airflow", principal="demo-admin")
+    admin = app_for(url, "Connect a platform", principal="demo-admin")
     for card in ("Write access for healing", "AI use for this connection", "Web address for links"):
         assert card in text(admin), card
 
 
 def test_connect_page_keeps_technical_notes_folded(api_server):
     url, _ = api_server
-    at = app_for(url, "Connect Airflow", principal="demo-admin")
+    at = app_for(url, "Connect a platform", principal="demo-admin")
     labels = [e.label for e in at.expander]
     assert any(label.startswith("What deleting a connection does") for label in labels), labels
     captions = " ".join(c.value for c in at.caption)
@@ -104,7 +104,7 @@ def test_register_pipeline_names_the_healing_switch_in_words(api_server):
 
 def test_after_an_import_an_engineer_can_ask_an_admin_instead_of_opening_admin_settings(api_server):
     url, _ = api_server
-    at = app_for(url, "Connect Airflow", principal="demo-engineer")
+    at = app_for(url, "Connect a platform", principal="demo-engineer")
     fields = {ti.label: ti for ti in at.text_input}
     fields["Name"].set_value("Engineer import")
     fields["Airflow URL"].set_value("http://fake-airflow")

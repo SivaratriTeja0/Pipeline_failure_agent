@@ -2,7 +2,7 @@
 FAKE AIRFLOW (DEMO) in-process, with bearer-token principals for every role x type.
 
 In LIVE, healing runs only through a connection's own, verified write access (SPEC B5), so ``register`` first does
-what a customer does: Connect Airflow (read account), save separate write credentials (HUMAN ADMIN), import the
+what a customer does: Connect a platform (read account), save separate write credentials (HUMAN ADMIN), import the
 pipeline, and Test write access. The connection reaches FAKE AIRFLOW through the SSRF-guarded client under a
 public-looking name."""
 
@@ -72,7 +72,7 @@ class Api:
     # ------------------------------------------------------------------ scenario helpers
 
     def connect_live(self, pipeline_id: str) -> str:
-        """LIVE: the pipeline imported through Connect Airflow, with verified write access (SPEC B5)."""
+        """LIVE: the pipeline imported through Connect a platform, with verified write access (SPEC B5)."""
         if self.connection_id is None:
             created = self.post("/airflow-connections", who="human-engineer", json={
                 "name": "Customer Airflow", "base_url": LIVE_HOST, "environment": "production", **LIVE_READER})

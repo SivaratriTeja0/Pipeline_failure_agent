@@ -34,7 +34,7 @@ class PipelineRegistration(StrictModel):
     approver_ids: list[str] = Field(default_factory=list)
     task_policies: dict[str, TaskExecutionPolicy] = Field(default_factory=dict)
     default_policy: TaskExecutionPolicy | None = None
-    # The Airflow connection (Connect Airflow page) whose read client investigates this pipeline.
+    # The Airflow connection (Connect a platform page) whose read client investigates this pipeline.
     # None = the server-wide AIRFLOW_* configuration (or FAKE AIRFLOW in DEMO MODE).
     connection_id: str | None = Field(default=None, pattern=r"^conn-[a-f0-9]{12}$")
     # task_id -> the other DAGs (or tasks in them) it waits for. Upstream tasks in the DAG's own graph are read from

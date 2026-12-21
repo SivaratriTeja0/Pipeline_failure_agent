@@ -23,6 +23,7 @@ class AirflowConnectionView(StrictModel):
     """What the API may show about a stored connection. Never carries a credential."""
 
     connection_id: str = Field(pattern=r"^conn-[a-f0-9]{12}$")
+    platform: str = Field(default="airflow", pattern=r"^[a-z][a-z0-9_]{1,31}$")  # SPEC Z3.2: which driver reads it
     name: str
     base_url: str
     api_version: str = "v1"

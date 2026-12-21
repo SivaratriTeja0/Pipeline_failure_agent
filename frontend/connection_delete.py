@@ -1,4 +1,4 @@
-"""The Delete card on Connect Airflow (SPEC Part X): what deleting a connection will do, from the lists the UI already
+"""The Delete card on Connect a platform (SPEC Part X): what deleting a connection will do, from the lists the UI already
 reads (GET /pipelines, GET /incidents), and the typed-name confirmation. Presentation only: the API decides, refuses
 with 409 while a recovery is in flight, and enforces HUMAN ADMIN."""
 
