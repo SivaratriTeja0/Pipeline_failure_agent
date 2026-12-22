@@ -11,9 +11,9 @@ A driver's write-access check must change nothing: a platform's own no-change pr
 platform's permission record for an onboarded pipeline. A platform that offers neither stays "not verified", so
 nothing on such a connection can be approved (SPEC Z9, answer 4).
 
-Only Airflow has a driver until Phase 3 adds Databricks Jobs. A driver for a new platform needs a read adapter,
-an executor (or none: healing is NOT_APPLICABLE), contract tests against recorded responses, and a hero run against
-a sandbox (Z3.1).
+Drivers: Airflow, and Databricks Jobs (Phase 3: read adapter, runs/repair executor, write-access check from the
+job's permission record). A driver for a new platform needs a read adapter, an executor (or none: healing is
+NOT_APPLICABLE), contract tests against recorded responses, and a hero run against a sandbox (Z3.1).
 """
 
 from abc import ABC, abstractmethod
@@ -24,10 +24,16 @@ from typing import Any
 import httpx
 
 from actions.airflow_actions import AirflowActionConfig, WriteAccessResult, build_airflow_executor, check_write_access
+from actions.databricks_actions import build_databricks_executor
+from actions.databricks_actions import check_write_access as check_databricks_write_access
 from adapters.airflow.adapter import AirflowAdapter
 from adapters.airflow.client import AirflowReadClient, AirflowReadConfig
 from adapters.base.interfaces import PipelineAdapter, RemediationExecutor
+from adapters.databricks.adapter import DatabricksJobsAdapter
+from adapters.databricks.client import DatabricksReadClient
 from api.read_check import run_read_check
+from api.read_check_databricks import API_VERSION as DATABRICKS_API_VERSION
+from api.read_check_databricks import run_databricks_read_check
 from core.models.guided import AirflowConnectionView
 
 
@@ -104,7 +110,37 @@ class AirflowDriver(PlatformDriver):
                                   pipeline_id, runs[0].dag_run_id, task_ids)
 
 
-DRIVERS: dict[str, PlatformDriver] = {d.name: d for d in (AirflowDriver(),)}
+class DatabricksDriver(PlatformDriver):
+    """Databricks Jobs (SPEC Z3.3, Phase 3). Reads through the Jobs API 2.2 with GET only (no read-only POST is
+    needed); heals by repairing the failed job run in place (actions.databricks_actions). The base URL is the
+    workspace URL; credentials are personal access tokens (bearer)."""
+
+    name = "databricks"
+    label = "Databricks Jobs"
+    api_versions = (DATABRICKS_API_VERSION,)
+
+    def read_check(self, http: httpx.Client, base_url: str, api_version: str | None, *, request_timeout: float,
+                   deadline: float, monotonic: Callable[[], float], set_timeouts: bool, detect: bool,
+                   password_auth: bool) -> dict[str, Any]:
+        return run_databricks_read_check(http, request_timeout=request_timeout, deadline=deadline,
+                                         monotonic=monotonic, set_timeouts=set_timeouts)
+
+    def build_adapter(self, view: AirflowConnectionView, http: httpx.Client, *, demo: bool, max_log_bytes: int,
+                      max_evidence_bytes: int, clock: Callable[[], datetime]) -> PipelineAdapter:
+        return DatabricksJobsAdapter(DatabricksReadClient(http), demo=demo, max_log_bytes=max_evidence_bytes,
+                                     clock=clock)
+
+    def build_executor(self, view: AirflowConnectionView, http: httpx.Client) -> RemediationExecutor | None:
+        return build_databricks_executor(http)
+
+    def write_check(self, view: AirflowConnectionView, adapter: PipelineAdapter, http: httpx.Client,
+                    pipeline_id: str, task_ids: list[str]) -> WriteAccessResult:
+        """Read-only: the write identity's permission on the onboarded job (Z3.2; Databricks has no repair
+        preview)."""
+        return check_databricks_write_access(http, pipeline_id)
+
+
+DRIVERS: dict[str, PlatformDriver] = {d.name: d for d in (AirflowDriver(), DatabricksDriver())}
 
 
 def driver_for(platform: str) -> PlatformDriver:

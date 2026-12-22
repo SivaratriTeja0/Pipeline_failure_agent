@@ -1,0 +1,30 @@
+{
+  "name": "triage_dbx_job",
+  "description": "Throwaway demo job for the triage agent (Phase 3). load_gold fails once with a connection reset; a repair fixes it. Writes only schema triage_demo.",
+  "max_concurrent_runs": 1,
+  "tags": {"triage-demo": "", "throwaway": ""},
+  "parameters": [],
+  "tasks": [
+    {"task_key": "extract", "max_retries": 0,
+     "notebook_task": {"notebook_path": "<NOTEBOOK_FOLDER>/triage_demo_job",
+                       "base_parameters": {"step": "extract", "run_date": "{{job.start_time.iso_date}}",
+                                           "repair_count": "{{job.repair_count}}"}}},
+    {"task_key": "transform", "max_retries": 0, "depends_on": [{"task_key": "extract"}],
+     "notebook_task": {"notebook_path": "<NOTEBOOK_FOLDER>/triage_demo_job",
+                       "base_parameters": {"step": "transform", "run_date": "{{job.start_time.iso_date}}",
+                                           "repair_count": "{{job.repair_count}}"}}},
+    {"task_key": "load_gold", "max_retries": 0, "depends_on": [{"task_key": "transform"}],
+     "notebook_task": {"notebook_path": "<NOTEBOOK_FOLDER>/triage_demo_job",
+                       "base_parameters": {"step": "load_gold", "run_date": "{{job.start_time.iso_date}}",
+                                           "repair_count": "{{job.repair_count}}"}}},
+    {"task_key": "publish_summary", "max_retries": 0, "depends_on": [{"task_key": "load_gold"}],
+     "notebook_task": {"notebook_path": "<NOTEBOOK_FOLDER>/triage_demo_job",
+                       "base_parameters": {"step": "publish_summary", "run_date": "{{job.start_time.iso_date}}",
+                                           "repair_count": "{{job.repair_count}}"}}},
+    {"task_key": "check_reachable", "max_retries": 0, "depends_on": [{"task_key": "load_gold"}],
+     "run_if": "AT_LEAST_ONE_FAILED",
+     "notebook_task": {"notebook_path": "<NOTEBOOK_FOLDER>/triage_demo_job",
+                       "base_parameters": {"step": "check_reachable", "run_date": "{{job.start_time.iso_date}}",
+                                           "repair_count": "{{job.repair_count}}"}}}
+  ]
+}

@@ -1325,6 +1325,10 @@ python -m api.cli create-principal --id robot --type SERVICE --roles VIEWER   # 
 docker compose up --build                                                 # or both, in containers
 ```
 
+**Render (read-only monitoring).** `render.yaml` is a Render Blueprint for a public deployment that diagnoses real
+failures and never changes a pipeline: DEMO_MODE off, password sign-in (`AUTH_PROVIDER=token`), healing off, DRY_RUN,
+MOCK LLM, Render Postgres. The steps, costs and limits are in [docs/deploy_render.md](docs/deploy_render.md).
+
 **Docker.** `docker compose up --build` publishes the API and UI on `127.0.0.1:8000` and `127.0.0.1:8501` only:
 with `AUTH_PROVIDER=demo` identity is a plain header, so the demo must never be reachable from the network. The
 containers do **not** read `.env` (which may hold real LLM keys); they always start in DEMO MODE with the MOCK LLM,
@@ -1698,6 +1702,19 @@ The core stays untouched; the ExamplePlatform test proves this with checksums.
 3. **Wiring:** add a `PlatformDriver` to `api/platforms.py` (SPEC Z3.2). It checks read credentials with read-only requests, builds the adapter and the executor for a connection, and runs a write-access check that changes nothing: the platform's own no-change preview, or a read-only check of the platform's permission record. Without either, write access stays "not verified" and nothing on that connection can be approved. Every credential rule (separate identities, versions, fingerprints, rotation) is shared code and applies unchanged. A read client that must read through POST lists those endpoints in `read_only_posts` and enforces them with `adapters.base.read_only.read_only_guard`; every other non-GET request is refused. Connections of that platform then use it, and `GET /capabilities/{id}` shows what it can do.
 4. **Tests:** contract tests against recorded API responses, plus the architecture tests, which must still pass unchanged.
 
+**Databricks Jobs (Phase 3, built, not yet verified live).** `adapters/databricks/` reads the Jobs API 2.2 with GET only:
+a job is the pipeline, a job run the execution, a `task_key` the task. `actions/databricks_actions.py` repairs the
+failed job run in place (`POST /api/2.2/jobs/runs/repair`) with exactly the approved task keys and the run's latest
+repair id. It first reads the run as the write identity and repairs nothing unless the failed task runs still equal
+the approved list. It never starts a new run, cancels or deletes anything, or changes a job or its permissions. Write
+access is verified by reading the write identity's permission on the job (CAN MANAGE RUN or higher); Databricks has
+no no-change preview of a repair. Two limits:
+- a Databricks run has no logical date, so a later successful run never confirms a manual fix (SPEC L10);
+- verification is state only, as on Airflow.
+
+It becomes supported only after the contract tests are recorded from the owner's sandbox and a DRY_RUN and a LIVE
+hero run pass there (`demo/databricks_job/`).
+
 ## Limitations
 
 - **Real Airflow:** exercised only against local, throwaway Airflow 2.10.5 and 3.3.2 in Docker: one automated hero run each, DRY_RUN and LIVE, through a saved connection with `env:` references, healed and verified, 20/20 checks each on 2026-10-27 at commit `88d94ef` (`demo/live_test/results/airflow-2.10.5.json`, `demo/live_test/results/airflow-3.3.2.json`; see [Validating against a real Airflow](#validating-against-a-real-airflow)). Not run against a shared or production Airflow, not under load, not with mapped tasks, and not with the FAB auth manager on 3.x. On Airflow 3 the agent needs operator-issued JWTs (24 h by default) and cannot renew them itself.
@@ -1732,5 +1749,6 @@ The core stays untouched; the ExamplePlatform test proves this with checksums.
 - Read adapters for state tracking and lineage (e.g. OpenLineage) to lift the confidence ceilings.
 - An OIDC `AuthProvider`.
 - Postgres with migrations, and multi-process workers with database-level locking.
-- More platforms (ADF, Databricks, Dagster, Prefect) using the adapter and executor pattern above.
+- Databricks Jobs is built, not yet verified live (paused 2026-12-22). Next step, the read-only test: create the throwaway job `triage_dbx_job` from `demo/databricks_job/`, let it fail once, and set the read token in `DATABRICKS_READ_TOKEN` (with `DATABRICKS_HOST`); then record the contract responses (GET only) and run the agent read-only on that failed run. The write token, the DRY_RUN rehearsal and the live repair come after that, each only with the owner's go.
+- More platforms (ADF, Glue, Dagster, Prefect) using the adapter and executor pattern above.
 - A live (`--live`) evaluation baseline with real model calls, and calibration of remediation confidence on real outcomes.

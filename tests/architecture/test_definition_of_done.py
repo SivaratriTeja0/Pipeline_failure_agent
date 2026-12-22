@@ -55,6 +55,9 @@ FORBIDDEN_OPERATION_PATTERNS = [
     r"/variables\b|/connections\b",
     r"/xcomEntries\b.*\b(post|patch)\b",
     r"\bgit\s+(push|commit|reset)\b",
+    # Databricks (SPEC Z3.3): no new run, no cancel or delete, no job or permission change, no one-time run
+    r"/jobs/(run-now|create|update|reset|delete)\b|/jobs/runs/(cancel|cancel-all|delete|submit)\b",
+    r"\.(put|patch|post)\([^)]*/permissions/",
 ]
 
 

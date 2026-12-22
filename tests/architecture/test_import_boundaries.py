@@ -50,9 +50,14 @@ def test_actions_never_import_platform_sdks():
     assert _scan(("actions",), lambda p: sc.forbidden_import_violations(sc.imports_of(p), sc.PLATFORM_SDKS)) == []
 
 
+# SPEC Z3 (B2 per platform): one action module per platform speaks HTTP, and nothing else in actions/ does.
+PLATFORM_ACTION_MODULES = ("actions/airflow_actions.py", "actions/databricks_actions.py")
+PLATFORM_READ_PACKAGES = ("adapters/airflow/", "adapters/databricks/")
+
+
 def test_only_airflow_actions_module_speaks_http_inside_actions():
     def check(path):
-        if path.relative_to(sc.REPO_ROOT).as_posix() == "actions/airflow_actions.py":
+        if path.relative_to(sc.REPO_ROOT).as_posix() in PLATFORM_ACTION_MODULES:
             return []
         return sc.forbidden_import_violations(sc.imports_of(path), ("httpx", "requests", "aiohttp", "urllib3"))
 
@@ -182,7 +187,7 @@ def test_no_application_code_imports_the_tests_package():
 
 def test_only_airflow_adapter_speaks_http_on_the_read_side():
     def check(path):
-        if path.relative_to(sc.REPO_ROOT).as_posix().startswith("adapters/airflow/"):
+        if path.relative_to(sc.REPO_ROOT).as_posix().startswith(PLATFORM_READ_PACKAGES):
             return []
         return sc.forbidden_import_violations(sc.imports_of(path), ("httpx", "requests", "aiohttp", "urllib3"))
 
@@ -206,5 +211,6 @@ def test_investigation_side_never_imports_api_database_or_notifications():
 
 def test_persistence_and_notifications_cannot_reach_the_executor_or_platform_http():
     assert _scan(("database",), lambda p: sc.forbidden_import_violations(
-        sc.imports_of(p), ("httpx", "requests", "actions.executor", "actions.airflow_actions"))) == []
+        sc.imports_of(p), ("httpx", "requests", "actions.executor", "actions.airflow_actions",
+                            "actions.databricks_actions"))) == []
     assert _scan(("notifications",), lambda p: sc.forbidden_import_violations(sc.imports_of(p), ("actions",))) == []
