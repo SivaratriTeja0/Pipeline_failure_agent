@@ -300,6 +300,12 @@ class AirflowReadClient:
                   "limit": limit, "offset": 0}
         return self._get_model(AirflowTaskInstanceCollection, "/dags/~/dagRuns/~/taskInstances", params).task_instances
 
+    def list_failed_task_instances_since(self, start_date_gte: datetime) -> list[AirflowTaskInstance]:
+        """Failed task instances across all DAGs and runs that started at or after a time (the documented ``~``
+        wildcards; SPEC Z11.2). Paginated and capped like every list."""
+        return self._paginate("/dags/~/dagRuns/~/taskInstances",
+                              {"state": ["failed"], "start_date_gte": _iso(start_date_gte)})
+
     def list_task_runs_since(self, dag_id: str, task_id: str, start_date_gte: datetime,
                              limit: int = 25) -> list[AirflowTaskInstance]:
         """Instances of one task across every run of the DAG that started at or after a time (the documented

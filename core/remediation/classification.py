@@ -208,6 +208,9 @@ def _is_automatable_category(category: FailureCategory, subcategory: str | None)
     return subcategory in allowed
 
 
+is_automatable_category = _is_automatable_category  # public name for the waiting rule (SPEC Z4.1)
+
+
 def classify_remediation(inp: ClassificationInput) -> ClassificationResult:
     """Apply the L1 eligibility table. Returns the first matching row, in this priority order."""
     R = RemediationClass

@@ -605,6 +605,26 @@ def _daily_trend(reports: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{"day": d[5:], **counts.get(d, dict.fromkeys(TREND_CLASSES, 0))} for d in window]
 
 
+def monitoring_line(data: dict[str, Any]) -> str:
+    """SPEC Z11.2: one plain line about the read-only poller and automatic registration."""
+    poller, auto = data.get("poller") or {}, data.get("auto_register") or {}
+    if poller.get("running"):
+        parts = [f"Watching for failures every {poller.get('interval_seconds')} s (read-only)"]
+        sweeps = poller.get("connections") or {}
+        last = max((s.get("at") or "" for s in sweeps.values()), default="")
+        errors = sorted({s["error"] for s in sweeps.values() if s.get("error")})
+        if last:
+            parts.append(f"last check {last[:19].replace('T', ' ')} UTC")
+        if errors:
+            parts.append("problem: " + "; ".join(errors))
+    else:
+        parts = ["Not watching for failures: the poller is off (POLLER_ENABLED)" if not poller.get("enabled")
+                 else "The poller is not running in this process"]
+    parts.append("new DAGs are registered automatically, healing off" if auto.get("running")
+                 else "new DAGs are registered only by import")
+    return " · ".join(parts) + "."
+
+
 def page_overview(api: TriageApi) -> None:
     ui.page_header("Overview", "Live status of pipeline incidents, approvals and healing.", "space_dashboard")
     b = st.session_state.get("health", {}).get("banners", {})
@@ -614,6 +634,9 @@ def page_overview(api: TriageApi) -> None:
     status[1].metric("Healing", _healing_label(b), help="The global HEALING_ENABLED switch (and the admin halt).")
     status[2].metric("Auth provider", b.get("auth_provider", "?"))
     status[3].metric("LLM", b.get("llm_mode", "?"), help="MOCK = scripted output, not a real model.")
+    watch = call(api.get, "/monitoring")
+    if watch:
+        st.caption(monitoring_line(watch))
 
     incidents = call(api.get, "/incidents") or []
     reports = {r["incident_id"]: r for r in (call(api.get, "/reports") or [])}
@@ -1392,13 +1415,24 @@ def _import_card(api: TriageApi, conns: list[dict[str, Any]]) -> None:
                              icon=":material/account_tree:"):
                 st.caption("Answer per task. 'Don't know' is always fine: the agent then refuses to re-run that "
                            "task automatically. Healing stays off until an admin turns it on.")
+                defaults = {t["task_id"]: t for t in dag.get("tasks") or []}
+                if any(t.get("suggested") for t in defaults.values()):
+                    st.caption("Some answers are suggested from the task's operator. A suggestion counts only when "
+                               "you save; change it if it is not true.")
                 with st.form(f"onboard-{dag['pipeline_id']}", border=False):
                     answers: dict[str, dict[str, str]] = {}
                     for task in dag["task_ids"]:
+                        shown = defaults.get(task) or {}
                         st.markdown(f"**{task}**")
+                        if shown.get("reason"):  # SPEC Z11.3: a suggestion, never saved by itself
+                            st.caption(f"Suggested: {shown['reason']}.")
+                        elif shown.get("custom_policy"):
+                            st.caption("Its policy was set on Register Pipeline; saving these answers replaces it.")
+                        start = shown.get("answers") or {}
                         cols = st.columns(4)
                         answers[task] = {
-                            q: cols[i].selectbox(label, list(ANSWER_LABELS[q]), index=len(ANSWER_LABELS[q]) - 1,
+                            q: cols[i].selectbox(label, list(ANSWER_LABELS[q]),
+                                                 index=list(ANSWER_LABELS[q]).index(start.get(q, "dont_know")),
                                                  format_func=ANSWER_LABELS[q].get, help=help_text.get(q),
                                                  key=f"q-{dag['pipeline_id']}-{task}-{q}")
                             for i, (q, label) in enumerate(QUESTIONS.items())}

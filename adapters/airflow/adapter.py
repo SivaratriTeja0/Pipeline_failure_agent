@@ -122,6 +122,17 @@ def failures_after(failures: list[AirflowTaskInstance], successes: list[AirflowT
     return newest_fail is not None and (newest_ok is None or newest_fail > newest_ok)
 
 
+def _operators(tasks: list[AirflowTask]) -> dict[str, str | None]:
+    """Task id -> operator class name, for tasks whose id passes the pattern. A missing or odd name is None."""
+    out: dict[str, str | None] = {}
+    for task in tasks:
+        if not TASK_ID_RE.match(task.task_id):
+            continue
+        name = (task.class_ref or {}).get("class_name")
+        out[task.task_id] = name if isinstance(name, str) and name.isidentifier() and len(name) <= 200 else None
+    return out
+
+
 class AirflowAdapter(PipelineAdapter):
     platform = "airflow"
 
@@ -323,6 +334,34 @@ class AirflowAdapter(PipelineAdapter):
         """One DAG's task ids whose id passes the pattern (GET only). Raises AdapterError."""
         return [t.task_id for t in self._client.get_tasks(dag_id) if TASK_ID_RE.match(t.task_id)]
 
+    def task_operators(self, pipeline_id: str) -> dict[str, str | None]:
+        """Each task's operator class name (class_ref.class_name) from one GET of the DAG's tasks, for suggested
+        onboarding answers only (SPEC Z11.3). A missing or odd name is None. Raises AdapterError."""
+        return _operators(self._client.get_tasks(pipeline_id))
+
+    def failed_tasks_since(self, since: datetime) -> list[dict[str, Any]] | None:
+        """SPEC Z11.2: one paginated GET of failed task instances across all DAGs (the documented ~ wildcard)."""
+        out = []
+        for ti in self._client.list_failed_task_instances_since(since):
+            if PIPELINE_ID_RE.match(ti.dag_id) and RUN_ID_RE.match(ti.dag_run_id) and TASK_ID_RE.match(ti.task_id):
+                out.append({"pipeline_id": ti.dag_id, "execution_id": ti.dag_run_id, "task_id": ti.task_id,
+                            "try_number": ti.try_number, "map_index": ti.map_index,
+                            "start_date": ti.start_date.isoformat() if ti.start_date else None,
+                            "end_date": ti.end_date.isoformat() if ti.end_date else None})
+        return out
+
+    def run_failure_payloads(self, pipeline_id: str, execution_id: str,
+                             tasks: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+        """One GET of the run; the poller's payloads when the run has failed, None while it has not."""
+        run = self._client.get_dag_run(pipeline_id, execution_id)
+        if run.state != "failed":
+            return None
+        return [{"dag_id": pipeline_id, "dag_run_id": execution_id, "task_id": t["task_id"],
+                 "try_number": t["try_number"], "map_index": t["map_index"], "state": "failed",
+                 "start_date": t.get("start_date"), "end_date": t.get("end_date"),
+                 "logical_date": run.logical_date.isoformat() if run.logical_date else None, "source": "poller"}
+                for t in tasks]
+
     def pipeline(self, dag_id: str) -> dict[str, Any] | None:
         """One DAG with its task ids, or None when the read credentials cannot see it (GET only). Raises
         AdapterError for any other failure."""
@@ -332,8 +371,10 @@ class AirflowAdapter(PipelineAdapter):
             dag = self._client.get_dag(dag_id)
         except AirflowNotFoundError:
             return None
+        operators = _operators(self._client.get_tasks(dag.dag_id))  # one GET: task ids and operator names
         return {"pipeline_id": dag.dag_id, "is_paused": dag.is_paused, "owners": dag.owners,
-                "has_import_errors": dag.has_import_errors, "task_ids": self.dag_task_ids(dag.dag_id)}
+                "has_import_errors": dag.has_import_errors, "task_ids": list(operators),
+                "task_operators": operators}
 
     def _later_runs_of_task(self, req: ReadRequest, failed_ti: AirflowTaskInstance
                             ) -> tuple[EvidenceItem | None, dict[str, Any] | None]:

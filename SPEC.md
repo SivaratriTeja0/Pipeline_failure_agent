@@ -1251,3 +1251,215 @@ PART W: FINAL OUTPUT
 Provide: project structure; architecture explanation (investigation vs healing boundary, trust-boundary diagram); adapter and executor explanation; capability model; evidence and state models; rerun safety; remediation classes, confidence, and action selection; approval workflow and auth; policy and live re-validation; executor semantics; verification and its limits; agent reasoning flow; security model; how to run locally; demo commands (hero first); test results mapped to invariants I1–I18; one example triage report with remediation plan; one example evidence trail; the hero demo audit chain; how to run the optional local live test; how to add a new platform; known limitations; future roadmap.
 
 Most important: build the actual application. Do not stop at architecture. Do not let the LLM mutate or choose anything executable. Do not execute without explicit, authenticated human approval of the exact plan. Do not fabricate evidence. Do not make watermark mandatory. Fail closed.
+
+PART Z: VERSION 2 — EVERY PLATFORM, BROADER HEALING (PARTLY IN FORCE: see the approval record in Z0)
+
+Z0. Status and how this Part takes effect
+
+This Part is a draft written on 2026-12-21 at the project owner's request ("make the agent work as we discussed for every platform"). It is not in force. Until the owner approves a subsection, Parts A to X govern exactly as written, and nothing in this Part may be built.
+
+- The owner approves this Part one subsection at a time. Each approval is recorded here as "Approved <date>" under that subsection's heading, and only then do the amendments it lists (Z10) take effect.
+- A subsection that is not approved changes nothing, even if a later subsection that depends on it is approved.
+- Open questions (Z9) must be answered before the subsection that depends on them is approved.
+
+Approval record. On 2026-12-21 the owner said "go with your recommendations" for this Part. Recorded accordingly:
+- Approved 2026-12-21: Z0, Z1, Z2, Z3, Z4, Z7, Z8 (I29, I30, I31), Z9 answers 1 to 4 and 6, and the Z3 and Z4 rows of Z10.
+- Approved 2026-12-21 (owner: "Approved"): Z11, automatic registration and continuous monitoring, with I34.
+- Not approved (not in force, not to be built): Z5, Z6, Z8 (I32, I33), Z9 answer 5 beyond what it records, and the Z5 and Z6 rows of Z10. They are approved separately when their phases (5 and 6) come up.
+
+Z1. Goal
+
+The V1 agent detects, diagnoses and, after approval, reruns failed Airflow tasks. Version 2 keeps that model and widens it in two directions:
+- Platforms: the same detect, diagnose, approve, heal, verify loop for every supported orchestrator, not only Airflow.
+- Healing: more failures end healed after approval: fewer reruns are blocked for lack of proof, and code and configuration failures can be fixed through a reviewed change.
+
+It does not widen what the agent may do without a person. Every change still needs a named HUMAN approver to approve the exact plan.
+
+Phases (each ends with pytest green on memory and SQLite, a demo, and a report, as in Part T; Postgres too when the store, the executor, approvals or the audit chain change):
+
+| Phase | Content | Subsection |
+|---|---|---|
+| 0 | This Part, reviewed and approved | Z0 to Z10 |
+| 1 | Fewer blocked reruns (all platforms that heal) | Z4 |
+| 2 | Platform-neutral connections and credentials | Z3.2 |
+| 3 | Databricks Jobs: read adapter, repair-run executor, re-validation, verification | Z3.3, Z3.4 |
+| 4 | Further platforms, one at a time, in the order the owner names (Z9) | Z3.3, Z3.4 |
+| 5 | Code and configuration fixes through pull requests | Z5 |
+| 6 | Allowlisted setting changes | Z6 |
+
+Z2. What does not change, on any platform
+
+These hold for every platform and every remediation kind in this Part. Nothing in Z3 to Z6 may weaken them.
+- Rule 1: investigation is read-only.
+- Rule 2: the LLM produces data; only the executor (Z3, Z6) or a person (Z5) causes a change, after approval.
+- Rule 3: approval is explicit, authenticated, human, by a listed APPROVER, for the exact plan hash, within its validity window, single-use (L5). An ADMIN alone never approves.
+- Rule 4: no fabricated evidence. LLM output, drafted diffs and owner declarations are never evidence.
+- Rule 5: no watermark assumption.
+- Rule 6: healing is off by default, globally, per pipeline and per platform; DRY_RUN is the default mode.
+- Rule 7: fail closed. Any error, ambiguity or unreadable state in a healing path is BLOCKED.
+- Rule 8: deterministic code chooses the action, scope, target and enumerated list; Z5 adds one narrow exception, stated there.
+- Live re-validation immediately before every change (L7), write-ahead and at-most-once execution (L8), verification and bounded re-investigation (L9, L10), the hash-chained audit trail (C11), separate read and write identities (B4), credentials never shown, logged or sent to a model (B5), one deployment per customer (A8).
+
+Z3. Every platform (amends A4, B2, B4, B5, J, L2, O, P)
+
+Z3.1 Which platforms
+
+- Supported in V2, in this order: Airflow (done), Databricks Jobs, then the platforms the owner names in Z9, one at a time.
+- A platform becomes supported only when all of these exist: a read adapter (PipelineAdapter), a RemediationExecutor (or none, and then healing is NOT_APPLICABLE for it), contract tests against recorded API responses of a pinned API version, the architecture tests unchanged and green, and a DRY_RUN and a LIVE hero run against a throwaway or owner-designated sandbox of that platform. Never against a shared or production environment first.
+- No platform SDK is added, as in V1: every platform is reached over its REST API with httpx. Token acquisition (for example OAuth client credentials for Azure or Databricks service principals) is done with httpx inside the adapter or actions/ module that needs it.
+- core/, agent/, tools/ and security/ stay platform-independent (B2). "No if platform == ..." in core still holds.
+
+Z3.2 Connections and credentials (Phase 2)
+
+- Connect Airflow becomes Connect a platform. A connection has a platform (airflow, databricks, ...), a base URL, a read identity and, optionally, a write identity. /airflow-connections stays as an alias of /connections?platform=airflow for one release.
+- Every B4 and B5 rule applies per connection, unchanged: write identity different from read identity; env: references only from the allow lists; credential version and keyed fingerprint bound to the approval and checked again at policy, at live re-validation and immediately before dispatch; a write-access check that changes nothing; rotation and removal block unexecuted plans; nothing ever falls back to another connection.
+- The write-access check uses the platform's own no-change preview where one exists. Where none exists, it reads, as the write identity and through read-only requests only, the platform's own permission record for the onboarded pipeline (for example the Databricks job's permissions) and verifies that the identity holds the permission the recovery action needs. Where neither is possible, write access stays "not verified", and approval, policy and live re-validation refuse every plan on that connection (Z9, answer 4).
+- Read-only requests. V1 says the read client sends only GET. Some platforms read through POST (for example Azure Data Factory's activity-run query). The read client of such a platform may send POST only to a fixed list of read-only endpoints named in code, each with a test asserting the list; every other non-GET request is impossible in the read client, as in V1.
+- Schema change: a new schema version with the README's ALTER statements, as B6 requires. No automatic migration.
+
+Z3.3 Recovery actions per platform (amends L2)
+
+The ActionType names stay intent-level and platform-neutral: RETRY_FAILED_TASK and RETRY_FAILED_DAG_RUN (read "run" for "DAG run"). Each executor maps them to one native operation, recorded in its ActionSpec:
+
+| Platform | RETRY_FAILED_TASK / RETRY_FAILED_DAG_RUN maps to | Recovery kind |
+|---|---|---|
+| Airflow | clearTaskInstances, only_failed, enumerated instances | IN_PLACE |
+| Databricks Jobs | runs/repair with rerun_tasks = the enumerated failed tasks of the same job run | IN_PLACE |
+| AWS Glue workflows | ResumeWorkflowRun with the enumerated failed node ids | IN_PLACE |
+| Azure Data Factory | createRun with referencePipelineRunId = the failed run, isRecovery and startFromFailure | LINKED_NEW_RUN |
+| Dagster | re-execution of the failed run from failure, with the enumerated failed steps | LINKED_NEW_RUN |
+| Prefect | to be decided when Prefect is scheduled (Z9) | to be decided |
+
+- IN_PLACE: the existing run is recovered, as in V1.
+- LINKED_NEW_RUN: the platform recovers only by starting a new run that references the failed run and re-executes only its failed steps. L2's "neither creates a new DAG run" is amended to allow this, and only this: the new run must name the failed run as its parent; it must re-execute only the enumerated failed steps; the plan says so in plain words; the risk level is at least MEDIUM; live re-validation also checks that no recovery run of the same failed run already exists; verification follows the new run's id, which the executor records at dispatch.
+- A plain "start the job again" with no link to the failed run (for example a single Glue job, or a Databricks job without repair) is not a V2 action. Such failures stay manual unless the owner decides otherwise (Z9).
+- Every L2 prohibition stays, on every platform: no trigger of an unrelated new run, no pause or unpause, no marking success or failed, no deleting runs or metadata, no acting on a pipeline other than the incident's, no shell, no SQL or DML. Setting Variables and editing code are amended only as Z5 and Z6 say.
+
+Z3.4 Re-validation, verification and detection per platform
+
+- Each executor provides the L7 live reads for its platform: the run still failed; every enumerated task in its observed state and attempt; the live failed set equal to the approved list; no overlapping run the concurrency policy forbids. A platform that cannot answer one of these reads is BLOCKED (Rule 7).
+- Each platform provides the L9 verification reads (task and run terminal states). Verification stays state-only unless a declared check task (L9a) covers the data.
+- Failures arrive by the platform's own notification (signed webhook, verified per platform) or by the read-only poller. An unsigned notification is accepted only in DEMO_MODE, as in Part M.
+
+Z4. Fewer blocked reruns (Phase 1; amends L1, L10, F, C12)
+
+Z4.1 Wait and propose again
+
+Some failures are reruns waiting for a cause to clear: an overlapping run still active, an upstream task not yet succeeded, a transient infrastructure or throttling failure with no cause-cleared evidence yet.
+- Such an incident moves to a new state, AWAITING_CAUSE_CLEARED, instead of MANUAL_FIX_REQUIRED or BLOCKED. Every other state rule of C12 is unchanged.
+- The agent re-collects the relevant evidence read-only every WAIT_RECHECK_MINUTES (default 10) for at most WAIT_RECHECK_FOR_HOURS (default 24).
+- When cause-cleared evidence appears (L1, with its basis and conditions), the agent proposes a plan and requests approval as usual. It never executes on its own; nothing is approved by waiting.
+- When the window ends without it, the incident becomes MANUAL_FIX_REQUIRED with the reason, and a person is notified.
+- Each automatic re-check counts toward no healing cycle, but writes an audit event, and the poll respects every platform rate limit. The re-investigation that follows a cleared cause is a new investigation cycle, like the manual-fix loop (L10); healing cycles still count executions only.
+- The window is counted from the first time the incident started waiting; a re-investigation that waits again never extends it. A run that is no longer failed (changed outside the agent) also ends waiting; an unreadable run concludes nothing.
+- Built 2026-12-21: AWAITING_CAUSE_CLEARED, WAIT_RECHECK_MINUTES (default 10, 0 = only the Re-check button), WAIT_RECHECK_FOR_HOURS (default 24), audit event CAUSE_RECHECK_COMPLETED; named tests for I30 in tests/integration/test_waiting_for_cause.py.
+
+Z4.2 State mechanisms read, not assumed
+
+V1 gives rule R9 (UNKNOWN) to every task with a concrete state mechanism, because state reads are not fed into rerun safety.
+- Readers for state mechanisms are added per platform where the platform or a declared read-only source can show them: a watermark or control-table row through a SELECT that passes the SQL policy (Part M), a Delta table version, a Kafka consumer offset, a job state.
+- StateEvidence (C4) from these readers feeds the rerun-safety engine. The rules of Part F are unchanged: a reader that shows AVAILABLE_BUT_UNCHANGED can satisfy R12; UNAVAILABLE or UNKNOWN still gives R9; nothing is assumed.
+- Each reader is read-only, has a fixed query or endpoint, and is tested against recorded responses.
+
+Z4.3 Making safety provable for more tasks
+
+- The [triage] marker helper (dag_helpers/triage_marker.py) is offered per platform (Airflow tasks, Databricks notebooks, Glue scripts), with the same marker format and the same most-conservative-wins reading.
+- Owner idempotency declarations (F1) and check-task declarations (L9a) work on every platform, unchanged.
+
+Z5. Fixes through pull requests (Phase 5; amends Rule 2, Rule 8, L2)
+
+For CODE_LOGIC_BUG, SOURCE_SCHEMA_DRIFT, CONFIGURATION (wrong_parameter, when the parameter lives in code), RESOURCE_QUOTA (memory, when the setting lives in code) and IMPORT_FAILURE, the agent may propose the fix as a pull request.
+
+- New remediation kind CODE_CHANGE_PROPOSAL. It is not an ActionType: the executor never applies it, and no orchestrator is called.
+- Repository and paths. A HUMAN ADMIN registers, per pipeline, the Git repository and the paths the agent may change. A diff touching any other path, any CI or workflow file, any dependency manifest, or any file containing credentials is refused by code, not by the model.
+- Drafting. The LLM drafts the diff, only with LLM consent for the connection (B3). Deterministic checks then run, and any failure discards the draft: paths within the allowlist; at most PR_MAX_CHANGED_LINES lines (default 40); the secret scrubber finds nothing; Python files pass ast.parse; no new network address, credential, shell or SQL statement introduced. A discarded draft leaves the incident MANUAL_FIX_REQUIRED with the reason.
+- Rule 8 exception. The LLM may draft the content of a diff. It never chooses the repository, the paths allowed, the branch, the reviewers or anything the executor runs, and its diff becomes effective only through a human merge in the Git host.
+- Approval, step 1 (in the agent). A listed APPROVER approves opening the pull request for the exact diff, bound by hash like any plan. Only then the agent pushes a branch named triage/<incident_id> and opens the pull request. It never pushes to the default branch and never merges.
+- Approval, step 2 (in the Git host). A person reviews and merges under the repository's own branch protection. Before opening, the agent checks read-only that the default branch requires a review; if not, it opens nothing and says why.
+- Git credentials. A dedicated token that can create branches and pull requests only, saved like write credentials (B4, B5): typed and encrypted or an allowed env: reference, fingerprinted, rotatable, never shown.
+- After the merge. The agent never assumes the fix is deployed. It waits (Z4.1) until the platform shows the new code (a new DAG or job version, or the file content changed), then the L10 fix confirmation applies, and the rerun is a separate plan with its own approval. Approving the pull request never approves the rerun.
+- The diff is shown inert (Part H display rules). It is never evidence.
+
+Z6. Allowlisted setting changes (Phase 6; amends L2)
+
+For CONFIGURATION failures caused by a missing or wrong non-secret setting (an Airflow Variable, or a platform's equivalent such as a job parameter), a new ActionType SET_PIPELINE_SETTING may be added.
+- A HUMAN ADMIN allowlists, per pipeline, the exact setting names the agent may set. Names that look like secrets (password, secret, token, key, credential, dsn, conn and similar) can never be allowlisted.
+- The value is never chosen by the LLM (Rule 8). It comes from a person: the engineer proposes it on the Solution card, and the approver sees the old and the new value.
+- Unlike a clear, this can be undone: the plan records the old value, and a rollback plan (restoring it) can be approved the same way.
+- The write identity needs permission to edit settings, which is broader than clearing. It is a separate write identity, saved and checked like any other (B4), and the healing checklist says so.
+
+Z7. What stays manual on every platform
+
+These are never healed by the agent, in any phase:
+- Credentials, permissions and connections: expired or wrong credentials, permission denied, missing connections. The agent never holds administrative access to secrets or permissions.
+- Data repair: corrupted data, data-quality violations, volume anomalies. At most a Solution card describes the steps.
+- Unknown causes, and any remediation with LOW remediation confidence.
+- Reruns that are UNSAFE (for example a partial write on a non-idempotent task). The fix is making the task idempotent, which may be a Z5 pull request.
+- Every L2 prohibition listed in Z3.3.
+For these the agent diagnoses, writes steps, waits for "fix applied", re-checks, and then proposes the rerun for approval, as in V1 (L10).
+
+Z8. New invariants (each requires a named test when its phase is built)
+
+- I29 Every platform: each executor acts only on the enumerated list; its read client sends no request outside GET and its named read-only POST list; each L7 read that fails gives BLOCKED; a LINKED_NEW_RUN dispatch names the failed run as parent and runs only the enumerated steps; no fallback to another connection or platform.
+- I30 Waiting: AWAITING_CAUSE_CLEARED never executes anything; re-checks are read-only and audited; the window ends in MANUAL_FIX_REQUIRED; approval is still required after cause-cleared evidence appears.
+- I31 State readers: Part F's outcomes are unchanged for every rule; UNAVAILABLE and UNKNOWN state never become unchanged; each reader's query passes the SQL policy.
+- I32 Pull requests: the agent never merges, never pushes to the default branch, never opens a pull request without the approval of the exact diff hash or without branch protection requiring review; refused paths, oversize diffs and secrets discard the draft; approving a pull request never approves a rerun; the Git token never appears anywhere B5 lists.
+- I33 Setting changes: only allowlisted names; secret-like names cannot be allowlisted; the LLM never supplies a value; the old value is recorded and a rollback plan exists.
+
+Z9. Open questions for the owner
+
+1. Which platforms come after Databricks Jobs, in what order, and which test accounts (Azure, AWS, a Dagster or Prefect instance) are available? Each costs money or setup.
+2. Is LINKED_NEW_RUN (Z3.3) acceptable, or should V2 heal only platforms that recover in place?
+3. Should single jobs that can only "start again" (no repair, no parent link) stay manual (this draft) or get a separate, riskier action?
+4. Where the platform has no no-change preview, may write access be used while "not verified" (Z3.2)?
+5. Which Git host(s) for Z5 (GitHub, Azure DevOps, GitLab, Bitbucket), and is the agent-side approval before opening a pull request wanted, or is review in the Git host enough?
+6. For Z6, who supplies a setting's value: only the engineer, or also a value read from the setting's own history?
+
+Answers (owner, 2026-12-21: "go with your recommendations"):
+1. Databricks Jobs next. The platform after it is chosen when Databricks is done, among those with a test account available then; ADF or Glue is preferred. No platform is built without a sandbox to test it on.
+2. Yes, LINKED_NEW_RUN is acceptable, only under every limit of Z3.3.
+3. They stay manual.
+4. No. Write access must be verified, by a no-change preview or by the read-only permission check of Z3.2; otherwise nothing on that connection can be approved.
+5. Partly answered: the agent-side approval of the exact diff before a pull request is opened is wanted (Z5 as drafted). The Git host is decided when Phase 5 starts (this repository is on GitHub). Z5 stays not approved until then.
+6. Only a person (the engineer proposes, the approver sees the old and new value). Never a value read from history or chosen by the LLM. Z6 stays not approved until Phase 6.
+
+Z10. Amendments that take effect on approval
+
+| Subsection | Amends |
+|---|---|
+| Z3 | A4 (V1 scope), B2 (boundaries per platform), B4 and B5 (per connection), J (one adapter per platform), L2 (recovery kinds, LINKED_NEW_RUN), O (/connections), P (Connect a platform) |
+| Z4 | C12 (AWAITING_CAUSE_CLEARED), L1 and L10 (waiting instead of manual), F (state readers feed the engine; rules unchanged), R (scenario 12, overlapping run still active: the class stays BLOCKED and the incident waits; nothing runs) |
+| Z5 | Rule 2 and Rule 8 (drafted diffs, merged only by a person), L2 (Git operations, limited to branch and pull request) |
+| Z6 | L2 (one more ActionType), L1 (CONFIGURATION may be AUTOMATABLE through it) |
+
+Every other Part stays as written. Where this Part and an earlier Part disagree, the earlier Part governs until the subsection here is approved. Approved subsections are listed in Z0's approval record.
+
+Z11. Automatic registration and continuous monitoring (amends N, P, Q, B5; approved 2026-12-21)
+
+Approved 2026-12-21: the owner answered "Approved" to: automatic registration with every answer "Don't know" and healing off, the poller on by default with one read per connection, and suggested answers that count only when a person confirms them.
+
+Z11.1 Automatic registration
+- With AUTO_REGISTER_PIPELINES=true (default), the server registers every DAG the read account of a connection can see that is not yet registered anywhere. This happens right after a connection is saved, and then every AUTO_REGISTER_MINUTES (default 60; 0 = only when a connection is saved). The listing is the same read-only one as Connect (up to its cap); nothing but GET is sent.
+- Such a registration has every task answer "Don't know" (so rerun safety is UNKNOWN for every task, Part F), healing off, no allowed actions and no approvers, and the connection's environment. It can be diagnosed and guided, never healed, until people answer and an admin sets healing up (Part Q checklist, I22).
+- It is audited as PIPELINE_REGISTERED with actor SYSTEM and auto_registered=true. It sends no notice (as importing does not, Part Q).
+- It never changes an existing registration (answers, switches, allowed actions, approvers, declarations), never takes a DAG registered from another connection (A8: skipped, never a 409 loop), and never unregisters a pipeline whose DAG disappeared. A deleted connection is never swept.
+- LLM consent is unchanged (B3): auto-registered pipelines follow their connection's consent.
+
+Z11.2 Continuous monitoring
+- POLLER_ENABLED now defaults to true (POLL_INTERVAL_SECONDS, default 60).
+- For each connection, one sweep sends one GET listing failed task instances across all DAGs that started within POLL_LOOKBACK_HOURS (default 24), through the documented ~ wildcard. Only task instances of pipelines registered from that connection are considered.
+- For each failed DAG run not yet seen, one GET reads the run. Only a run in the failed state is passed to intake; a run still running is read again in a later sweep. At most POLL_MAX_NEW_RUNS (default 20) runs are read per connection per sweep; the rest wait for the next sweep.
+- Pipelines registered without a connection keep the per-pipeline read of V1.
+- Intake is the webhook's: deduplication (Part N) makes a repeated sighting a no-op. The poller reads only; it never approves, executes or changes anything, and a failed read of one connection never stops the others.
+- GET /monitoring (any signed-in principal, read-only) shows whether the poller and automatic registration are on, their intervals, and per connection the time and result of the last sweep (counts and a fixed-text reason only, never a response body). The Overview page shows it.
+
+Z11.3 Suggested answers
+- For each task, the server may suggest answers from the task's operator class as Airflow reports it (class_ref.class_name), using a fixed table in code: a sensor (class name ending in Sensor), an SQL check operator (SQLCheckOperator, SQLValueCheckOperator, SQLIntervalCheckOperator, SQLThresholdCheckOperator, SQLColumnCheckOperator, SQLTableCheckOperator) or EmptyOperator suggests "Writes nothing", "Safe to run twice: yes" and "Remembers nothing". No other operator gets a suggestion, and "Two runs at once?" is never suggested. The LLM never suggests an answer.
+- A suggestion is shown as a suggestion, with its reason ("suggested from the operator <class>; confirm only if true"). It is never saved by itself and is never part of a registration, a policy or rerun safety. It counts only when an ENGINEER or ADMIN saves the answers (Register this pipeline), as any answer does; the audit records which saved answers had been suggested.
+- An answer a person already saved is shown instead of a suggestion: a suggestion only fills a field whose saved answer is "Don't know".
+
+Z11.4 Invariant I34 (each requires a named test)
+- automatic registration registers only unregistered DAGs, with every answer unknown, healing off and no approvers, audited as SYSTEM, sends only GET and no notice, and is off with AUTO_REGISTER_PIPELINES=false;
+- it never changes an existing registration and never takes a DAG registered from another connection;
+- the poller sends one cross-DAG GET per connection per sweep, considers only that connection's registered pipelines, passes only failed runs to intake, respects POLL_MAX_NEW_RUNS, and never opens a second incident for the same failure;
+- suggestions come only from the fixed table, never for "Two runs at once?", are never saved without a person, never replace a saved answer, and never change rerun safety until saved.

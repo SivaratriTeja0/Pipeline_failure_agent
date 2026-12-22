@@ -100,6 +100,12 @@ _OUTCOMES: dict[IncidentState, tuple[str, ProgressOutcome]] = {
         "Airflow to show a newer, successful run of the failed task. Until then the fix is unproven.", what_you_can_do="Trigger a test run of this task in Airflow (this agent cannot "
         "trigger runs), or wait for the next scheduled run, then click Re-check. Nothing is re-run until a later "
         "run succeeds and you approve a rerun.", tone="info")),
+    S.AWAITING_CAUSE_CLEARED: ("solution_ready", ProgressOutcome(
+        title="Waiting for the cause to clear", what_happened="A retry should fix this once the cause has cleared "
+        "(for example an overlapping run finishing, an upstream task succeeding, or a temporary problem passing). The "
+        "agent re-checks read-only; nothing is re-run while it waits.", what_you_can_do="Nothing yet. Click Re-check "
+        "to look now. If the cause clears, a rerun is proposed for approval; if it does not clear in time, the "
+        "incident comes back to a person.", tone="info")),
 }
 
 _ORDER = ("diagnosed", "solution_ready", "accepted", "fixing", "verifying", "healthy")
@@ -222,5 +228,6 @@ def build_progress(incident_id: str, state: IncidentState, events: Sequence[Audi
                                   tone="ok")
     return Progress(incident_id=incident_id, incident_state=state, stages=stages, outcome=outcome, healthy=healthy,
                     active=state not in _TERMINAL and state is not S.AWAITING_APPROVAL
-                    and state is not S.AWAITING_FIX_CONFIRMATION, verification_caveat=STATE_ONLY_CAVEAT,
+                    and state is not S.AWAITING_FIX_CONFIRMATION and state is not S.AWAITING_CAUSE_CLEARED,
+                    verification_caveat=STATE_ONLY_CAVEAT,
                     dry_run=dry_run, healing_off=healing_off)

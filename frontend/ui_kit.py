@@ -22,6 +22,7 @@ TONES: dict[str, str] = {
     "EXECUTING": "blue", "VERIFYING": "blue", "POLICY_VALIDATING": "blue", "REVALIDATING": "blue",
     "INVESTIGATING": "blue", "RE_INVESTIGATING": "blue", "DIAGNOSED": "blue", "PLAN_PROPOSED": "blue",
     "DETECTED": "blue", "MANUAL_FIX_REQUIRED": "amber", "AWAITING_FIX_CONFIRMATION": "amber",
+    "AWAITING_CAUSE_CLEARED": "amber",
     "ESCALATED": "red", "BLOCKED": "red", "EXECUTION_UNCERTAIN": "red", "RECONCILING": "amber",
     "REJECTED": "gray", "EXPIRED": "gray", "CANCELLED": "gray",
     # remediation classes
@@ -40,6 +41,7 @@ TONES: dict[str, str] = {
     # guided fix: solution card fix types and re-check verdicts
     "AUTO_RETRY": "orange", "GUIDED_MANUAL": "amber", "NO_ACTION": "green",
     "CONFIRMED": "green", "REFUTED": "red", "UNCONFIRMED": "amber",
+    "CLEARED": "green", "STILL_WAITING": "amber", "ENDED": "gray",
 }
 RISK_TONES = {"LOW": "green", "MEDIUM": "amber", "HIGH": "red"}  # risk reads the other way round from confidence
 DOTS = {"green": "🟢", "amber": "🟡", "orange": "🟠", "red": "🔴", "blue": "🔵", "gray": "⚪"}

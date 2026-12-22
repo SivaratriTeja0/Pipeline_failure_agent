@@ -89,3 +89,37 @@ def registration_from_answers(*, pipeline_id: str, platform: str, environment: s
         pipeline_id=pipeline_id, pipeline_name=pipeline_name or pipeline_id, platform=platform,
         environment=environment, healing_enabled=False, connection_id=connection_id,
         task_policies={task: policy_from_answers(answers[task]) for task in task_ids})
+
+
+# --------------------------------------------------------------------------- suggested answers (SPEC Z11.3)
+
+# Operators that only read or wait. Fixed in code; the LLM never suggests an answer, and "Two runs at once?" is never
+# suggested (it depends on the target, which the operator does not show).
+SQL_CHECK_OPERATORS = frozenset({"SQLCheckOperator", "SQLValueCheckOperator", "SQLIntervalCheckOperator",
+                                 "SQLThresholdCheckOperator", "SQLColumnCheckOperator", "SQLTableCheckOperator"})
+_READS_ONLY: dict[str, str] = {"writes": "none", "repeat_safe": "yes", "state": "none"}
+UNKNOWN_ANSWERS = TaskAnswers(writes="dont_know", repeat_safe="dont_know", state="dont_know", overlap="dont_know")
+
+
+def suggest_answers(class_name: str | None) -> tuple[dict[str, str], str] | None:
+    """The suggested answers for a task with this operator class, and why; None when the table has no entry.
+    A suggestion is never saved by itself: it counts only when a person saves the answers (Register this
+    pipeline), as any answer does."""
+    if not class_name or not class_name.isidentifier():
+        return None
+    if class_name.endswith("Sensor") or class_name in SQL_CHECK_OPERATORS or class_name == "EmptyOperator":
+        return dict(_READS_ONLY), f"suggested from the operator {class_name}; confirm only if true"
+    return None
+
+
+def answer_defaults(saved: TaskAnswers | None, class_name: str | None) -> tuple[dict[str, str], list[str], str | None]:
+    """What the import form shows for one task: the saved answers, with a suggestion filling only the fields whose
+    saved answer is "dont_know" (a saved answer always wins). Returns (answers, suggested fields, reason)."""
+    answers = (saved or UNKNOWN_ANSWERS).model_dump()
+    suggestion = suggest_answers(class_name)
+    if suggestion is None:
+        return answers, [], None
+    fields = [f for f, v in suggestion[0].items() if answers[f] == "dont_know"]
+    for f in fields:
+        answers[f] = suggestion[0][f]
+    return answers, fields, (suggestion[1] if fields else None)

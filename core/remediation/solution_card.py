@@ -47,6 +47,7 @@ from core.evidence.dag_code import DAG_CODE, DagCodeInfo
 from core.remediation.guidance import (NAMED_IN_THE_LOG, RETRY_WATCH, SignalLine, fill, guidance_for,
                                        primary_signal)
 from core.remediation.progress import STATE_ONLY_CAVEAT
+from core.remediation.waiting import waiting_text
 from core.taxonomy.categories import FailureCategory
 from security.change_screening import asks_for_secret, screen_suggested_change
 from security.pii import mask_pii
@@ -127,6 +128,42 @@ _HEALING_NOT_SET_UP_STEPS = [
     "task instances, which an approver must approve.",
     "Meanwhile, re-run task {task} in Airflow yourself only if it is safe to do so.",
 ]
+# SPEC Z4.1: the incident waits (read-only re-checks) for a cause that may still clear. Code-written, never LLM prose.
+_WAITING_STEPS = [
+    "The agent is waiting for {waiting}. It re-checks Airflow read-only every few minutes; nothing is re-run while "
+    "it waits.",
+    "When it sees that the cause has cleared, it diagnoses the run again and can propose clearing the failed task "
+    "instances of run {run}; an approver must approve that. You can also click Re-check yourself.",
+    "If the cause has not cleared within the waiting window, or the run is changed outside the agent, the incident "
+    "comes back to a person.",
+]
+WAITING_ENDED_HEADLINE = "The agent stopped waiting for the cause to clear; a person needs to decide."
+_WAITING_ENDED_STEPS = [
+    "{summary}",
+    "Look at run {run} of DAG {dag} in Airflow: check whether the cause of the failure of task {task} has gone.",
+    "Re-run task {task} in Airflow yourself only if it is safe to do so, then close this incident with a note.",
+]
+
+
+def waiting_effect(waiting: str) -> str:
+    return (f"Nothing yet: I am waiting for {waiting}, re-checking read-only. When it has cleared I will diagnose "
+            "again and may propose clearing the failed task instances of this run; that proposal needs its own "
+            "approval.")
+
+
+def waiting_ended_card(card: SolutionCard, summary: str, task: str, run: str, dag: str, now: datetime) -> SolutionCard:
+    """The card once waiting ended (SPEC Z4.1): written by code from the re-check's own summary, never by the LLM,
+    so it no longer says the agent is waiting."""
+    ids = next((s.evidence_ids for s in card.steps if s.evidence_ids), [])
+    steps = [Claim(claim_id=f"c-step-wait-ended-{n}", kind=ClaimKind.RECOMMENDATION, evidence_ids=ids,
+                   text=text.format(summary=summary, task=task, run=run, dag=dag))
+             for n, text in enumerate(_WAITING_ENDED_STEPS, start=1)]
+    return card.model_copy(update={
+        "headline": WAITING_ENDED_HEADLINE, "steps": steps, "waiting_for": None, "suggested_change": None,
+        "what_happens_if_accepted": "Nothing: no plan exists. The agent stopped waiting and will not re-run anything.",
+        "primary_action": None, "llm_written": [], "created_at": now})
+
+
 _HEADLINES: dict[FixType, str] = {
     FixType.AUTO_RETRY: "A temporary problem stopped the task; a retry should fix it.",
     FixType.GUIDED_MANUAL: "The task needs a fix only a person can make.",
@@ -266,7 +303,7 @@ def render_plan_effect(plan: RemediationPlan | None, fix_type: FixType, executio
 def primary_action_for(fix_type: FixType, state: IncidentState, incident_id: str,
                        plan: RemediationPlan | None) -> PrimaryAction | None:
     """The one next step, as a label and an existing authenticated endpoint. Derived from the live state."""
-    if state is IncidentState.AWAITING_FIX_CONFIRMATION:
+    if state in (IncidentState.AWAITING_FIX_CONFIRMATION, IncidentState.AWAITING_CAUSE_CLEARED):
         return PrimaryAction(label="Re-check", endpoint=f"/incidents/{incident_id}/recheck")
     if state in (IncidentState.AWAITING_APPROVAL, IncidentState.PLAN_PROPOSED) and plan is not None:
         return PrimaryAction(label="Accept & fix", endpoint=f"/remediation/{plan.remediation_id}/approve")
@@ -339,14 +376,19 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
     # headline + plain cause. A BLOCKED headline states a safety fact computed by code: never LLM-written.
     not_proven = _safety_not_proven(report)
     not_set_up = report.remediation_class is RemediationClass.MANUAL_FIX_REQUIRED and HEALING_NOT_SET_UP in report.limitations
+    waiting = (waiting_text(report.failure_category)
+               if report.incident_state is IncidentState.AWAITING_CAUSE_CLEARED else None)
     headline = NOT_PROVEN_HEADLINE if not_proven else _HEADLINES[fix_type]
-    if not_set_up:
+    if waiting is not None:
+        headline = (f"{guide.reading} stopped task {names['task']}; a retry should fix it once the cause clears, so "
+                    "the agent is waiting.")
+    elif not_set_up:
         headline = HEALING_NOT_SET_UP_HEADLINE
     elif fix_type is FixType.GUIDED_MANUAL:
         headline = f"{guide.reading} stopped task {names['task']}; a person needs to fix it."
     elif fix_type is FixType.AUTO_RETRY:
         headline = f"{guide.reading} stopped task {names['task']}; it has cleared since, so a retry should fix it."
-    if draft is not None and fix_type not in (FixType.UNKNOWN, FixType.BLOCKED) and not not_set_up:
+    if draft is not None and fix_type not in (FixType.UNKNOWN, FixType.BLOCKED) and not not_set_up and waiting is None:
         cleaned = clean_text(draft.headline, 160)
         if cleaned and live_prose:
             headline = cleaned
@@ -381,7 +423,11 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
         steps.append(Claim(claim_id="c-step-credential", text=_CREDENTIAL_STEP, kind=ClaimKind.RECOMMENDATION,
                            evidence_ids=anchor_ids))
     fixed: list[Claim] = []  # code-written steps that lead the card (never replaced by AI steps)
-    if not_set_up and anchor_ids:
+    if waiting is not None and anchor_ids:
+        fixed += [Claim(claim_id=f"c-step-wait-{n}", text=named(text.replace("{waiting}", waiting)),
+                        kind=ClaimKind.RECOMMENDATION,
+                        evidence_ids=anchor_ids) for n, text in enumerate(_WAITING_STEPS, start=1)]
+    elif not_set_up and anchor_ids:
         fixed += [Claim(claim_id=f"c-step-setup-{n}", text=named(text), kind=ClaimKind.RECOMMENDATION,
                         evidence_ids=anchor_ids) for n, text in enumerate(_HEALING_NOT_SET_UP_STEPS, start=1)]
     elif not_proven and anchor_ids:
@@ -394,7 +440,8 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
                                evidence_ids=anchor_ids))
         fixed.append(Claim(claim_id="c-step-not-proven-manual", text=_NOT_PROVEN_MANUAL_STEP,
                            kind=ClaimKind.RECOMMENDATION, evidence_ids=anchor_ids))
-    if draft is not None and fix_type in (FixType.GUIDED_MANUAL, FixType.AUTO_RETRY, FixType.BLOCKED) and not not_set_up:
+    if (draft is not None and fix_type in (FixType.GUIDED_MANUAL, FixType.AUTO_RETRY, FixType.BLOCKED)
+            and not not_set_up and waiting is None):
         for n, step in enumerate(draft.steps, start=1):
             ids = _cited(step, known)
             text = clean_text(step.text, 600)
@@ -418,7 +465,7 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
             steps += [Claim(claim_id=f"c-step-t{n}", text=named(text), kind=ClaimKind.RECOMMENDATION,
                             evidence_ids=anchor_ids) for n, text in enumerate(written, start=1)]
     steps = fixed + steps
-    if fix_type is FixType.GUIDED_MANUAL and not not_set_up:
+    if fix_type is FixType.GUIDED_MANUAL and not not_set_up and waiting is None:
         steps = [s for s in steps[:MAX_STEPS - 1]]
         steps.append(Claim(claim_id="c-step-test-run", text=test_run_step(next_run_at, now=now, paused=paused),
                            kind=ClaimKind.RECOMMENDATION,
@@ -430,7 +477,9 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
     suppressed: str | None = None
     proposed = draft.suggested_change if draft is not None else None
     if proposed is not None:
-        if fix_type is not FixType.GUIDED_MANUAL:
+        if waiting is not None:
+            suppressed = "no change is suggested while the agent waits for the cause to clear"
+        elif fix_type is not FixType.GUIDED_MANUAL:
             suppressed = f"no change is suggested for a {fix_type.value} fix"
         elif injection_suspected:
             suppressed = "instruction-like text was found in the evidence (possible prompt injection)"
@@ -468,7 +517,9 @@ def build_solution_card(*, report: UniversalTriageReport, plan: RemediationPlan 
         investigation_cycle=report.investigation_cycles[-1].cycle if report.investigation_cycles else 1,
         remediation_id=plan.remediation_id if plan else None, headline=headline, plain_cause=plain_cause,
         fix_type=fix_type, steps=steps, suggested_change=suggested, suggested_change_suppressed=suppressed,
-        what_happens_if_accepted=render_plan_effect(plan, fix_type, execution_mode, safety_not_proven=not_proven),
+        what_happens_if_accepted=(waiting_effect(waiting) if waiting is not None
+                                  else render_plan_effect(plan, fix_type, execution_mode, safety_not_proven=not_proven)),
+        waiting_for=waiting,
         what_the_agent_will_not_do=list(WILL_NOT_DO), risks=risks, root_cause_confidence=report.confidence,
         remediation_confidence=report.remediation_confidence, rerun_safety=report.rerun_safety,
         remediation_class=report.remediation_class, verification_caveat=STATE_ONLY_CAVEAT,

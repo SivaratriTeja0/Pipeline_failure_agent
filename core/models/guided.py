@@ -132,6 +132,8 @@ class SolutionCard(StrictModel):
     llm_written: list[str] = Field(default_factory=list, description="fields whose text came from the LLM")
     limitations: list[str] = Field(default_factory=list)
     created_at: datetime
+    # SPEC Z4.1: what the incident is waiting for while in AWAITING_CAUSE_CLEARED (code-written), else None
+    waiting_for: str | None = None
 
 
 # --------------------------------------------------------------------------- progress tracker

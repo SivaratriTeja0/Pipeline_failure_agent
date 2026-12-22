@@ -189,6 +189,8 @@ def _outcome(state: str, verification: str | None) -> str:
         return "in progress"
     if state in _CLOSED_WITHOUT_FIX:
         return "closed without a fix"
+    if state == "AWAITING_CAUSE_CLEARED":
+        return "waiting for the cause to clear"
     return "needs a person"  # MANUAL_FIX_REQUIRED, AWAITING_FIX_CONFIRMATION, BLOCKED, ESCALATED, EXECUTION_UNCERTAIN
 
 

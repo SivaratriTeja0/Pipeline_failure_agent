@@ -7,6 +7,9 @@ Wires the investigation side (TriageAgent - produces data only) to the healing b
   RECOVERY_FAILED   -> re-investigate (new cycle, own 5-call budget) until MAX_HEALING_CYCLES -> ESCALATED
   INCONCLUSIVE      -> ESCALATED (never closes the incident)
   MANUAL_FIX_REQUIRED -> engineer attests the fix (POST /incidents/{id}/fix-applied) -> AWAITING_FIX_CONFIRMATION
+  AWAITING_CAUSE_CLEARED (SPEC Z4.1) -> read-only re-checks (POST /incidents/{id}/recheck, or the sweeper) ->
+                      cause cleared: re-investigation, whose plan needs its own approval; window over or the run
+                      changed outside the agent: MANUAL_FIX_REQUIRED, and a person is notified
                       -> read-only re-check (POST /incidents/{id}/recheck); only a CONFIRMED fix leads to
                          re-investigation, which may propose a rerun plan that needs its own approval
 
@@ -18,7 +21,7 @@ from a request body. Phase 5 exposes these operations over HTTP.
 
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel
@@ -88,6 +91,7 @@ from core.taxonomy.categories import FailureCategory
 from core.remediation.audit import AuditLog
 from core.remediation.conditions import current_conditions, describe_changes
 from core.remediation.fix_confirmation import FixCheck, FixVerdict, assess_fix
+from core.remediation.waiting import WaitCheck, WaitVerdict, assess_wait, waiting_text
 from core.remediation.outcome import ended_by_dry_run_only
 from core.remediation.selector import FAILED, action_signature
 from core.safety.check_declaration import CheckTaskDeclaration, check_task_refusal, graph_refusal
@@ -98,7 +102,7 @@ from core.safety.declaration import (
     policy_digest,
     refusal_reason,
 )
-from core.remediation.solution_card import build_solution_card, fix_type_for
+from core.remediation.solution_card import build_solution_card, fix_type_for, waiting_ended_card
 from notifications.notifier import (
     NotificationKind,
     Notifier,
@@ -124,7 +128,7 @@ class HealingOutcome(BaseModel):
 class RecheckOutcome(BaseModel):
     """Result of a fix re-check: the deterministic verdict, and the re-investigation if it ran."""
 
-    check: FixCheck
+    check: FixCheck | WaitCheck  # WaitCheck: a re-check while waiting for the cause to clear (SPEC Z4.1)
     reinvestigation: TriageResult | None = None
     incident_state: IncidentState
 
@@ -145,6 +149,7 @@ class HealingOrchestrator:
         notifier: Notifier | None = None,
         report_sink: Callable[[UniversalTriageReport], None] | None = None,
         card_sink: Callable[[SolutionCard], None] | None = None,
+        card_source: Callable[[str], SolutionCard | None] | None = None,
         ui_base_url: str = "http://localhost:8501",
         write_access: WriteAccess | None = None,
         llm_consent: Callable[[PipelineRegistration], str | None] | None = None,
@@ -153,6 +158,7 @@ class HealingOrchestrator:
         self._provider = provider
         self._llm_consent = llm_consent
         self._card_sink = card_sink
+        self._card_source = card_source
         self.cards: dict[str, SolutionCard] = {}
         self._notifier = notifier
         self._report_sink = report_sink
@@ -331,7 +337,7 @@ class HealingOrchestrator:
     # SPEC Part N, "Healing set up after the diagnosis": states from which a setup change allows a re-triage.
     SETUP_RETRIAGE_STATES = SUPERSEDABLE | frozenset({
         IncidentState.MANUAL_FIX_REQUIRED, IncidentState.NO_ACTION_REQUIRED, IncidentState.AWAITING_FIX_CONFIRMATION,
-        IncidentState.PLAN_PROPOSED, IncidentState.AWAITING_APPROVAL})
+        IncidentState.PLAN_PROPOSED, IncidentState.AWAITING_APPROVAL, IncidentState.AWAITING_CAUSE_CLEARED})
     SETUP_CHANGED = "healing setup changed; diagnosed again"
     _WRITE_CREDENTIAL_EVENTS = frozenset({AuditEventType.AIRFLOW_CREDENTIALS_REPLACED,
                                           AuditEventType.AIRFLOW_CREDENTIALS_REMOVED})
@@ -649,9 +655,97 @@ class HealingOrchestrator:
     def recheck(self, incident_id: str, principal: Principal | None) -> RecheckOutcome:
         """Read Airflow again (read-only) and judge whether the attested fix worked. CONFIRMED -> full
         re-investigation (a rerun, if proposed, still needs its own approval). Otherwise the incident stays in
-        AWAITING_FIX_CONFIRMATION and nothing runs."""
+        AWAITING_FIX_CONFIRMATION and nothing runs. An incident waiting for its cause to clear (SPEC Z4.1) gets the
+        waiting re-check instead."""
         engineer = self._require_engineer(principal, incident_id, "re-check a fix")
+        if self.store.get_incident(incident_id).state is IncidentState.AWAITING_CAUSE_CLEARED:
+            return self._cause_recheck(incident_id, actor=engineer.audit_actor, requested_by=engineer.principal_id)
         return self._recheck(incident_id, actor=engineer.audit_actor, requested_by=engineer.principal_id)
+
+    def auto_cause_recheck(self, incident_id: str) -> RecheckOutcome:
+        """The waiting re-check run by the WAIT_RECHECK_MINUTES sweeper (actor SYSTEM). It only reads; a cleared
+        cause leads to re-investigation, and any plan still needs its own approval (SPEC Z4.1)."""
+        return self._cause_recheck(incident_id, actor="SYSTEM", requested_by="SYSTEM:wait-recheck")
+
+    def waiting_since(self, incident_id: str) -> datetime | None:
+        """When the incident first started waiting for its cause to clear (its audit trail). A re-investigation that
+        waits again never moves this, so the window is never extended."""
+        for event in self.audit.events(incident_id):
+            if (event.event_type is AuditEventType.INCIDENT_STATE_CHANGED
+                    and event.payload.get("to") == IncidentState.AWAITING_CAUSE_CLEARED.value):
+                return event.timestamp
+        return None
+
+    def _card_after_waiting(self, incident: IncidentRecord, summary: str) -> None:
+        """Replace the waiting card so it no longer says the agent is waiting (code-written; no LLM request)."""
+        card = self.cards.get(incident.incident_id)
+        if card is None and self._card_source is not None:
+            card = self._card_source(incident.incident_id)
+        if card is None:
+            return
+        event = incident.event
+        card = waiting_ended_card(card, summary, task=event.task_id or "(unknown task)",
+                                  run=event.platform_run_id or event.execution_id, dag=event.pipeline_id,
+                                  now=self._clock())
+        self.audit.record(incident_id=incident.incident_id, actor="SYSTEM",
+                          event_type=AuditEventType.SOLUTION_CARD_GENERATED, remediation_id=card.remediation_id,
+                          payload={"fix_type": card.fix_type.value, "cycle": card.investigation_cycle,
+                                   "steps": len(card.steps), "llm_written": [], "suggested_change": False,
+                                   "draft_rejected": None, "waiting_ended": True})
+        self.cards[incident.incident_id] = card
+        if self._card_sink is not None:
+            self._card_sink(card)
+
+    def _cause_recheck(self, incident_id: str, *, actor: str, requested_by: str) -> RecheckOutcome:
+        incident = self.store.get_incident(incident_id)
+        if incident.state is not IncidentState.AWAITING_CAUSE_CLEARED:
+            raise PlanStateError(f"incident is {incident.state.value}; only an incident waiting for its cause to "
+                                 "clear gets this re-check")
+        event = incident.event
+        now = self._clock()
+        cycle = incident.investigation_cycle + 1
+        req = ReadRequest(pipeline_id=event.pipeline_id, execution_id=event.execution_id, task_id=event.task_id,
+                          attempt_number=event.attempt_number, investigation_cycle=cycle,
+                          declared_upstream=incident.registration.declared_upstream(event.task_id))
+        freshness = FreshnessContext(pipeline_id=event.pipeline_id, execution_id=event.execution_id,
+                                     attempt_number=event.attempt_number, investigation_cycle=cycle, now=now)
+        fresh: list[EvidenceItem] = []
+        run_still_failed: bool | None = None
+        # read-only, the same reads the diagnosis used to look for cause-cleared evidence
+        for read in (self._adapter.get_run_history, self._adapter.get_pipeline_state, self._adapter.get_upstream_status):
+            try:
+                result = read(req)
+            except AdapterError:
+                continue
+            if result.status is ReadStatus.AVAILABLE:
+                fresh.extend(result.evidence)
+        for item in fresh:
+            if item.metadata.get("state_kind") == "orchestrator_run_state" and isinstance(item.value, dict):
+                run_still_failed = item.value.get("state") == "failed"
+        fresh = EvidencePipeline().sanitize(EvidencePipeline.label(fresh, freshness))
+        category = incident.category or FailureCategory.OTHER_UNKNOWN
+        check = assess_wait(category=category, waiting=waiting_text(category), fresh=fresh,
+                            failure_time=event.failure_time, run_still_failed=run_still_failed,
+                            waiting_since=self.waiting_since(incident_id), now=now,
+                            window=timedelta(hours=self.settings.wait_recheck_for_hours))
+        self._life.record(incident_id, AuditEventType.CAUSE_RECHECK_COMPLETED,
+                          {"verdict": check.verdict.value, "summary": check.summary, "looked_for": check.looked_for,
+                           "found": check.found, "checked": check.checked, "evidence_ids": check.evidence_ids,
+                           "requested_by": requested_by}, actor=actor)
+        if check.verdict is WaitVerdict.STILL_WAITING:
+            return RecheckOutcome(check=check, incident_state=self._life.state(incident_id))
+        if check.verdict is WaitVerdict.ENDED:
+            self._life.move(incident_id, IncidentState.MANUAL_FIX_REQUIRED, actor=actor, reason=check.summary)
+            self._card_after_waiting(incident, check.summary)
+            self._notify(outcome_notification(
+                NotificationKind.ESCALATION, incident_id, "Stopped waiting for the cause to clear: a person decides",
+                {"pipeline": event.pipeline_id, "task": event.task_id or "", "summary": check.summary,
+                 "incident_state": IncidentState.MANUAL_FIX_REQUIRED.value}, self._ui))
+            return RecheckOutcome(check=check, incident_state=self._life.state(incident_id))
+        self._life.move(incident_id, IncidentState.RE_INVESTIGATING, actor=actor,
+                        reason="cause-cleared evidence found while waiting")
+        result = self._reinvestigate(incident, event, attestations=[])
+        return RecheckOutcome(check=check, reinvestigation=result, incident_state=self._life.state(incident_id))
 
     def auto_recheck(self, incident_id: str) -> RecheckOutcome:
         """The same read-only re-check, run by the optional RECHECK_AUTO_MINUTES sweeper (actor SYSTEM). It only

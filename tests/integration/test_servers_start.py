@@ -47,7 +47,10 @@ def demo_env(tmp: Path, **extra: str) -> dict[str, str]:
     # .env (real LLM keys, another database) can never reach these servers. They always run MOCK on a temp DB.
     env.update({"ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "", "LLM_PROVIDER": "auto",
                 "DATABASE_URL": f"sqlite:///{(tmp / 'servers.db').as_posix()}", "DEMO_MODE": "true",
-                "AUTH_PROVIDER": "demo", "HEALING_ENABLED": "true", "PYTHONPATH": str(REPO), **extra})
+                "AUTH_PROVIDER": "demo", "HEALING_ENABLED": "true", "PYTHONPATH": str(REPO),
+                # SPEC Z11: the background poller and automatic registration are on by default; these servers test
+                # other things, so their results must not depend on when a sweep runs (Z11 has its own tests)
+                "POLLER_ENABLED": "false", "AUTO_REGISTER_PIPELINES": "false", **extra})
     return env
 
 
