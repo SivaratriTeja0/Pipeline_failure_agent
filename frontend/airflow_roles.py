@@ -1,4 +1,4 @@
-"""Which Airflow role each account needs (SPEC Part P, Connect Airflow). Fixed texts, in the same words as the
+"""Which Airflow role each account needs (SPEC Part P, Connect a platform). Fixed texts, in the same words as the
 README's "Airflow least-privilege roles" (a test checks that the README contains each one)."""
 
 READ_ROLE = "Read account: give it the Airflow role Viewer, which is read-only."

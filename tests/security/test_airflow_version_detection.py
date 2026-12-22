@@ -1,4 +1,4 @@
-"""Connect Airflow detects whether it talks to Airflow 2 (REST API v1) or Airflow 3 (v2) from its read-credential
+"""Connect a platform detects whether it talks to Airflow 2 (REST API v1) or Airflow 3 (v2) from its read-credential
 check; a manual choice is asked for only when detection fails.
 
 Detection runs first in the check, GET only, through the same guarded client and within the same per-request

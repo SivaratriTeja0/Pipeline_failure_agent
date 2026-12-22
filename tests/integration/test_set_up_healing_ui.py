@@ -1,4 +1,4 @@
-"""The three "set up healing" pointers (Connect Airflow, the Solution card, Pipelines) only show the way.
+"""The three "set up healing" pointers (Connect a platform, the Solution card, Pipelines) only show the way.
 
 Each one may only open Register Pipeline: clicking it sends no state-changing request (GET only), turns nothing on,
 pre-fills no approvers or allowed actions, and hides no blocking reason. Turning healing on still needs a HUMAN
@@ -90,12 +90,12 @@ def assert_opened_register_pipeline_unchanged(at, url: str, pipeline_id: str, be
     assert registration(url, pipeline_id) == before  # the server's registration is unchanged
 
 
-# ---------------------------------------------------------------- A: Connect Airflow, after registering a DAG
+# ---------------------------------------------------------------- A: Connect a platform, after registering a DAG
 
 
 def test_A_after_registering_the_message_says_an_admin_turns_healing_on_and_the_button_only_opens_settings(
         server, requests_sent):
-    at = app_for(server, "Connect Airflow", principal="demo-admin")  # the button is an admin's (an engineer asks)
+    at = app_for(server, "Connect a platform", principal="demo-admin")  # the button is an admin's (an engineer asks)
     fields = {ti.label: ti for ti in at.text_input}
     fields["Name"].set_value("Set-up-healing test")
     fields["Airflow URL"].set_value("http://fake-airflow")

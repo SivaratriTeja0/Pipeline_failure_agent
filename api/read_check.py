@@ -1,4 +1,4 @@
-"""The read-credential check run by Connect Airflow, read-credential replacement and Test (new-user improvements).
+"""The read-credential check run by Connect a platform, read-credential replacement and Test (new-user improvements).
 
 GET only, through the guarded read client (SPEC B4, I9): the version, the health, then one DAG listed, because
 Airflow 2 answers /health and /version without authentication. Each request has CONNECT_CHECK_REQUEST_TIMEOUT_SECONDS

@@ -1,7 +1,7 @@
 """SPEC Part N "Healing set up after the diagnosis", C12, L5 (reject) and Part P (the card), found in the new-user
 walkthrough: a deployment's first failures are diagnosed before healing is set up, and must not stay stuck.
 
-Each test is a LIVE deployment whose pipeline is imported through Connect Airflow and first diagnosed before write
+Each test is a LIVE deployment whose pipeline is imported through Connect a platform and first diagnosed before write
 access (and, unless said otherwise, healing) is set up, as a new customer does."""
 
 from core.models.enums import AuditEventType, IncidentState

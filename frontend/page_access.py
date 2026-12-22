@@ -5,7 +5,7 @@ from typing import Any
 
 READ_PAGES = frozenset({"Overview", "Failed Runs", "Pipelines", "Incident Details", "Evidence Explorer", "Audit Log",
                         "Reports", "Diagnosis Quality", "Settings", "Limits"})
-ROLE_PAGES = {"ENGINEER": frozenset({"Connect Airflow", "Register Pipeline", "Run Triage"}),
+ROLE_PAGES = {"ENGINEER": frozenset({"Connect a platform", "Register Pipeline", "Run Triage"}),
               "APPROVER": frozenset({"Approvals Queue"})}
 ADMIN_PAGES = frozenset().union(*ROLE_PAGES.values())  # an ADMIN also sees every role's pages ...
 HUMAN_ADMIN_PAGES = frozenset({"Users"})  # ... and, when HUMAN, Users

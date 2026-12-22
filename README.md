@@ -291,7 +291,7 @@ def load(**context):
         write(rows)
 ```
 
-Connect Airflow's import screen and the "not proven" Solution card both point to it. The same lines by hand:
+Connect a platform's import screen and the "not proven" Solution card both point to it. The same lines by hand:
 
 ```python
 import logging
@@ -627,17 +627,17 @@ client sends only that list, with `only_failed: true`. V1 has no per-task allowl
 on the plan panel and rejecting any plan that lists another task (a cascade can add downstream tasks to the list).
 Anyone holding the write credentials, outside the agent, could clear any task of every DAG the role may edit.
 
-**What Connect Airflow shows** next to the credential fields (SPEC Part P), word for word:
+**What Connect a platform shows** next to the credential fields (SPEC Part P), word for word:
 - Read account: give it the Airflow role Viewer, which is read-only.
 - Write account on Airflow 2: a dedicated clear role (for example TriageClear) with can_edit on DAGs, DAG Runs and Task Instances, and can_read on DAGs, DAG Runs, Task Instances and Task Logs. Never Admin.
 - Write account on Airflow 3 with the SimpleAuthManager: the role user (viewer cannot clear). Never admin.
 - Always beside the write fields: This role allows more than clearing: on Airflow 2.10.5 it can also pause DAGs and mark task or run states; on Airflow 3.3.2 the user role can also trigger runs and delete DAG runs. The agent sends only clearTaskInstances, but anyone holding these credentials could do more. Scope the role to the onboarded DAGs and give this account to no one else.
 
-**Checked when you save write access.** The write account must be a different account from the read account: Connect Airflow refuses write credentials with the same token or username (case ignored), and an `env:` reference that is not set on the server. In LIVE, saving write access (or pressing **Test write access**) asks Airflow, as the write user, for one `clearTaskInstances` preview with `dry_run=true` (fixed in code) for the latest run of an imported pipeline. Airflow only lists what it would clear. A 401 or 403 refuses the save with the reason; no imported pipeline, no run or Airflow unreachable saves it marked "not verified". In DRY_RUN nothing but GET is sent, so write access is saved as "not verified in DRY_RUN".
+**Checked when you save write access.** The write account must be a different account from the read account: Connect a platform refuses write credentials with the same token or username (case ignored), and an `env:` reference that is not set on the server. In LIVE, saving write access (or pressing **Test write access**) asks Airflow, as the write user, for one `clearTaskInstances` preview with `dry_run=true` (fixed in code) for the latest run of an imported pipeline. Airflow only lists what it would clear. A 401 or 403 refuses the save with the reason; no imported pipeline, no run or Airflow unreachable saves it marked "not verified". In DRY_RUN nothing but GET is sent, so write access is saved as "not verified in DRY_RUN".
 
 ### Write access in LIVE
 
-In LIVE, healing runs only for a pipeline imported through Connect Airflow, with the write credentials a HUMAN ADMIN
+In LIVE, healing runs only for a pipeline imported through Connect a platform, with the write credentials a HUMAN ADMIN
 of the customer saved for that pipeline's connection (SPEC A8, B5). The operator's `AIRFLOW_WRITE_*` variables are
 never used in LIVE, and LIVE refuses to start while any of them is set. A pipeline registered without a connection
 (the env-configured Airflow) has no executor in LIVE: it can still be investigated with `AIRFLOW_READ_*`.
@@ -654,7 +654,7 @@ never used in LIVE, and LIVE refuses to start while any of them is set. A pipeli
   write user, at most `WRITE_CHECKS_PER_HOUR` times per connection per hour (more get 429); every attempt is audited
   (`WRITE_ACCESS_CHECKED`). A success is "verified" only while all four still hold: the same credential version, the
   same credential values (a keyed fingerprint, below), the server in LIVE, and less than
-  `WRITE_CHECK_MAX_AGE_HOURS` since the check. Connect Airflow shows the status and the reason.
+  `WRITE_CHECK_MAX_AGE_HOURS` since the check. Connect a platform shows the status and the reason.
 - **Fingerprint.** The server keeps an HMAC-SHA256 of the resolved username, password and token, under a key derived
   from `SECRETS_ENCRYPTION_KEY`, so an `env:` reference whose value changed on the server is noticed. It is never
   shown, logged or returned, and it cannot be used to recover a credential.
@@ -691,14 +691,14 @@ For a presentation, add `--pause` (and optionally `--keep`). The run then stops 
 
 Only look while it waits: clearing or triggering anything in Airflow would change the run, and the agent would stop.
 
-To drive the fix yourself through the Streamlit UI instead, use `--interactive` (Airflow 2.10.5 only). After the DAG has failed it starts the agent in LIVE mode and its UI on `http://127.0.0.1:8502`. It asks you to choose a password for the `presenter` principal; the password is typed twice without echo and never stored. The terminal then lists every step (Connect Airflow with `env:` credential references, import, write access, Register Pipeline, Diagnose, Accept & fix) and waits until you type `done` (a stray Enter does not end it). It then checks real Airflow and the request log, writes `demo/live_test/results/interactive-airflow-2.10.5.json`, and tears down. With `--keep`, only the throwaway Airflow is left running.
+To drive the fix yourself through the Streamlit UI instead, use `--interactive` (Airflow 2.10.5 only). After the DAG has failed it starts the agent in LIVE mode and its UI on `http://127.0.0.1:8502`. It asks you to choose a password for the `presenter` principal; the password is typed twice without echo and never stored. The terminal then lists every step (Connect a platform with `env:` credential references, import, write access, Register Pipeline, Diagnose, Accept & fix) and waits until you type `done` (a stray Enter does not end it). It then checks real Airflow and the request log, writes `demo/live_test/results/interactive-airflow-2.10.5.json`, and tears down. With `--keep`, only the throwaway Airflow is left running.
 
 The runner (`demo/live_test/run_hero_live.py`):
 1. builds the agent image from this checkout and starts the pinned Airflow on `127.0.0.1:8080` only;
 2. creates the least-privilege users with fresh random passwords, which are never printed: on 2.x `triage_reader` is Viewer and `triage_writer` is TriageClear; on 3.x they are viewer and user, with operator-issued JWTs;
 3. waits for **Airflow's own scheduler** to run the throwaway DAGs. Both are `@once` and unpaused at creation; the runner never triggers, pauses or changes anything in Airflow, as SPEC L2 requires. `triage_live_test.load` fails once with a connection reset. `triage_live_probe` waits for that failure, then succeeds in the same pool; that later success is the cause-cleared evidence.
 4. runs the agent's API in a container on the Airflow network behind a recording proxy, its only allowed Airflow host. LIVE refuses loopback addresses by design, and this setup does not weaken that.
-5. **DRY_RUN pass:** Connect Airflow, import the pipeline, an ADMIN grants write access and enables healing, Diagnose (scripted MOCK LLM), then approval after a real password sign-in. Expects "Dry run complete", no non-GET request and no change in Airflow.
+5. **DRY_RUN pass:** Connect a platform, import the pipeline, an ADMIN grants write access and enables healing, Diagnose (scripted MOCK LLM), then approval after a real password sign-in. Expects "Dry run complete", no non-GET request and no change in Airflow.
 6. **LIVE pass** (`TokenAuthProvider`, `DEMO_MODE=false`, `HEALING_ENABLED=true`, `HEALING_EXECUTION_MODE=LIVE`): the same flow through execution and verification to **Healthy**.
 7. asserts:
    - the cleared set equals the approved enumerated set, and no other task instance changed;
@@ -728,7 +728,7 @@ step takes him from "failed run" to "tasks succeeded again".
 
 ```mermaid
 flowchart LR
-  C[Connect Airflow<br/>read-only] --> O[Answer 4 questions<br/>per task]
+  C[Connect a platform<br/>read-only] --> O[Answer 4 questions<br/>per task]
   O --> F[Failed Runs]
   F -->|Diagnose| S[Solution card]
   S -->|AUTO_RETRY| A[Accept & fix<br/>= existing approve]
@@ -741,7 +741,7 @@ flowchart LR
   A --> X[policy, live re-check,<br/>write-ahead executor] --> V[Verify] --> H[Healthy]
 ```
 
-**1. Connect Airflow** (`POST /airflow-connections`, ENGINEER or ADMIN).
+**1. Connect a platform** (`POST /airflow-connections`, ENGINEER or ADMIN).
 - Fields: name, base URL, environment, and read credentials (username and password, or a token).
 - **Airflow 2 or 3 is detected** by Connect's check, before anything else: `GET /api/v2/version`, then
   `/api/v1/version`. A 200 whose version has the matching major version (3.x for v2, 2.x for v1), or a 401 or 403,
@@ -1035,6 +1035,8 @@ Run with `uvicorn api.main:app --no-proxy-headers`. All endpoints except `/healt
 | `GET /evaluation/feedback` | any; diagnostic accuracy measured from engineer feedback, split by `llm_mode` |
 | `GET /metrics` | any; Prometheus text format (counts and durations only: no incident text, evidence or identities) |
 | `POST /admin/healing/halt` | HUMAN ADMIN |
+| `GET /platforms` | any; the platforms this build can connect to (SPEC Z3.2) |
+| `POST /platform-connections` (body `platform`, default `airflow`), `GET /platform-connections?platform=`, and `/platform-connections/{id}/...` for every per-connection endpoint below | the same roles and checks as the `/airflow-connections` paths, which stay for one release as an alias of `platform=airflow` (`POST /airflow-connections` creates Airflow connections only) |
 | `POST /airflow-connections`, `POST /airflow-connections/{id}/test`, `POST /airflow-connections/{id}/pipelines` | ENGINEER or ADMIN (credentials sealed; never returned) |
 | `PUT /airflow-connections/{id}/write-credentials`, `DELETE /airflow-connections/{id}/write-credentials` | HUMAN ADMIN; a new credential version, unexecuted plans of the connection BLOCKED |
 | `DELETE /airflow-connections/{id}` | HUMAN ADMIN; wipes the connection's credentials, unregisters its pipelines (with their declarations) and BLOCKS their unexecuted plans; 409 while one of their recoveries is in flight ([Data lifecycle](#data-lifecycle)) |
@@ -1058,7 +1060,7 @@ Run with `FORWARDED_ALLOW_IPS= streamlit run frontend/streamlit_app.py` (set `TR
 | Pages | Shown to |
 |---|---|
 | Overview, Failed Runs, Pipelines, Incident Details, Evidence Explorer, Audit Log, Reports, Diagnosis Quality, Settings, Limits | everyone |
-| Connect Airflow, Register Pipeline, Advanced: paste a failure | ENGINEER or ADMIN |
+| Connect a platform, Register Pipeline, Advanced: paste a failure | ENGINEER or ADMIN |
 | Approvals Queue | APPROVER or ADMIN |
 | Users | HUMAN ADMIN |
 
@@ -1080,7 +1082,7 @@ operator, and neither do addresses that are never allowed (link-local, cloud met
 repeat the host that was typed, and reading a connection's DAGs or failed runs answers with the same fixed reasons as
 Connect's check, never an exception's text.
 
-**Pages:** Overview, Connect Airflow, Failed Runs, Pipelines, Register Pipeline, Incident Details, Approvals Queue, Evidence Explorer, Audit Log, Reports, Diagnosis Quality, Settings, and last, **Advanced: paste a failure** (Run Triage: a raw failure payload, for a platform without a connection or for testing; its page key is still `Run Triage`).
+**Pages:** Overview, Connect a platform, Failed Runs, Pipelines, Register Pipeline, Incident Details, Approvals Queue, Evidence Explorer, Audit Log, Reports, Diagnosis Quality, Settings, and last, **Advanced: paste a failure** (Run Triage: a raw failure payload, for a platform without a connection or for testing; its page key is still `Run Triage`).
 
 **Register Pipeline** asks the same four questions per task as import (how it writes, safe to run twice, what it remembers, two runs at once), and approvers are picked from the people who may approve. A policy the questions cannot express (e.g. `full_refresh`, `snapshot`, or a risk field) is shown as such and kept exactly; it can be edited under **Advanced: task policies as JSON**. `GET /pipelines/{id}` shows each task's answers as a read-only view (`policy_answers`, `null` for such a policy); sent back, it is dropped, so a client that edits `task_policies` gets exactly its edit.
 
@@ -1090,7 +1092,7 @@ check tasks and more), from one glossary (`frontend/glossary.py`). On Incident D
 remediation confidence and rerun safety carry their meaning as a tooltip, and the remediation class has a one-line
 meaning under it. A test keeps the glossary covering every class, safety and confidence value.
 
-**The way in:** Connect Airflow, then Failed Runs. An empty page (Overview, Pipelines, Incident Details, Reports, the advanced page) says so and offers one button: **Connect Airflow** while nothing is connected, **Failed Runs** once something is. The buttons only navigate.
+**The way in:** Connect a platform, then Failed Runs. An empty page (Overview, Pipelines, Incident Details, Reports, the advanced page) says so and offers one button: **Connect a platform** while nothing is connected, **Failed Runs** once something is. The buttons only navigate.
 
 **Reports** lists one row per incident, newest first (pipeline, task, run, the Solution card's headline, class, rerun safety, state, time), under a one-line summary such as "5 incidents: 1 fixed and verified, 4 need a person". Superseded incidents are hidden unless you ask for them; pick a row to open it in Incident Details; the rows shown download as CSV or Markdown, and the full report rows as JSON.
 
@@ -1263,7 +1265,7 @@ All variables are listed in `.env.example` with safe defaults.
 | `IDEMPOTENCY_DECLARATION_DAYS` | `90` | An owner idempotency declaration expires this long after it was made or re-confirmed (SPEC F1) |
 | `CHECK_DECLARATION_DAYS` | `90` | A declared check task expires this long after it was made or re-confirmed (SPEC L9a) |
 | `SEND_CODE_EXCERPT_TO_LLM` | `false` | Send the scrubbed DAG-file excerpt to the model (SPEC Part H), and only for a connection whose AI use is allowed; people always see it |
-| `LLM_CONSENT_WITHOUT_CONNECTION` | `false` | May incidents of pipelines registered without an Airflow connection be sent to a real model. Pipelines on a connection follow that connection's own AI-use consent instead (off by default; a HUMAN ADMIN sets it on Connect Airflow) |
+| `LLM_CONSENT_WITHOUT_CONNECTION` | `false` | May incidents of pipelines registered without an Airflow connection be sent to a real model. Pipelines on a connection follow that connection's own AI-use consent instead (off by default; a HUMAN ADMIN sets it on Connect a platform) |
 | `SESSION_TTL_MINUTES` | `480` | UI password sign-in session lifetime (token auth only) |
 | `LOGIN_ATTEMPTS_PER_MINUTE` | `10` | Password sign-in attempts per client per minute; more get HTTP 429. Without a reverse proxy in front of the UI, every browser signs in through the UI server's own address and shares this one budget, so one person's wrong passwords can hold everyone back for the rest of the minute: put a listed proxy in front for more than a few users |
 | `HIGH_RISK_APPROVALS` | `2` | Distinct approvers for HIGH risk |
@@ -1328,7 +1330,7 @@ with `AUTH_PROVIDER=demo` identity is a plain header, so the demo must never be 
 containers do **not** read `.env` (which may hold real LLM keys); they always start in DEMO MODE with the MOCK LLM,
 DRY_RUN and SQLite in a volume. To change settings in the containers deliberately, put them in `.env.compose`
 (gitignored). `docker compose --profile demo up --build` also starts FAKE AIRFLOW (DEMO) as its own service; on
-Connect Airflow use the URL `http://fake-airflow:8081`, username `env:DEMO_AIRFLOW_USERNAME` and password
+Connect a platform use the URL `http://fake-airflow:8081`, username `env:DEMO_AIRFLOW_USERNAME` and password
 `env:DEMO_AIRFLOW_PASSWORD` (placeholder values set in the compose file; `fake-airflow` is the only host on the
 SSRF allowlist). For *Write access for healing* use `env:DEMO_WRITER_USERNAME` and
 `env:DEMO_WRITER_PASSWORD`: write access that reuses the read account (the same references, the same username
@@ -1342,9 +1344,9 @@ The plain URL `http://fake-airflow` (no port) is the API's built-in in-process f
 **Airflow failure callback.** `demo/airflow_callback/on_failure_callback.py` is a documented `on_failure_callback` that sends signed webhooks. Add it to your DAGs yourself; it is never installed automatically.
 
 **Automatic registration and continuous monitoring (SPEC Z11).** Both are on by default and only read Airflow.
-- *Registration.* Right after a connection is saved, and every `AUTO_REGISTER_MINUTES`, every DAG its read account can see that is not registered yet is registered: every task answer "Don't know", healing off, no allowed actions, no approvers. Such a pipeline is diagnosed and guided, never healed, until someone answers the four questions on Connect Airflow and an admin sets healing up. An existing registration is never changed, a DAG registered from another connection is skipped, and nothing is unregistered. Each registration is audited as SYSTEM; no notice is sent.
+- *Registration.* Right after a connection is saved, and every `AUTO_REGISTER_MINUTES`, every DAG its read account can see that is not registered yet is registered: every task answer "Don't know", healing off, no allowed actions, no approvers. Such a pipeline is diagnosed and guided, never healed, until someone answers the four questions on Connect a platform and an admin sets healing up. An existing registration is never changed, a DAG registered from another connection is skipped, and nothing is unregistered. Each registration is audited as SYSTEM; no notice is sent.
 - *Monitoring.* Every `POLL_INTERVAL_SECONDS`, per connection, one GET lists failed task instances across all DAGs started in the last `POLL_LOOKBACK_HOURS`; each new failed run of a registered pipeline is read once (at most `POLL_MAX_NEW_RUNS` per check) and, when the run has failed, diagnosed exactly as a webhook would. A run still running is read again at the next check. Incident deduplication makes a repeated sighting a no-op. Overview and `GET /monitoring` show the last check per connection.
-- *Suggested answers.* Connect Airflow pre-fills "Writes nothing", "Safe to run twice: yes" and "Remembers nothing" for sensors, SQL check operators and `EmptyOperator`, with the reason. Nothing else is suggested, "Two runs at once?" never is, and a saved answer is always shown instead. A suggestion counts only when a person saves the answers; the audit records which saved answers had been suggested.
+- *Suggested answers.* Connect a platform pre-fills "Writes nothing", "Safe to run twice: yes" and "Remembers nothing" for sensors, SQL check operators and `EmptyOperator`, with the reason. Nothing else is suggested, "Two runs at once?" never is, and a saved answer is always shown instead. A suggestion counts only when a person saves the answers; the audit records which saved answers had been suggested.
 
 ### Using PostgreSQL instead of SQLite
 
@@ -1556,7 +1558,7 @@ purge; what reached Slack or email is kept by those services under their own rul
 ### Deleting a connection
 
 `DELETE /airflow-connections/{id}` (HUMAN ADMIN only, audited as `CONNECTION_DELETED`), or the **Delete a connection**
-card on Connect Airflow, shown only to a HUMAN ADMIN: it lists what will happen (the pipelines unregistered, the
+card on Connect a platform, shown only to a HUMAN ADMIN: it lists what will happen (the pipelines unregistered, the
 plans blocked), needs the connection's exact name typed, and is disabled while a recovery is in flight. In one
 transaction:
 
@@ -1674,6 +1676,14 @@ CREATE TABLE password_must_change (
 UPDATE schema_version SET version = 4 WHERE id = 1;
 ```
 
+**From version 4 to 5** (connections to any platform, SPEC Z3.2). Connections stored before this step are Airflow
+connections; nothing else about them changes.
+
+```sql
+ALTER TABLE airflow_connections ADD COLUMN platform VARCHAR(32) NOT NULL DEFAULT 'airflow';
+UPDATE schema_version SET version = 5 WHERE id = 1;
+```
+
 ## Adding a new platform
 
 The core stays untouched; the ExamplePlatform test proves this with checksums.
@@ -1685,7 +1695,7 @@ The core stays untouched; the ExamplePlatform test proves this with checksums.
    
    Describe facts through the platform-neutral metadata conventions in `core/evidence/conventions.py`, such as `concurrency`, `cause_cleared_candidate` with `cause_cleared_for`, and `observed_task_states`. Don't add platform checks to `core`.
 2. **Write side (optional):** add `actions/<platform>_actions.py` with a `RemediationExecutor` that declares its `action_capabilities()` and implements `dispatch(plan)`. Dispatch must act only on `plan.task_instances_to_clear`, never retry, and report `ambiguous` and `sent` honestly. Then add it to the import-boundary allowlist for platform HTTP.
-3. **Wiring:** register it in `api/container.py`. Pipelines registered with that `platform` then use it, and `GET /capabilities/{id}` shows what it can do.
+3. **Wiring:** add a `PlatformDriver` to `api/platforms.py` (SPEC Z3.2). It checks read credentials with read-only requests, builds the adapter and the executor for a connection, and runs a write-access check that changes nothing: the platform's own no-change preview, or a read-only check of the platform's permission record. Without either, write access stays "not verified" and nothing on that connection can be approved. Every credential rule (separate identities, versions, fingerprints, rotation) is shared code and applies unchanged. A read client that must read through POST lists those endpoints in `read_only_posts` and enforces them with `adapters.base.read_only.read_only_guard`; every other non-GET request is refused. Connections of that platform then use it, and `GET /capabilities/{id}` shows what it can do.
 4. **Tests:** contract tests against recorded API responses, plus the architecture tests, which must still pass unchanged.
 
 ## Limitations
@@ -1695,7 +1705,7 @@ The core stays untouched; the ExamplePlatform test proves this with checksums.
 - **Solution card quality depends on the model** and has been reviewed by a person on **0 cards** so far: the capped live evaluation and its review pack (Phase 8, Y5) have not been run yet. Until then, card prose has been seen only from the scripted MOCK.
 - **Spec deviation (OpenAI):** SPEC B3 names Anthropic and the mock as the providers; `OpenAIProvider` was added at the project owner's request. It sits behind the same `LLMProvider` interface, so the trust boundary is unchanged: the model gets only masked, delimited evidence, is offered no tools, and returns text that is parsed into strict schemas; deterministic code still decides confidence, rerun safety, the action and the task list. Evidence text (masked) is sent to whichever provider is configured, and only for a connection whose AI use a HUMAN ADMIN allowed (below).
 - **AI use is per connection, off by default (SPEC B3).**
-  - **Who sets it.** A HUMAN ADMIN allows or stops AI use for each Airflow connection on Connect Airflow (`PUT /airflow-connections/{id}/llm-consent`). Every change is audited as `LLM_CONSENT_CHANGED`. Pipelines without a connection follow `LLM_CONSENT_WITHOUT_CONNECTION`.
+  - **Who sets it.** A HUMAN ADMIN allows or stops AI use for each Airflow connection on Connect a platform (`PUT /airflow-connections/{id}/llm-consent`). Every change is audited as `LLM_CONSENT_CHANGED`. Pipelines without a connection follow `LLM_CONSENT_WITHOUT_CONNECTION`.
   - **When it is checked.** Consent is checked immediately before every request to a real model.
   - **With it off.** Nothing from that connection's incidents is sent: not the investigation, not a re-triage or later cycle, and not the Solution card's prose. Diagnosis runs on the deterministic rules only, so the root cause stays UNKNOWN, and the report says "AI not used: no consent for this connection".
   - **Withdrawing it.** Reports made before a withdrawal are not changed, and what was already sent cannot be recalled from the provider. Rerun safety, confidence, the class, the plan and approval never depend on the model either way.

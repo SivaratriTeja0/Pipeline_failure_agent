@@ -148,7 +148,7 @@ class Settings(BaseModel):
     write_check_max_age_hours: int = Field(default=24, ge=1)  # SPEC B4: how long a verified check counts
     # SPEC Part Q: healing setup requests per pipeline per hour, across all principals (one per principal too)
     healing_setup_requests_per_pipeline_per_hour: int = Field(default=3, ge=1)
-    # Connect Airflow's read-credential check (Connect, read replacement, Test): timeouts and limits
+    # Connect a platform's read-credential check (Connect, read replacement, Test): timeouts and limits
     connect_check_request_timeout_seconds: float = Field(default=5.0, gt=0)
     connect_check_deadline_seconds: float = Field(default=12.0, gt=0)
     connect_checks_per_principal_per_10_minutes: int = Field(default=10, ge=1)

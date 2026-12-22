@@ -33,11 +33,11 @@ import approval_view  # noqa: E402
 import connection_delete  # noqa: E402
 import page_access  # noqa: E402
 
-PAGES = ["Overview", "Connect Airflow", "Failed Runs", "Pipelines", "Register Pipeline", "Incident Details",
+PAGES = ["Overview", "Connect a platform", "Failed Runs", "Pipelines", "Register Pipeline", "Incident Details",
          "Approvals Queue", "Evidence Explorer", "Audit Log", "Reports", "Diagnosis Quality", "Settings", "Limits",
          "Users", "Run Triage"]
 # How a page is named in the sidebar. Run Triage (a raw failure payload) is the advanced route: for Airflow, the way
-# in is Connect Airflow, then Failed Runs. Its key stays "Run Triage" so links (?page=Run+Triage) keep working.
+# in is Connect a platform, then Failed Runs. Its key stays "Run Triage" so links (?page=Run+Triage) keep working.
 PAGE_LABELS = {"Run Triage": "Advanced: paste a failure"}
 _ui_log = logging.getLogger("triage.ui")  # Streamlit prints these on the UI server's console
 DEMO_PRINCIPALS = ["demo-engineer", "demo-approver-2", "demo-viewer", "demo-admin", "demo-agent"]
@@ -144,7 +144,7 @@ body:has(section[data-testid="stSidebar"][aria-expanded="true"]) .triage-ribbon{
 APP_TITLE = brand.APP_TITLE
 BRAND = "#F15A22"  # the brand orange
 LOGO_FILES = [Path(__file__).resolve().parent / "assets" / name for name in ("logo.png", "logo.svg")]
-PAGE_ICONS = {"Overview": "home", "Connect Airflow": "link", "Failed Runs": "running_with_errors", "Pipelines": "database", "Register Pipeline": "add", "Run Triage": "play_arrow",
+PAGE_ICONS = {"Overview": "home", "Connect a platform": "link", "Failed Runs": "running_with_errors", "Pipelines": "database", "Register Pipeline": "add", "Run Triage": "play_arrow",
               "Incident Details": "description", "Approvals Queue": "task_alt", "Evidence Explorer": "search",
               "Audit Log": "schedule", "Reports": "bar_chart", "Diagnosis Quality": "rate_review", "Settings": "settings",
               "Users": "group", "Limits": "speed"}
@@ -481,7 +481,7 @@ URGENT_HINTS = {"EXECUTION_UNCERTAIN": "Dispatch outcome unknown; being reconcil
 
 
 def next_step(api: TriageApi, key: str) -> None:
-    """The way in, for an empty page: a new HUMAN ADMIN who is still alone adds the team first; then Connect Airflow
+    """The way in, for an empty page: a new HUMAN ADMIN who is still alone adds the team first; then Connect a platform
     while nothing is connected, then Failed Runs (diagnose a failed run there). Navigation only."""
     if is_human_admin(api):
         try:
@@ -493,8 +493,8 @@ def next_step(api: TriageApi, key: str) -> None:
                       on_click=go_to, args=("Users",), help="Create the people who will use the agent, with their "
                                                              "roles. Each gets a one-time password.")
     if not (call(api.get, "/airflow-connections") or []):
-        st.button("Connect Airflow", key=f"next-connect-{key}", type="primary", icon=":material/link:",
-                  on_click=go_to, args=("Connect Airflow",))
+        st.button("Connect a platform", key=f"next-connect-{key}", type="primary", icon=":material/link:",
+                  on_click=go_to, args=("Connect a platform",))
     else:
         st.button("Failed Runs", key=f"next-failed-{key}", type="primary", icon=":material/running_with_errors:",
                   on_click=go_to, args=("Failed Runs",))
@@ -758,7 +758,7 @@ def page_pipelines(api: TriageApi) -> None:
     pipelines = call(api.get, "/pipelines") or []
     if not pipelines:
         with ui.card("no-pipelines"):
-            ui.empty("No pipelines registered yet", "Import your pipelines on Connect Airflow; their failures then "
+            ui.empty("No pipelines registered yet", "Import your pipelines on Connect a platform; their failures then "
                      "show on Failed Runs.", "account_tree")
             next_step(api, "pipelines")
         return
@@ -1013,7 +1013,7 @@ def page_register(api: TriageApi) -> None:
         tasks = sorted((current.get("task_policies") or {}).keys())
     else:  # outside the form, so the questions below follow it at once
         typed = form_col.text_input("Task ids (comma-separated)", "load", key=f"register-tasks-{suffix}",
-                                    help="For Airflow, the DAG's task ids. Importing on Connect Airflow reads them "
+                                    help="For Airflow, the DAG's task ids. Importing on Connect a platform reads them "
                                          "for you.")
         tasks = list(dict.fromkeys(t.strip() for t in typed.split(",") if t.strip()))
     with form_col, ui.card("register-form"), st.form(f"register-{suffix}", border=False):
@@ -1113,12 +1113,12 @@ def _load_template() -> None:
 
 def page_run_triage(api: TriageApi) -> None:
     ui.page_header("Advanced: paste a failure", "Investigate a failure from a raw payload, e.g. from a platform "
-                   "without a connection or for testing. For Airflow, use Connect Airflow, then Failed Runs. "
+                   "without a connection or for testing. For Airflow, use Connect a platform, then Failed Runs. "
                    "Investigation is read-only; nothing is changed.", "play_circle")
     pipelines = [p["pipeline_id"] for p in (call(api.get, "/pipelines") or [])]
     if not pipelines:
         with ui.card("no-pipelines"):
-            ui.empty("No pipelines yet", "For Airflow, import pipelines on Connect Airflow and diagnose from Failed "
+            ui.empty("No pipelines yet", "For Airflow, import pipelines on Connect a platform and diagnose from Failed "
                      "Runs. A pipeline of another platform must be registered first.", "account_tree")
             next_step(api, "triage")
             st.button("Register pipeline", on_click=go_to, args=("Register Pipeline",))
@@ -1285,6 +1285,17 @@ QUESTIONS = {"writes": "How does it write?", "repeat_safe": "Safe to run twice?"
              "overlap": "Two runs at once?"}
 
 
+def platform_choices(api: TriageApi) -> dict[str, str]:
+    """GET /platforms as {platform: label}. An API without that endpoint (older than SPEC Z3.2) offers Airflow only,
+    quietly: this list only labels a choice, and the API refuses any platform it has no driver for."""
+    try:
+        listed = api.get("/platforms") or []
+        offered = {p["platform"]: p["label"] for p in listed if p.get("platform") and p.get("label")}
+    except Exception:  # noqa: BLE001 - presentation only
+        offered = {}
+    return offered or {"airflow": "Apache Airflow"}
+
+
 def _connections(api: TriageApi) -> list[dict[str, Any]]:
     return call(api.get, "/airflow-connections") or []
 
@@ -1324,7 +1335,7 @@ def _saved_then_redraw(message: str, write_check: dict[str, Any] | None = None,
     st.rerun()
 
 
-DAG_PAGE = 20  # DAGs per page on Connect Airflow's import card (the API caps a page at 50)
+DAG_PAGE = 20  # DAGs per page on Connect a platform's import card (the API caps a page at 50)
 AIRFLOW_VERSIONS = {"Airflow 2": "v1", "Airflow 3": "v2"}  # the REST API version each one serves
 
 
@@ -1448,7 +1459,7 @@ def _import_card(api: TriageApi, conns: list[dict[str, Any]]) -> None:
 
 
 def page_connect(api: TriageApi) -> None:
-    ui.page_header("Connect Airflow", "Connect once. The agent only reads; healing needs separate admin-granted "
+    ui.page_header("Connect a platform", "Connect once. The agent only reads; healing needs separate admin-granted "
                    "write access and an approval for every plan.", "link")
     # Always drawn, empty or not: the message lives inside this one slot, so the cards below keep their positions
     # and Streamlit does not leave faded copies of them on screen while the page redraws after a save.
@@ -1502,6 +1513,10 @@ def page_connect(api: TriageApi) -> None:
         if choose_version:  # shown only after the API could not tell Airflow 2 from Airflow 3
             st.warning(st.session_state.get("connect_version_note") or "Choose Airflow 2 or Airflow 3.",
                        icon=":material/help:")
+        offered = platform_choices(api)  # SPEC Z3.2: only the platforms this build has a driver for
+        platform = st.selectbox("Platform", list(offered), format_func=offered.get, key="connect-platform",
+                                disabled=len(offered) == 1,
+                                help="The platforms this agent can connect to. More are added one at a time.")
         # outside the form: a form redraws only on submit, so inside it the Token field never appeared
         mode = st.radio("Read access with", ["Username and password", "Token"], horizontal=True,
                         key="connect-read-mode", help="Airflow 3 accepts only a token (a JWT from its /auth/token).")
@@ -1528,7 +1543,7 @@ def page_connect(api: TriageApi) -> None:
                        "shown again, logged, or sent to the AI.")
             if st.form_submit_button("Connect", type="primary", icon=":material/link:"):
                 body = {"name": name, "base_url": base_url, "environment": environment,
-                        "web_url": web_url or None,
+                        "web_url": web_url or None, "platform": platform,
                         "username": username or None, "password": password or None, "token": token or None}
                 if version_label:  # otherwise the API detects Airflow 2 or 3 itself
                     body["api_version"] = AIRFLOW_VERSIONS[version_label]
@@ -1673,8 +1688,8 @@ def page_failed_runs(api: TriageApi) -> None:
     conns = _connections(api)
     if not conns:
         with ui.card("fr-empty"):
-            ui.empty("No Airflow connected", "Connect one on Connect Airflow first.", "link_off")
-        st.button("Connect Airflow", on_click=go_to, args=("Connect Airflow",), type="primary")
+            ui.empty("No Airflow connected", "Connect one on Connect a platform first.", "link_off")
+        st.button("Connect a platform", on_click=go_to, args=("Connect a platform",), type="primary")
         return
     top, refresh = st.columns([4, 1], vertical_alignment="bottom")
     with top:
@@ -1704,7 +1719,7 @@ def page_failed_runs(api: TriageApi) -> None:
             st.warning(f"Could not read: {err}")
         if not data["items"]:
             ui.empty("No failed runs", "Every registered pipeline's recent runs look fine. Only registered pipelines "
-                     "are shown (import more on Connect Airflow).", "check_circle")
+                     "are shown (import more on Connect a platform).", "check_circle")
         for item in data["items"]:
             row, actions = st.columns([3, 2], vertical_alignment="center")
             with row:
@@ -1931,7 +1946,7 @@ def solution_card(api: TriageApi, incident_id: str, report: dict[str, Any]) -> N
                 st.button("Set up healing", key="card-setup-healing-missing", icon=":material/settings:",
                           on_click=open_healing_settings, args=(report["pipeline_id"],),
                           help="Opens this pipeline's healing settings. The healing checklist on Pipelines says "
-                               "what else is missing (for example write access on Connect Airflow).")
+                               "what else is missing (for example write access on Connect a platform).")
             elif is_human_engineer(api):
                 healing_setup_request_form(api, report["pipeline_id"], "card-missing")
         if solution.get("can_diagnose_again"):  # the server's own re-triage rule (SPEC Part N)
@@ -2520,7 +2535,7 @@ def page_first_password() -> None:
         st.rerun()
 
 
-RENDERERS = {"Overview": page_overview, "Connect Airflow": page_connect, "Failed Runs": page_failed_runs,
+RENDERERS = {"Overview": page_overview, "Connect a platform": page_connect, "Failed Runs": page_failed_runs,
              "Pipelines": page_pipelines, "Register Pipeline": page_register,
              "Run Triage": page_run_triage, "Incident Details": page_incident, "Approvals Queue": page_approvals,
              "Evidence Explorer": page_evidence, "Audit Log": page_audit, "Reports": page_reports,

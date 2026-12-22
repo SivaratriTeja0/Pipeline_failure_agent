@@ -57,7 +57,7 @@ class AutoRegistrar:
                 continue
             try:
                 task_ids = runtime.adapter.dag_task_ids(pipeline_id)
-                reg = registration_from_answers(pipeline_id=pipeline_id, platform="airflow",
+                reg = registration_from_answers(pipeline_id=pipeline_id, platform=runtime.view.platform,
                                                 environment=runtime.view.environment, connection_id=connection_id,
                                                 task_ids=task_ids, answers={t: UNKNOWN_ANSWERS for t in task_ids})
             except (AdapterError, OnboardingError, ValueError) as exc:

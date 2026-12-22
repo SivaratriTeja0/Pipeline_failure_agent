@@ -44,12 +44,12 @@ def healing_checklist(settings: Settings, reg: PipelineRegistration, halted: boo
         _item("healing_enabled", "Healing is on for the whole server", "operator", settings.healing_enabled,
               "healing is off for the whole server (operator: HEALING_ENABLED=true)"),
         _item("not_halted", "Healing is not halted", "HUMAN ADMIN", not halted, "healing is halted (HUMAN ADMIN)"),
-        _item("imported", "Imported through Connect Airflow", "ENGINEER or ADMIN (Connect Airflow)", imported,
-              "the pipeline was not imported through Connect Airflow, so it has no write access"),
+        _item("imported", "Imported through Connect a platform", "ENGINEER or ADMIN (Connect a platform)", imported,
+              "the pipeline was not imported through Connect a platform, so it has no write access"),
     ]
     if not imported:
         items.append(_item("write_access", "Write access saved" + (" and verified" if live else ""), "HUMAN ADMIN",
-                           False, None, "waits until the pipeline is imported through Connect Airflow",
+                           False, None, "waits until the pipeline is imported through Connect a platform",
                            waiting=True))
     else:
         try:
@@ -60,7 +60,7 @@ def healing_checklist(settings: Settings, reg: PipelineRegistration, halted: boo
         else:
             if not view.write_configured:
                 items.append(_item("write_access", "Write access saved", "HUMAN ADMIN", False,
-                                   "no write access saved for its connection (HUMAN ADMIN: Connect Airflow, "
+                                   "no write access saved for its connection (HUMAN ADMIN: Connect a platform, "
                                    "Write access for healing)"))
             elif live and view.write_access != "verified":
                 detail = f": {view.write_access_detail}" if view.write_access_detail else ""

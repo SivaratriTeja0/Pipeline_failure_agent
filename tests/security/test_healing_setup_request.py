@@ -116,7 +116,7 @@ def test_I25_the_missing_items_are_computed_by_the_server_and_fields_in_the_body
     missing = response.json()["missing"]
     assert missing == [
         "the server runs in DRY_RUN: plans are only rehearsed (operator: HEALING_EXECUTION_MODE=LIVE)",
-        "the pipeline was not imported through Connect Airflow, so it has no write access",
+        "the pipeline was not imported through Connect a platform, so it has no write access",
         "the pipeline's healing switch is off (HUMAN ADMIN: Register Pipeline)",
         "no allowed actions (HUMAN ADMIN: Register Pipeline)",
         "no approvers listed (HUMAN ADMIN: Register Pipeline)",
@@ -135,7 +135,7 @@ def test_the_global_switch_and_the_halt_are_missing_items():
 
 def test_in_live_a_fully_set_up_pipeline_has_nothing_missing_and_removed_write_access_is_named():
     api = build_api(live=True)
-    assert api.register().status_code == 201  # imported through Connect Airflow, verified write access, healing on
+    assert api.register().status_code == 201  # imported through Connect a platform, verified write access, healing on
     before = len(api.console.sent)
     first = ask(api, who="human-engineer")
     assert first.status_code == 201 and first.json()["missing"] == []
@@ -144,7 +144,7 @@ def test_in_live_a_fully_set_up_pipeline_has_nothing_missing_and_removed_write_a
     assert api.client.delete(f"/airflow-connections/{cid}/write-credentials",
                              headers=api.h("human-admin")).status_code == 200
     second = ask(api, who="human-admin")
-    assert second.json()["missing"] == ["no write access saved for its connection (HUMAN ADMIN: Connect Airflow, "
+    assert second.json()["missing"] == ["no write access saved for its connection (HUMAN ADMIN: Connect a platform, "
                                          "Write access for healing)"]
     text = " ".join(n.text() for n in notices(api, before))  # B5: never a credential in a notice
     for value in (*LIVE_READER.values(), *LIVE_WRITER.values()):

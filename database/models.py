@@ -185,12 +185,14 @@ class FlagRow(Base):
 
 
 class AirflowConnectionRow(Base):
-    """A connected Airflow (Phase 7, X1). Credentials are stored only sealed by security.secret_store:
-    env-variable references or Fernet ciphertext, never plaintext. Write credentials are separate and optional."""
+    """A connected platform (Phase 7, X1; SPEC Z3.2: any platform since schema version 5, so the table keeps its
+    historical name). Credentials are stored only sealed by security.secret_store: env-variable references or Fernet
+    ciphertext, never plaintext. Write credentials are separate and optional."""
 
     __tablename__ = "airflow_connections"
 
     connection_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    platform: Mapped[str] = mapped_column(String(32), default="airflow", server_default="airflow")
     name: Mapped[str] = mapped_column(String(128))
     base_url: Mapped[str] = mapped_column(String(2048))
     api_version: Mapped[str] = mapped_column(String(8))

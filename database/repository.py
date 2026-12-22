@@ -725,7 +725,8 @@ class ConnectionRepository:
 
     @staticmethod
     def _stored(row: AirflowConnectionRow, web_url: str | None) -> StoredConnection:
-        view = AirflowConnectionView(connection_id=row.connection_id, name=row.name, base_url=row.base_url,
+        view = AirflowConnectionView(connection_id=row.connection_id, platform=row.platform or "airflow",
+                                     name=row.name, base_url=row.base_url,
                                      api_version=row.api_version, environment=row.environment,
                                      read_auth=row.read_auth, write_configured=bool(row.write_secret),
                                      created_by=row.created_by, created_at=datetime.fromisoformat(row.created_at),
@@ -736,7 +737,8 @@ class ConnectionRepository:
         with self._db.session() as s:
             s.add(AirflowConnectionCredentialRow(connection_id=view.connection_id,
                                                  data=CredentialState(credential_version=1).model_dump(mode="json")))
-            s.add(AirflowConnectionRow(connection_id=view.connection_id, name=view.name, base_url=view.base_url,
+            s.add(AirflowConnectionRow(connection_id=view.connection_id, platform=view.platform, name=view.name,
+                                       base_url=view.base_url,
                                        api_version=view.api_version, environment=view.environment,
                                        read_auth=view.read_auth, read_secret=read_secret, write_secret=None,
                                        created_by=view.created_by, created_at=_iso(view.created_at)))

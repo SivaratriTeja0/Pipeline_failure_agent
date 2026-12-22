@@ -1,4 +1,4 @@
-"""The Delete card on Connect Airflow (SPEC Part X, DELETE /airflow-connections/{id}): what the UI says will happen,
+"""The Delete card on Connect a platform (SPEC Part X, DELETE /airflow-connections/{id}): what the UI says will happen,
 the typed-name confirmation, and the in-flight refusal. Presentation only: the API decides and enforces everything."""
 
 import sys

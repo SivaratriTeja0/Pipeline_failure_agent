@@ -15,10 +15,10 @@ def sidebar_pages(at) -> list[str]:
 
 @pytest.mark.parametrize("principal, shown, hidden", [
     ("demo-viewer", ["Overview", "Failed Runs", "Reports", "Limits"],
-     ["Connect Airflow", "Register Pipeline", "Approvals Queue", "Users"]),
-    ("demo-approver-2", ["Overview", "Approvals Queue"], ["Connect Airflow", "Register Pipeline", "Users"]),
-    ("demo-engineer", ["Connect Airflow", "Register Pipeline", "Approvals Queue"], ["Users"]),  # ENGINEER + APPROVER
-    ("demo-admin", ["Connect Airflow", "Register Pipeline", "Approvals Queue", "Users"], []),
+     ["Connect a platform", "Register Pipeline", "Approvals Queue", "Users"]),
+    ("demo-approver-2", ["Overview", "Approvals Queue"], ["Connect a platform", "Register Pipeline", "Users"]),
+    ("demo-engineer", ["Connect a platform", "Register Pipeline", "Approvals Queue"], ["Users"]),  # ENGINEER + APPROVER
+    ("demo-admin", ["Connect a platform", "Register Pipeline", "Approvals Queue", "Users"], []),
 ])
 def test_the_sidebar_lists_only_the_principals_pages(api_server, principal, shown, hidden):
     url, _ = api_server

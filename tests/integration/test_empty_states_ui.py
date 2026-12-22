@@ -1,4 +1,4 @@
-"""Empty pages point the way in: Connect Airflow while nothing is connected, then Failed Runs. Run Triage (a raw failure
+"""Empty pages point the way in: Connect a platform while nothing is connected, then Failed Runs. Run Triage (a raw failure
 payload) is the advanced route, last in the sidebar as "Advanced: paste a failure"; its page key is unchanged, so
 links keep working. Every pointer is navigation only: GET requests, nothing changed.
 
@@ -60,11 +60,11 @@ def test_with_nothing_connected_empty_pages_point_to_connect_airflow(server, req
     assert not at.exception, [e.value for e in at.exception]
     assert "Connect" in empties(at) and "Failed Runs" in empties(at)
     button = next(b for b in at.button if b.key == f"next-connect-{key}")
-    assert button.label == "Connect Airflow"
+    assert button.label == "Connect a platform"
     requests_sent.clear()
     button.click()
     at.run()
-    assert at.sidebar.radio[0].value == "Connect Airflow"
+    assert at.sidebar.radio[0].value == "Connect a platform"
     assert {m for m, _ in requests_sent} == {"GET"}, requests_sent  # navigation only
     assert "webhooks/failure" not in empties(at)
 

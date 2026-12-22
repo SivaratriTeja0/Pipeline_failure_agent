@@ -1,4 +1,4 @@
-"""Connect Airflow's DAG list is paged and cached (new-user improvements).
+"""Connect a platform's DAG list is paged and cached (new-user improvements).
 
 - GET /airflow-connections/{id}/dags?limit=&offset= returns one page (limit 1-50, default 20) with the total, the
   number of DAG ids skipped because they fail the id pattern, and whether the list stopped at the cap (1,000 DAGs).
