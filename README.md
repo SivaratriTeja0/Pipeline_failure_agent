@@ -1325,6 +1325,10 @@ python -m api.cli create-principal --id robot --type SERVICE --roles VIEWER   # 
 docker compose up --build                                                 # or both, in containers
 ```
 
+**Render (read-only monitoring).** `render.yaml` is a Render Blueprint for a public deployment that diagnoses real
+failures and never changes a pipeline: DEMO_MODE off, password sign-in (`AUTH_PROVIDER=token`), healing off, DRY_RUN,
+MOCK LLM, Render Postgres. The steps, costs and limits are in [docs/deploy_render.md](docs/deploy_render.md).
+
 **Docker.** `docker compose up --build` publishes the API and UI on `127.0.0.1:8000` and `127.0.0.1:8501` only:
 with `AUTH_PROVIDER=demo` identity is a plain header, so the demo must never be reachable from the network. The
 containers do **not** read `.env` (which may hold real LLM keys); they always start in DEMO MODE with the MOCK LLM,
@@ -1745,5 +1749,6 @@ hero run pass there (`demo/databricks_job/`).
 - Read adapters for state tracking and lineage (e.g. OpenLineage) to lift the confidence ceilings.
 - An OIDC `AuthProvider`.
 - Postgres with migrations, and multi-process workers with database-level locking.
-- More platforms (ADF, Databricks, Dagster, Prefect) using the adapter and executor pattern above.
+- Databricks Jobs is built, not yet verified live (paused 2026-12-22). Next step, the read-only test: create the throwaway job `triage_dbx_job` from `demo/databricks_job/`, let it fail once, and set the read token in `DATABRICKS_READ_TOKEN` (with `DATABRICKS_HOST`); then record the contract responses (GET only) and run the agent read-only on that failed run. The write token, the DRY_RUN rehearsal and the live repair come after that, each only with the owner's go.
+- More platforms (ADF, Glue, Dagster, Prefect) using the adapter and executor pattern above.
 - A live (`--live`) evaluation baseline with real model calls, and calibration of remediation confidence on real outcomes.

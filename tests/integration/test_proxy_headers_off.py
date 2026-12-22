@@ -33,6 +33,14 @@ def test_every_documented_start_command_turns_uvicorn_proxy_headers_off():
             assert "FORWARDED_ALLOW_IPS=" in line, line
     compose = (REPO / "docker-compose.yml").read_text(encoding="utf-8")
     assert re.search(r'^\s+FORWARDED_ALLOW_IPS: ""\s*(#.*)?$', compose, re.M)
+    render = (REPO / "render.yaml").read_text(encoding="utf-8")  # Render Blueprint (docs/deploy_render.md)
+    commands = [line for line in render.splitlines() if "dockerCommand:" in line]
+    assert any("uvicorn api.main:app" in c for c in commands) and any("streamlit run" in c for c in commands)
+    for line in commands:
+        if "uvicorn api.main:app" in line:
+            assert "--no-proxy-headers" in line, line
+        if "streamlit run" in line:
+            assert "FORWARDED_ALLOW_IPS= " in line, line
     for kit in ("demo/live_test/run_hero_live.py", "demo/live_test/run_etl_live.py"):
         assert '"FORWARDED_ALLOW_IPS="' in (REPO / kit).read_text(encoding="utf-8"), kit
 

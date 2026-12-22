@@ -1,0 +1,53 @@
+# Render Blueprint: read-only monitoring (docs/deploy_render.md).
+# Real password sign-in (AUTH_PROVIDER=token), DEMO_MODE off, healing off, DRY_RUN, no LLM key (MOCK).
+# Nothing here can change a pipeline: healing stays off until the owner decides otherwise (SPEC Rule 6),
+# and LIVE is refused at startup without HEALING_ENABLED, a token provider and a valid key (SPEC B5).
+# Never put a credential in this file: values marked sync: false are typed in Render's dashboard.
+
+databases:
+  - name: triage-db
+    databaseName: pipeline_triage
+    user: triage_app
+    plan: free                  # free Postgres expires after 30 days: choose a paid plan to keep the data
+    postgresMajorVersion: "16"
+
+services:
+  - type: web
+    name: triage-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free                  # a free service sleeps after 15 idle minutes and the poller stops: use starter to monitor continuously
+    healthCheckPath: /health
+    dockerCommand: sh -c "exec uvicorn api.main:app --host 0.0.0.0 --port $PORT --no-proxy-headers"
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: triage-db
+          property: connectionString
+      - key: DEMO_MODE
+        value: "false"
+      - key: AUTH_PROVIDER
+        value: token
+      - key: HEALING_ENABLED
+        value: "false"
+      - key: HEALING_EXECUTION_MODE
+        value: DRY_RUN
+      - key: LLM_PROVIDER
+        value: auto             # no API key is set, so llm_mode is MOCK
+      - key: DEPLOYMENT_CUSTOMER_ID
+        sync: false             # the one customer this deployment serves (SPEC A8); typed once, never changed
+      - key: SECRETS_ENCRYPTION_KEY
+        sync: false             # python -m api.cli generate-secrets-key on your own machine; keep a copy offline
+      - key: WEBHOOK_SECRET
+        generateValue: true
+
+  - type: web
+    name: triage-ui
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /_stcore/health
+    dockerCommand: sh -c "exec env FORWARDED_ALLOW_IPS= streamlit run frontend/streamlit_app.py --server.address 0.0.0.0 --server.port $PORT --server.headless true --browser.gatherUsageStats false"
+    envVars:
+      - key: TRIAGE_API_URL
+        sync: false             # the API's public URL, e.g. https://triage-api-xxxx.onrender.com (after its first deploy)
