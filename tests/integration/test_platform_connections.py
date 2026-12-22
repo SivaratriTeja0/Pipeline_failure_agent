@@ -37,11 +37,12 @@ def build_api():
 # ---------------------------------------------------------------- API
 
 
-def test_platforms_lists_airflow_with_its_api_versions_and_needs_sign_in():
+def test_platforms_lists_airflow_and_databricks_with_their_api_versions_and_needs_sign_in():
     api = build_api()
     assert api.get("/platforms", who=None).status_code == 401
     assert api.get("/platforms", who="human-viewer").json() == [
-        {"platform": "airflow", "label": "Apache Airflow", "api_versions": ["v1", "v2"]}]
+        {"platform": "airflow", "label": "Apache Airflow", "api_versions": ["v1", "v2"]},
+        {"platform": "databricks", "label": "Databricks Jobs", "api_versions": ["2.2"]}]
 
 
 def test_a_connection_stores_returns_and_filters_on_its_platform():
@@ -70,8 +71,8 @@ def test_a_connection_defaults_to_airflow_on_both_paths():
 def test_an_unknown_platform_is_refused_and_nothing_is_saved_or_sent():
     api = build_api()
     mark = len(api.state.request_log)
-    refused = api.post("/platform-connections", who="human-engineer", json={**BODY, "platform": "databricks"})
-    assert refused.status_code == 422 and "not supported (supported: airflow)" in refused.text
+    refused = api.post("/platform-connections", who="human-engineer", json={**BODY, "platform": "glue"})
+    assert refused.status_code == 422 and "not supported (supported: airflow, databricks)" in refused.text
     assert api.get("/platform-connections").json() == [] and len(api.state.request_log) == mark
     alias = api.post("/airflow-connections", who="human-engineer", json={**BODY, "platform": "databricks"})
     assert alias.status_code == 422 and "POST /platform-connections" in alias.text
@@ -156,3 +157,12 @@ def test_I29_with_no_list_a_read_client_sends_only_get_and_a_catch_all_list_is_r
 
 def test_I29_airflow_reads_only_with_get():
     assert DRIVERS["airflow"].read_only_posts == frozenset()
+
+
+def test_a_databricks_connection_at_the_fake_airflow_address_is_refused_and_nothing_is_sent():
+    """FAKE AIRFLOW is Airflow only: a Databricks connection is never mapped to it (SPEC B5, Z3.2)."""
+    api = build_api()
+    mark = len(api.state.request_log)
+    refused = api.post("/platform-connections", who="human-engineer", json={**BODY, "platform": "databricks"})
+    assert refused.status_code == 422
+    assert api.get("/platform-connections").json() == [] and len(api.state.request_log) == mark

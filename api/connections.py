@@ -559,7 +559,8 @@ class ConnectionManager:
                 raise ConnectionRequestError("read access must use a different Airflow account from write access "
                                              "(SPEC B4): these credentials are the write account's. Nothing was "
                                              "changed.")
-        check = self.read_check(stored.view.base_url, stored.view.api_version, read)
+        check = self.read_check(stored.view.base_url, stored.view.api_version, read,
+                                platform=stored.view.platform)
         self._audit_read_check(principal, "replace_read", connection_id, check["status"], check["reason"])
         if check["status"] == "refused":
             raise ConnectionRequestError(f"{check['detail']}. Nothing was changed.")

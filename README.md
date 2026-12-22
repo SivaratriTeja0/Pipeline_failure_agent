@@ -1698,6 +1698,19 @@ The core stays untouched; the ExamplePlatform test proves this with checksums.
 3. **Wiring:** add a `PlatformDriver` to `api/platforms.py` (SPEC Z3.2). It checks read credentials with read-only requests, builds the adapter and the executor for a connection, and runs a write-access check that changes nothing: the platform's own no-change preview, or a read-only check of the platform's permission record. Without either, write access stays "not verified" and nothing on that connection can be approved. Every credential rule (separate identities, versions, fingerprints, rotation) is shared code and applies unchanged. A read client that must read through POST lists those endpoints in `read_only_posts` and enforces them with `adapters.base.read_only.read_only_guard`; every other non-GET request is refused. Connections of that platform then use it, and `GET /capabilities/{id}` shows what it can do.
 4. **Tests:** contract tests against recorded API responses, plus the architecture tests, which must still pass unchanged.
 
+**Databricks Jobs (Phase 3, built, not yet verified live).** `adapters/databricks/` reads the Jobs API 2.2 with GET only:
+a job is the pipeline, a job run the execution, a `task_key` the task. `actions/databricks_actions.py` repairs the
+failed job run in place (`POST /api/2.2/jobs/runs/repair`) with exactly the approved task keys and the run's latest
+repair id. It first reads the run as the write identity and repairs nothing unless the failed task runs still equal
+the approved list. It never starts a new run, cancels or deletes anything, or changes a job or its permissions. Write
+access is verified by reading the write identity's permission on the job (CAN MANAGE RUN or higher); Databricks has
+no no-change preview of a repair. Two limits:
+- a Databricks run has no logical date, so a later successful run never confirms a manual fix (SPEC L10);
+- verification is state only, as on Airflow.
+
+It becomes supported only after the contract tests are recorded from the owner's sandbox and a DRY_RUN and a LIVE
+hero run pass there (`demo/databricks_job/`).
+
 ## Limitations
 
 - **Real Airflow:** exercised only against local, throwaway Airflow 2.10.5 and 3.3.2 in Docker: one automated hero run each, DRY_RUN and LIVE, through a saved connection with `env:` references, healed and verified, 20/20 checks each on 2026-10-27 at commit `88d94ef` (`demo/live_test/results/airflow-2.10.5.json`, `demo/live_test/results/airflow-3.3.2.json`; see [Validating against a real Airflow](#validating-against-a-real-airflow)). Not run against a shared or production Airflow, not under load, not with mapped tasks, and not with the FAB auth manager on 3.x. On Airflow 3 the agent needs operator-issued JWTs (24 h by default) and cannot renew them itself.
